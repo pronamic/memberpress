@@ -21,21 +21,34 @@
       return false;
     });
 
-    if( $("#_mepr_product_period_type").val()=='lifetime' ) {
-      $('#mepr-product-billing-type').val('single');
-    }
-    else {
-      $('#mepr-product-billing-type').val('recurring');
+    // When the product type dropdown exists, it drives billing (cart-product-type.js handles this).
+    // Only use period_type-based init for the legacy registration flow (no type dropdown).
+    if (!$('[name="_mepr_product_type"]').length) {
+      if( $("#_mepr_product_period_type").val()=='lifetime' ) {
+        $('#mepr-product-billing-type').val('single');
+      }
+      else {
+        $('#mepr-product-billing-type').val('recurring');
+      }
     }
 
     var mepr_display_billing_type = function() {
-      // If price is zero don't allow recurring
-      if( parseFloat($('#_mepr_product_price').val()) <= 0.00 ) {
-        $('#mepr-product-billing-type').val('single');
-        $('#mepr-product-billing-type').prop('disabled', true);
-      }
-      else {
-        $('#mepr-product-billing-type').prop('disabled', false);
+      // Digital/Physical are one-time by definition. Membership — like the legacy flow
+      // without a type dropdown — keeps the original price-based logic: the admin chooses
+      // Recurring or One-Time (a lifetime membership is valid), except a free product can't recur.
+      var $typeSelect = $('[name="_mepr_product_type"]');
+      if ($typeSelect.length && $typeSelect.val() !== 'membership') {
+        // Digital/Physical always show one-time.
+        $('#mepr-product-billing-type').val('single').prop('disabled', true);
+      } else {
+        // If price is zero don't allow recurring.
+        if( parseFloat($('#_mepr_product_price').val()) <= 0.00 ) {
+          $('#mepr-product-billing-type').val('single');
+          $('#mepr-product-billing-type').prop('disabled', true);
+        }
+        else {
+          $('#mepr-product-billing-type').prop('disabled', false);
+        }
       }
 
       if( $('#mepr-product-billing-type').val() == 'recurring' ) {
@@ -308,7 +321,7 @@
     });
     //Add new benefit li
     $('a.add-new-benefit').on('click', function() {
-      line = '<li class="benefit-item">\
+      var line = '<li class="benefit-item">\
                 <input type="text" name="_mepr_product_pricing_benefits[]" class="benefit-input" value="" />\
                 <span class="remove-span">\
                   <a href="" class="remove-benefit-item" title="' + MeprProducts.removeBenefitStr + '"><i class="mp-icon mp-icon-cancel-circled mp-16"></i></a>\
@@ -330,6 +343,7 @@
       $('span.mepr-price-box-price-loading').show();
       var data = {
         action: 'mepr_get_product_price_str',
+        wpnonce: MeprProducts.wpnonce,
         product_id: prod_id
       };
       $.post(ajaxurl, data, function(response) {
@@ -603,7 +617,7 @@
     });
 
     // Show the custom register price text box when custom is selected
-    action = (($(MeprProducts.register_price_action_id).val()=='custom')?'show':'hide');
+    var action = (($(MeprProducts.register_price_action_id).val()=='custom')?'show':'hide');
     $(MeprProducts.register_price_id).parent()[action]();
     $(MeprProducts.register_price_action_id).on('change', function() {
       var act = (($(MeprProducts.register_price_action_id).val()=='custom')?'slideDown':'slideUp');

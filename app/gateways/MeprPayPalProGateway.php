@@ -203,7 +203,7 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
         }
 
         if ($sub) {
-            $timestamp = isset($_POST['payment_date']) ? strtotime(sanitize_text_field(wp_unslash($_POST['payment_date']))) : time();
+            $timestamp = $this->get_ipn_timestamp();
             $first_txn = $sub->first_txn();
 
             if (!($first_txn instanceof MeprTransaction)) {
@@ -364,8 +364,12 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
 
             // Pass User Info.
             'EMAIL'          => $usr->user_email,
-            'FIRSTNAME'      => MeprUtils::sanitize_name_field(wp_unslash($_REQUEST['mepr_first_name'] ?? '')), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-            'LASTNAME'       => MeprUtils::sanitize_name_field(wp_unslash($_REQUEST['mepr_last_name'] ?? '')), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+            'FIRSTNAME'      => MeprUtils::sanitize_name_field(
+                sanitize_text_field(wp_unslash($_REQUEST['mepr_first_name'] ?? ''))
+            ),
+            'LASTNAME'       => MeprUtils::sanitize_name_field(
+                sanitize_text_field(wp_unslash($_REQUEST['mepr_last_name'] ?? ''))
+            ),
             'STREET'         => sanitize_text_field(wp_unslash($_REQUEST['mepr-address-one'] ?? '')) . ' ' . sanitize_text_field(wp_unslash($_REQUEST['mepr-address-two'] ?? '')),
             'CITY'           => sanitize_text_field(wp_unslash($_REQUEST['mepr-address-city'] ?? '')),
             'STATE'          => sanitize_text_field(wp_unslash($_REQUEST['mepr-address-state'] ?? '')),
@@ -376,8 +380,12 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
         ], $txn);
 
         if (empty($usr->first_name) || empty($usr->last_name)) {
-            $usr->first_name = MeprUtils::sanitize_name_field(wp_unslash($_REQUEST['mepr_first_name'])); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-            $usr->last_name  = MeprUtils::sanitize_name_field(wp_unslash($_REQUEST['mepr_last_name'])); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+            $usr->first_name = MeprUtils::sanitize_name_field(
+                sanitize_text_field(wp_unslash($_REQUEST['mepr_first_name']))
+            );
+            $usr->last_name  = MeprUtils::sanitize_name_field(
+                sanitize_text_field(wp_unslash($_REQUEST['mepr_last_name']))
+            );
             update_user_meta($usr->ID, 'first_name', $usr->first_name);
             update_user_meta($usr->ID, 'last_name', $usr->last_name);
         }
@@ -397,10 +405,7 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             ));
         }
 
-        $_REQUEST['paypal_response'] = $res;
-        $_REQUEST['transaction']     = $txn;
-
-        return $this->record_payment();
+        return $this->record_payment($res, $txn);
     }
 
     /**
@@ -409,16 +414,17 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
      * that should be used when receiving an IPN from PayPal or a Silent Post
      * from Authorize.net.
      *
+     * @param array|null           $res The PayPal response.
+     * @param MeprTransaction|null $txn The transaction to record.
+     *
      * @return MeprTransaction|boolean
      */
-    public function record_payment()
+    public function record_payment($res = null, $txn = null)
     {
-        if (!isset($_REQUEST['paypal_response']) || !isset($_REQUEST['transaction'])) {
+        // Only in-process values passed by the caller are accepted, never request data.
+        if (!$txn instanceof MeprTransaction || !is_array($res)) {
             return false;
         }
-
-        $res = wp_unslash($_REQUEST['paypal_response']); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-        $txn = wp_unslash($_REQUEST['transaction']); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 
         if ($txn->status === MeprTransaction::$complete_str) {
             return false;
@@ -493,7 +499,7 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             ));
         }
 
-        $_POST['parent_txn_id'] = $txn->id;
+        $_POST['parent_txn_id'] = $txn->trans_num;
         return $this->record_refund();
     }
 
@@ -627,11 +633,7 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
 
         $res = $this->send_nvp_request('CreateRecurringPaymentsProfile', $args);
 
-        $_REQUEST['paypal_response'] = $res;
-        $_REQUEST['transaction']     = $txn;
-        $_REQUEST['subscription']    = $sub;
-
-        return $this->record_create_subscription();
+        return $this->record_create_subscription($res, $sub);
     }
 
     /**
@@ -639,11 +641,19 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
      * the ability to record a successful subscription or a failure. It is this method
      * that should be used when receiving an IPN from PayPal or a Silent Post
      * from Authorize.net.
+     *
+     * @param array|null            $res The PayPal response.
+     * @param MeprSubscription|null $sub The subscription to record.
+     *
+     * @return array|boolean
      */
-    public function record_create_subscription()
+    public function record_create_subscription($res = null, $sub = null)
     {
-        $res = wp_unslash($_REQUEST['paypal_response'] ?? ''); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-        $sub = wp_unslash($_REQUEST['subscription'] ?? ''); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+        // Only in-process values passed by the caller are accepted, never request data.
+        if (!$sub instanceof MeprSubscription) {
+            return false;
+        }
+
         $this->email_status("Paypal Create Subscription Response \$res:\n" . MeprUtils::object_to_string($res, true) . "\n", $this->settings->debug);
 
         if (isset($res['L_ERRORCODE0']) and intval($res['L_ERRORCODE0']) === 10004) {
@@ -757,10 +767,7 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             ));
         }
 
-        $_REQUEST['res']    = $res;
-        $_REQUEST['sub_id'] = $sub_id;
-
-        return $this->record_update_subscription();
+        return $this->record_update_subscription($res, $sub_id);
     }
 
     /**
@@ -768,17 +775,20 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
      * from the gateway. This method should also be used by any IPN requests or
      * Silent Posts.
      *
-     * @return array The response from the update.
+     * @param array|null   $res    The PayPal response.
+     * @param integer|null $sub_id The ID of the subscription that was updated.
+     *
+     * @return array|null The response from the update.
      */
-    public function record_update_subscription()
+    public function record_update_subscription($res = null, $sub_id = null)
     {
-        $sub               = new MeprSubscription(sanitize_text_field(wp_unslash($_REQUEST['sub_id'] ?? 0)));
+        $sub               = new MeprSubscription(absint($sub_id));
         $sub->cc_last4     = substr(sanitize_text_field(wp_unslash($_REQUEST['update_cc_num'] ?? '')), -4);
         $sub->cc_exp_month = sanitize_text_field(wp_unslash($_REQUEST['update_cc_exp_month'] ?? ''));
         $sub->cc_exp_year  = sanitize_text_field(wp_unslash($_REQUEST['update_cc_exp_year'] ?? ''));
         $sub->store();
 
-        return wp_unslash($_REQUEST['res'] ?? ''); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+        return $res;
     }
 
     /**
@@ -821,8 +831,11 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             return false;
         }
 
-        // Seriously ... if sub was already suspended what are we doing here?
-        if ($sub->status === MeprSubscription::$suspended_str) {
+        // A suspend must never override a terminal status: a cancelled subscription
+        // stays cancelled. PayPal emits both a suspend and a cancel IPN for the same
+        // max-failed-payment event, so an out-of-order suspend must not resurrect it.
+        // Bail too if it is already suspended (nothing to do).
+        if ($sub->status === MeprSubscription::$suspended_str || $sub->status === MeprSubscription::$cancelled_str) {
             return $sub;
         }
 
@@ -1033,7 +1046,7 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
         }
 
         $invoice = MeprTransactionsHelper::get_invoice($txn);
-        echo $invoice; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo wp_kses($invoice, MeprAppHelper::kses_form_tags());
 
         ?>
     <div class="mp_wrapper mp_payment_form_wrapper">
@@ -1041,6 +1054,7 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
       <form action="" method="post" id="payment-form" class="mepr-checkout-form mepr-form mepr-card-form" novalidate>
         <input type="hidden" name="mepr_process_payment_form" value="Y" />
         <input type="hidden" name="mepr_transaction_id" value="<?php echo esc_attr($txn_id); ?>" />
+        <?php MeprTransactionsHelper::checkout_token_field($txn_id); ?>
         <div class="mp-form-row">
           <div class="mp-form-label">
             <label><?php esc_html_e('Credit Card Number', 'memberpress'); ?></label>
@@ -1048,14 +1062,9 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
           </div>
           <input type="tel" class="mepr-form-input cc-number validation" pattern="\d*" autocomplete="cc-number" required />
           <input type="hidden" class="mepr-cc-num" name="mepr_cc_num"/>
-          <script>
-            jQuery(document).ready(function($) {
-              $('input.cc-number').on('change blur', function (e) {
-                var num = $(this).val().replace(/ /g, '');
-                $('input.mepr-cc-num').val( num );
-              });
-            });
-          </script>
+            <?php
+            MeprUtils::print_cc_number_script('mepr-paypal-pro');
+            ?>
         </div>
 
         <input type="hidden" name="mepr-cc-type" class="cc-type" value="" />
@@ -1068,15 +1077,9 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
           <input type="tel" class="mepr-form-input cc-exp validation" pattern="\d*" autocomplete="cc-exp" placeholder="mm/yy" required>
           <input type="hidden" class="cc-exp-month" name="mepr_cc_exp_month"/>
           <input type="hidden" class="cc-exp-year" name="mepr_cc_exp_year"/>
-          <script>
-            jQuery(document).ready(function($) {
-              $('input.cc-exp').on('change blur', function (e) {
-                var exp = $(this).payment('cardExpiryVal');
-                $( 'input.cc-exp-month' ).val( exp.month );
-                $( 'input.cc-exp-year' ).val( exp.year );
-              });
-            });
-          </script>
+            <?php
+            MeprUtils::print_cc_exp_script('mepr-paypal-pro');
+            ?>
         </div>
 
         <div class="mp-form-row">
@@ -1136,8 +1139,8 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
     {
         // We're just here to update the user's name if they changed it.
         $user       = $txn->user();
-        $first_name = MeprUtils::sanitize_name_field(wp_unslash($_POST['mepr_first_name'] ?? '')); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-        $last_name  = MeprUtils::sanitize_name_field(wp_unslash($_POST['mepr_last_name'] ?? '')); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+        $first_name = MeprUtils::sanitize_name_field(sanitize_text_field(wp_unslash($_POST['mepr_first_name'] ?? '')));
+        $last_name  = MeprUtils::sanitize_name_field(sanitize_text_field(wp_unslash($_POST['mepr_last_name'] ?? '')));
 
         if ($user->first_name !== $first_name) {
             update_user_meta($user->ID, 'first_name', $first_name);
@@ -1309,14 +1312,9 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             <label><?php esc_html_e('Credit Card Number', 'memberpress'); ?></label>
             <input type="text" class="mepr-form-input cc-number validation" pattern="\d*" autocomplete="cc-number" placeholder="<?php echo esc_attr(MeprUtils::cc_num($last4)); ?>" required />
             <input type="hidden" class="mepr-cc-num" name="update_cc_num"/>
-            <script>
-              jQuery(document).ready(function($) {
-                $('input.cc-number').on('change blur', function (e) {
-                  var num = $(this).val().replace(/ /g, '');
-                  $('input.mepr-cc-num').val( num );
-                });
-              });
-            </script>
+            <?php
+            MeprUtils::print_cc_number_script('mepr-paypal-pro-update');
+            ?>
           </div>
 
           <input type="hidden" name="mepr-cc-type" class="cc-type" value="" />
@@ -1329,15 +1327,9 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             <input type="text" class="mepr-form-input cc-exp validation" value="<?php echo esc_attr($exp); ?>" pattern="\d*" autocomplete="cc-exp" placeholder="mm/yy" required>
             <input type="hidden" class="cc-exp-month" name="update_cc_exp_month"/>
             <input type="hidden" class="cc-exp-year" name="update_cc_exp_year"/>
-            <script>
-              jQuery(document).ready( function($) {
-                $('input.cc-exp').on('change blur', function (e) {
-                  var exp = $(this).payment('cardExpiryVal');
-                  $( 'input.cc-exp-month' ).val( exp.month );
-                  $( 'input.cc-exp-year' ).val( exp.year );
-                });
-              });
-            </script>
+            <?php
+            MeprUtils::print_cc_exp_script('mepr-paypal-pro-update');
+            ?>
           </div>
 
           <div class="mp-form-row">
@@ -1587,12 +1579,12 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
         $mepr_options = MeprOptions::fetch();
         ?>
       <h4><?php esc_html_e('Your payment at PayPal was cancelled.', 'memberpress'); ?></h4>
-      <p><?php echo MeprHooks::apply_filters('mepr_paypal_website_payments_pro_cancel_message', sprintf( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+      <p><?php echo wp_kses(MeprHooks::apply_filters('mepr_paypal_website_payments_pro_cancel_message', sprintf(
           // Translators: %1$s: opening anchor tag, %2$s: closing anchor tag.
           esc_html__('You can retry your purchase by %1$sclicking here%2$s.', 'memberpress'),
           '<a href="' . esc_url(MeprUtils::get_permalink()) . '">',
           '</a>'
-      )); ?><br/></p>
+      )), MeprAppHelper::kses_form_tags()); ?><br/></p>
         <?php
     }
 
@@ -1628,7 +1620,7 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             esc_html__('** PayPal Payment ERROR on %s', 'memberpress'),
             MeprUtils::blogname()
         );
-        $body    = sprintf(
+        $body = sprintf(
             // Translators: %s: the support link URL.
             esc_html__('Your PayPal account isn\'t setup to sell Digital Goods.
 

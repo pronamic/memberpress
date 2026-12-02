@@ -6,15 +6,10 @@ if (!defined('ABSPATH')) {
 
 require_once(MEPR_GATEWAYS_PATH . '/authorizenet/client.php');
 
+use MemberPress\GroundLevel\Support\Time;
+
 class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
 {
-    /**
-     * String used for storing order invoice information in order meta
-     *
-     * @var string
-     */
-    public static $order_invoice_str = '_mepr_authnet_order_invoice';
-
     /**
      * Gateway identifier key
      *
@@ -28,14 +23,6 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
      * @var MeprArtificialAuthorizeNetProfileHttpClient
      */
     protected $client = null;
-
-    /**
-     * Mainly used in order bumps , so we only do 1$ validating transaction on the first bump
-     * In the following up bumps we know this card is good or not already so we don't need validation
-     *
-     * @var boolean
-     */
-    protected $payment_validated;
 
     /**
      * Used in the view to identify the gateway
@@ -138,26 +125,10 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
     }
 
     /**
-     * Log the data
-     *
-     * @param mixed $data The data.
-     *
-     * @return void
-     */
-    public function log($data)
-    {
-        MeprUtils::debug_log('', [$data], WP_CONTENT_DIR . '/authorize-net.log');
-    }
-
-    /**
      * Webhook listener. Responds to select Auth.net webhook notifications.
      */
     public function webhook_listener()
     {
-        $this->log($_REQUEST);
-        $this->log($_POST);
-        $this->log($_GET);
-        $this->log(file_get_contents('php://input'));
         $this->email_status(
             'Webhook Just Came In (' . sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'] ?? '')) . "):\n" . MeprUtils::object_to_string($_REQUEST, true) . "\n",
             $this->settings->debug
@@ -245,6 +216,7 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
      * @param MeprTransaction $transaction The transaction.
      *
      * @return void
+     * @throws Exception When submit-stage pricing fails (the attempt aborts).
      */
     public function process_payment_form($transaction)
     {
@@ -270,7 +242,6 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
      */
     public function process_refund(MeprTransaction $txn)
     {
-        $this->log($txn);
         $this->getHttpClient()->refund_transaction($txn);
     }
 
@@ -334,6 +305,7 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
      * @param MeprTransaction $transaction The transaction.
      *
      * @return void
+     * @throws Exception When submit-stage pricing fails (the attempt aborts).
      */
     public function process_create_subscription($transaction)
     {
@@ -366,18 +338,34 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
      * @param integer $subscription_id The subscription ID.
      *
      * @return void
+     * @throws MeprGatewayException When the subscription does not exist.
+     * @throws MeprException        When the gateway refuses to cancel the schedule.
+     *
+     * phpcs:ignore Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
      */
     public function process_cancel_subscription($subscription_id)
     {
         $sub = new MeprSubscription($subscription_id);
-        $this->log($subscription_id);
-        $this->log($_REQUEST);
-        $subscription = $this->getHttpClient()->cancel_subscription($sub->subscr_id);
 
-        if ($subscription) {
-            $_REQUEST['subscr_id'] = $subscription;
-            $this->record_cancel_subscription();
+        if (!($sub->id > 0)) {
+            throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
         }
+
+        // A subscription can reach here with no schedule at the gateway, so the
+        // cancellation is recorded locally, and the gateway is left alone. Asked
+        // to cancel a schedule it does not have, the gateway answers with an
+        // error, which would leave the subscription active.
+        if ($sub->has_gateway_subscr_id()) {
+            $cancelled = $this->getHttpClient()->cancel_subscription($sub->subscr_id);
+
+            if (!$cancelled) {
+                return;
+            }
+        }
+
+        $_REQUEST['subscr_id'] = $sub->subscr_id;
+
+        $this->record_cancel_subscription();
     }
 
     /**
@@ -402,6 +390,10 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
 
         $sub->status = MeprSubscription::$cancelled_str;
         $sub->store();
+
+        if (isset($_REQUEST['expire'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+            $sub->limit_reached_actions();
+        }
 
         if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) {
             MeprUtils::send_cancelled_sub_notices($sub);
@@ -433,159 +425,384 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
     }
 
     /**
-     * Process the single order
+     * Resolve the CIM customer and the one card the checkout will use, as
+     * `{ customerProfileId, customerPaymentProfileId }`.
      *
-     * @param MeprTransaction $txn             The transaction.
-     * @param string          $data_value      The data value.
-     * @param string          $data_descriptor The data descriptor.
-     * @param string          $cvc_code        The CVC code.
+     * This is the only place that knows which card the buyer just submitted,
+     * so the card is resolved here once and then used by both the capture and
+     * the schedules. That is what keeps a schedule on the same card the
+     * capture charged.
      *
-     * @return void
+     * The card comes from the Accept.js nonce every time: a stored card is
+     * never selected from the customer's profile, because
+     * `getCustomerProfile` states no ordering for the cards it returns and
+     * marks only the default one, so any selection among them would be a
+     * guess at which card the buyer meant. When the nonce yields no payment
+     * profile, the signup fails here rather than charging a card the buyer did
+     * not choose.
+     *
+     * A new customer is built from the creation response's own ids, which are
+     * immediately usable for charges; re-reading a just-created profile races
+     * Authorize.net's eventually consistent GET path.
+     *
+     * @param  MeprUser $usr             The purchasing user.
+     * @param  string   $data_value      The Accept.js data value.
+     * @param  string   $data_descriptor The Accept.js data descriptor.
+     * @return array{customerProfileId:string,customerPaymentProfileId:string}
+     * @throws MeprGatewayException When no payment profile can be resolved.
      */
-    public function process_single_order($txn, $data_value, $data_descriptor, $cvc_code)
+    private function ensure_customer_profile(MeprUser $usr, string $data_value, string $data_descriptor): array
     {
-        $user                  = $txn->user();
         $client                = $this->getHttpClient();
-        $authorizenet_customer = $client->get_customer_profile($user->ID);
+        $authorizenet_customer = $client->get_customer_profile($usr->ID);
 
-        if ($authorizenet_customer) {
-            $is_new_user       = false;
-            $new_payment_profile = $client->create_customer_payment_profile(
-                $user,
+        if (is_array($authorizenet_customer)) {
+            $payment_profile_id = $client->create_customer_payment_profile(
+                $usr,
                 $authorizenet_customer,
                 $data_value,
                 $data_descriptor
             );
 
-            if ($new_payment_profile) {
-                $authorizenet_customer['newCustomerPaymentProfileId'] = $new_payment_profile;
+            if (empty($payment_profile_id)) {
+                throw new MeprGatewayException(wp_kses(__('Your card could not be saved, so the payment was not taken. Please check the card details and try again.', 'memberpress'), []));
             }
-        } else {
-            $is_new_user = true;
-            $client->create_customer_profile($user, $data_value, $data_descriptor);
-            $authorizenet_customer = $client->get_customer_profile($user->ID);
+
+            return [
+                'customerProfileId'        => (string) $authorizenet_customer['customerProfileId'],
+                'customerPaymentProfileId' => $payment_profile_id,
+            ];
         }
 
-        $this->log($authorizenet_customer);
+        $created            = $client->create_customer_profile($usr, $data_value, $data_descriptor);
+        $payment_profile_id = $created['customerPaymentProfileIdList']['numericString'] ?? null;
 
-        if ($is_new_user || empty($data_descriptor) || empty($data_value)) {
-            // Wait some time for the customer to occupy on authorizenet server.
-            sleep(14);
+        if (!isset($created['customerProfileId']) || !is_scalar($payment_profile_id) || (string) $payment_profile_id === '') {
+            throw new MeprGatewayException(wp_kses(__('The payment profile could not be created.', 'memberpress'), []));
         }
 
-        if ($txn->is_one_time_payment()) {
-            $txn_num = $client->charge_customer($authorizenet_customer, $txn, true, $cvc_code);
+        return [
+            'customerProfileId'        => (string) $created['customerProfileId'],
+            'customerPaymentProfileId' => (string) $payment_profile_id,
+        ];
+    }
 
-            if (!empty($txn)) {
-                $txn->status    = MeprTransaction::$complete_str;
-                $txn->trans_num = $txn_num;
-                $txn->save();
+    /**
+     * Assert that Authorize.net can express this subscription's billing
+     * period, before any money moves.
+     *
+     * ARB accepts a day-based interval of 7 through 365 and a month-based one
+     * of 1 through 12, rejecting anything else with E00022 (measured against
+     * the sandbox). A period the schedule cannot express must therefore stop
+     * the signup while it is still free to stop: after the capture, a schedule
+     * failure leaves the member paid up on a subscription that never renews.
+     *
+     * A subscription whose payment cycles are limited to the period settled at
+     * checkout gets no schedule at all, so it has nothing to validate.
+     *
+     * @param  array $schedule A computed schedule.
+     * @return void
+     * @throws MeprGatewayException When ARB cannot express the billing period.
+     */
+    private function validate_schedule(array $schedule): void
+    {
+        if ($schedule['total_occurrences'] < 1) {
+            return;
+        }
 
-                MeprUtils::send_signup_notices($txn);
-                MeprUtils::send_transaction_receipt_notices($txn);
+        $length = (int) $schedule['length'];
 
-                add_filter('mepr_signup_checkout_url', function ($uri, $txn) {
-                    $mepr_options    = MeprOptions::fetch();
-                    $product         = new MeprProduct($txn->product_id);
-                    $sanitized_title = sanitize_title($product->post_title);
-
-                    return $mepr_options->thankyou_page_url("membership_id={$txn->product_id}&membership={$sanitized_title}&trans_num={$txn->trans_num}");
-                }, 10, 2);
-            }
+        if ($schedule['unit'] === 'months') {
+            $expressible = $length >= 1 && $length <= 12;
+        } elseif ($schedule['unit'] === 'days') {
+            $expressible = $length >= 7 && $length <= 365;
         } else {
-            $sub = $txn->subscription();
+            $expressible = false;
+        }
 
-            // This will only work before maybe_cancel_old_sub is run.
-            $upgrade   = $sub->is_upgrade();
-            $downgrade = $sub->is_downgrade();
+        if (!$expressible) {
+            throw new MeprGatewayException(wp_kses(__('This membership\'s billing period is not supported by this payment method. Please contact us.', 'memberpress'), []));
+        }
+    }
 
-            $event_txn = $sub->maybe_cancel_old_sub();
+    /**
+     * Compute the ARB schedule for a subscription whose first period is
+     * settled at checkout.
+     *
+     * The schedule never bills the first period: it starts one trial (for
+     * a trialing subscription) or one billing period out, and with a
+     * payment-cycle limit, a non-trial subscription's occurrence count
+     * drops by one, because the checkout capture consumed cycle one. Each
+     * schedule carries its own invoice number, so identical pricing terms
+     * in one order cannot collide in ARB duplicate detection.
+     *
+     * The base timestamp is passed in rather than read from the subscription,
+     * because the subscription's own `created_at` is stamped again when it is
+     * activated, after this runs. On a two-page checkout the stored value can
+     * be from the earlier page, which would start the schedule before the
+     * period the member is actually granted.
+     *
+     * @param  MeprSubscription $sub     The subscription.
+     * @param  integer          $base_ts The instant the first period begins.
+     * @return array<string,mixed> The schedule fields for the ARB request.
+     */
+    private function arb_schedule(MeprSubscription $sub, int $base_ts): array
+    {
+        if ($sub->period_type === 'weeks') {
+            $length = $sub->period * 7;
+            $unit   = 'days';
+        } elseif ($sub->period_type === 'years') {
+            $length = $sub->period * 365;
+            $unit   = 'days';
+        } else {
+            $length = $sub->period;
+            $unit   = $sub->period_type;
+        }
 
-            if ($upgrade) {
-                $this->upgraded_sub($sub, $event_txn);
-            } elseif ($downgrade) {
-                $this->downgraded_sub($sub, $event_txn);
-            } else {
-                $this->new_sub($sub, true);
+        if ($sub->trial && $sub->trial_days > 0) {
+            $start_ts = $base_ts + MeprUtils::days($sub->trial_days);
+        } elseif ($sub->period_type === 'months') {
+            $start_ts = $base_ts + MeprUtils::months((int) $sub->period, $base_ts);
+        } elseif ($sub->period_type === 'years') {
+            $start_ts = $base_ts + MeprUtils::years((int) $sub->period, $base_ts);
+        } elseif ($sub->period_type === 'weeks') {
+            $start_ts = $base_ts + MeprUtils::weeks((int) $sub->period);
+        } else {
+            $start_ts = $base_ts + MeprUtils::days((int) $sub->period);
+        }
+
+        if (empty($sub->limit_cycles)) {
+            $total_occurrences = 9999;
+        } elseif ($sub->trial && $sub->trial_days > 0) {
+            $total_occurrences = (int) $sub->limit_cycles_num;
+        } else {
+            // The checkout capture consumed cycle one.
+            $total_occurrences = (int) $sub->limit_cycles_num - 1;
+        }
+
+        return [
+            'length'            => $length,
+            'unit'              => $unit,
+            'start_date'        => gmdate('Y-m-d', $start_ts),
+            'total_occurrences' => $total_occurrences,
+            'amount'            => MeprUtils::format_float((float) $sub->total),
+            'invoice_number'    => (string) $sub->id,
+        ];
+    }
+
+    /**
+     * Record a checkout row the combined capture settled.
+     *
+     * Order rows carry synthetic ids, and the order alone carries the
+     * gateway transaction number; a row outside an order keeps the
+     * gateway id. A row needing no payment books through the free
+     * gateway, which supplies its own number when no capture ran. A
+     * recurring row books its confirmation row, and a charged first
+     * period books a payment row carrying the row's own stamped figures.
+     *
+     * Both paid doors below are reached only for a row the capture paid
+     * for, so the number they receive is always the gateway's own: the
+     * capture takes the sum of every row's total, and a row reaches
+     * `record_one_time_payment()` only when payment is required on a
+     * one-time row, which means its own total is positive.
+     *
+     * @param  MeprTransaction       $txn       The stored row.
+     * @param  MeprSubscription|null $sub       The row's subscription when recurring.
+     * @param  MeprOrder|null        $order     The order, when the checkout has one.
+     * @param  string|null           $trans_num The capture's transaction number, or null when nothing was captured.
+     * @param  array|null            $card      The charged card, as `{ last4 }`, when money moved.
+     * @return void
+     */
+    private function record_checkout_row(MeprTransaction $txn, ?MeprSubscription $sub, ?MeprOrder $order, ?string $trans_num, ?array $card): void
+    {
+        $row_trans_num = $order instanceof MeprOrder ? 'mi_' . $order->id . '_' . uniqid() : $trans_num;
+
+        if (!$txn->is_payment_required()) {
+            MeprTransaction::create_free_transaction($txn, false, $row_trans_num);
+
+            return;
+        }
+
+        if ($txn->is_one_time_payment() || !($sub instanceof MeprSubscription)) {
+            $this->record_one_time_payment($txn, $row_trans_num);
+
+            return;
+        }
+
+        $amount_breakdown = $txn->amount_breakdown();
+
+        $this->record_create_sub($sub);
+
+        if ((float) $txn->total > 0) {
+            $expires_at = null;
+
+            if ($sub->trial && $sub->trial_days > 0) {
+                $expires_at = MeprUtils::ts_to_mysql_date(time() + MeprUtils::days($sub->trial_days));
             }
 
-            // Charge a 1 dollar to validate payment source.
-            if (MeprHooks::apply_filters('mepr_authorize_profile_validation_txn_enabled', false) && $this->payment_validated !== true) {
-                $validation_txn = clone $txn;
-                $validation_txn->set_subtotal(1);
-                $validation_txn->trans_num = $client->charge_customer($authorizenet_customer, $validation_txn, false, $cvc_code);
-            }
-
-            $subscr_id = $client->create_subscription_from_customer(
-                $authorizenet_customer,
-                $txn,
+            $this->record_sub_payment(
                 $sub,
-                $data_descriptor,
-                $data_value
+                (float) $txn->total,
+                $row_trans_num,
+                $card,
+                $expires_at,
+                $order instanceof MeprOrder ? $order->id : 0,
+                $amount_breakdown
             );
-
-            if (isset($validation_txn)) {
-                $client->void_transaction($validation_txn);
-                $this->payment_validated = true;
-            }
-
-            if ($subscr_id) {
-                $sub->subscr_id = $subscr_id;
-                $sub->status    = \MeprSubscription::$active_str;
-                $sub->save();
-                $txn->status   = \MeprTransaction::$confirmed_str;
-                $txn->txn_type = \MeprTransaction::$subscription_confirmation_str;
-
-                if (empty($sub->trial)) {
-                    $txn->expires_at = MeprUtils::ts_to_mysql_date(time() + MeprUtils::days(1), 'Y-m-d 23:59:59');
-                } else {
-                    $txn->status   = \MeprTransaction::$complete_str;
-                    $txn->txn_type = MeprTransaction::$payment_str;
-                }
-
-                $txn->save();
-                MeprHooks::do_action('mepr_auth_net_subscription_initialized', $txn);
-            }
-
-            MeprUtils::send_signup_notices($txn);
-
-            add_filter('mepr_signup_checkout_url', function ($uri, $txn) {
-                $mepr_options    = MeprOptions::fetch();
-                $product         = new MeprProduct($txn->product_id);
-                $sanitized_title = sanitize_title($product->post_title);
-
-                return $mepr_options->thankyou_page_url("membership_id={$txn->product_id}&membership={$sanitized_title}&trans_num={$txn->trans_num}");
-            }, 10, 2);
         }
     }
 
     /**
      * Processes the signup form for a given transaction.
      *
+     * One committing quote prices the whole order, and ONE capture takes
+     * the sum of the stamped rows. Every recurring row's ARB schedule is
+     * created after the money, starting one period (or one trial) out,
+     * so no schedule ever bills the first period. A pricing failure or a
+     * decline aborts before anything exists at Authorize.net; a schedule
+     * failure after a successful capture is logged, and the paid rows
+     * still record.
+     *
      * @param MeprTransaction $txn The transaction object.
+     *
+     * @throws Exception When submit-stage pricing fails or the capture is declined (the attempt aborts).
      */
     public function process_signup_form($txn)
     {
-        if (!isset($_POST['dataValue']) && !isset($_POST['dataValue'])) {
+        if (!isset($_POST['dataValue'])) {
             return;
         }
 
         $order_bump_product_ids = isset($_POST['mepr_order_bumps']) && is_array($_POST['mepr_order_bumps']) ? array_map('intval', $_POST['mepr_order_bumps']) : [];
         $order_bump_products    = MeprCheckoutCtrl::get_order_bump_products($txn->product_id, $order_bump_product_ids);
         $order_bumps            = $this->process_order($txn, $order_bump_products);
-        array_unshift($order_bumps, $txn);
-        unset($_POST['mepr_order_bumps']);
+
+        $sub = $txn->subscription();
+
+        // One fresh submit-stage quote prices the whole order before any
+        // money moves: the capture below reads the stamped rows, and a
+        // pricing failure propagates, so the attempt aborts before
+        // anything is charged.
+        (new MeprOrderQuoteBuilder())->price_order($txn, $sub instanceof MeprSubscription ? $sub : null, $order_bumps);
+
         $data_value      = sanitize_text_field(wp_unslash($_POST['dataValue']));
         $data_descriptor = sanitize_text_field(wp_unslash($_POST['dataDescriptor'] ?? ''));
         $cvc_code        = isset($_POST['cvc-code']) ? sanitize_text_field(wp_unslash($_POST['cvc-code'])) : null;
-        $this->log('data value' . $data_value);
-        $this->log('data descriptor' . $data_descriptor);
 
-        foreach ($order_bumps as $bump) {
-            $this->process_single_order($bump, $data_value, $data_descriptor, $cvc_code);
-            $data_value      = null;
-            $data_descriptor = null;
+        $client                = $this->getHttpClient();
+        $authorizenet_customer = $this->ensure_customer_profile($txn->user(), $data_value, $data_descriptor);
+
+        // Pair every row with its own subscription instance, so the
+        // schedule id set below is the instance the recording reads.
+        $pairs       = [];
+        $order_total = 0.00;
+
+        // One instant begins every first period in this order, and every
+        // schedule is measured from it.
+        $now = Time::now();
+
+        foreach (array_merge([$txn], $order_bumps) as $row) {
+            $row_sub  = $row->subscription();
+            $row_sub  = $row_sub instanceof MeprSubscription ? $row_sub : null;
+            $schedule = null;
+
+            // Each schedule is computed once here and checked before the
+            // capture, so a billing period the gateway cannot express stops the
+            // signup while stopping is still free.
+            if ($row_sub instanceof MeprSubscription && $row->is_payment_required()) {
+                $schedule = $this->arb_schedule($row_sub, $now);
+
+                $this->validate_schedule($schedule);
+            }
+
+            $pairs[]      = [$row, $row_sub, $schedule];
+            $order_total += (float) $row->total;
         }
+
+        // The capture is the atomic decision: one transaction takes the
+        // displayed total, so a decline aborts the whole order before
+        // any schedule exists. The order alone carries the capture's
+        // transaction number.
+        $order     = $txn->order();
+        $trans_num = null;
+        $card      = null;
+
+        if ($order_total > 0) {
+            $capture   = $client->charge_customer($authorizenet_customer, $txn, $order_total, $cvc_code);
+            $trans_num = $capture['trans_num'];
+            $card      = $capture['card'];
+
+            // The order is the only home of the capture's number, so it is
+            // stored the moment the capture succeeds: the number survives a
+            // failure anywhere in the schedule loop below, the admin UI can
+            // always reconstitute it for the rows, and a webhook for this
+            // capture can recognize it as already recorded.
+            if ($order instanceof MeprOrder) {
+                $order->trans_num = $trans_num;
+                $order->store();
+            }
+        }
+
+        // The schedules bill renewals only. After a successful capture, a
+        // schedule failure is not a customer loss: the paid rows still
+        // record below, and the affected subscription simply carries no
+        // schedule and lapses when the period ends. With nothing captured,
+        // the failure aborts the signup instead.
+        foreach ($pairs as [$row, $row_sub, $schedule]) {
+            if (!is_array($schedule) || $schedule['total_occurrences'] < 1) {
+                continue;
+            }
+
+            try {
+                $row_sub->subscr_id = $client->create_subscription_from_customer($authorizenet_customer, $row, $row_sub, $schedule);
+            } catch (Exception $e) {
+                if (!($order_total > 0)) {
+                    throw $e;
+                }
+
+                // The captured period is granted below, and this subscription
+                // simply carries no schedule: it never renews and lapses when
+                // the period ends. It stays active while a subscription whose
+                // single cycle is paid is cancelled at checkout, so an active
+                // subscription holding a locally generated number is one whose
+                // schedule failed.
+                MeprUtils::debug_log("authorize-arb-create-failed: subscription $row_sub->id: " . $e->getMessage());
+            }
+        }
+
+        foreach ($pairs as [$row, $row_sub]) {
+            $this->record_checkout_row($row, $row_sub, $order instanceof MeprOrder ? $order : null, $trans_num, $card);
+
+            // The hook announces a schedule that exists at the gateway, so it
+            // carries the row that owns that schedule and fires once for each
+            // of them, after the row is recorded.
+            if ($row_sub instanceof MeprSubscription && $row_sub->has_gateway_subscr_id()) {
+                MeprHooks::do_action('mepr_auth_net_subscription_initialized', $row);
+            }
+        }
+
+        // Completing the order declares its processing pass done, which is
+        // what fires the order-level tax filing.
+        if ($order instanceof MeprOrder && !$order->is_complete()) {
+            $order->status = MeprOrder::$complete_str;
+            $order->store();
+        }
+
+        $product = $txn->product();
+
+        $thank_you_page_args = [
+            'membership'     => sanitize_title($product->post_title),
+            'membership_id'  => $product->ID,
+            'transaction_id' => $txn->id,
+        ];
+
+        if ($sub instanceof MeprSubscription) {
+            $thank_you_page_args['subscription_id'] = $sub->id;
+        }
+
+        $thank_you_url = MeprOptions::fetch()->thankyou_page_url($thank_you_page_args);
+
+        add_filter('mepr_signup_checkout_url', static fn() => $thank_you_url);
 
         if (isset($_POST['mepr_payment_method'])) {
             unset($_POST['mepr_payment_method']);
@@ -655,12 +872,23 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
             $prd->price = $amount;
         }
 
-        $invoice = MeprTransactionsHelper::get_invoice($txn);
-        echo $invoice; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        // The buyer selected these on the first page, so the second page
+        // itemizes them: the amount on screen is the amount the capture takes.
+        $order_bumps = $this->get_order_bumps((int) $txn->product_id);
+
+        if (count($order_bumps)) {
+            echo wp_kses(
+                MeprTransactionsHelper::get_invoice_order_bumps($txn, '', $order_bumps),
+                MeprAppHelper::kses_form_tags()
+            );
+        } else {
+            echo wp_kses(MeprTransactionsHelper::get_invoice($txn), MeprAppHelper::kses_form_tags());
+        }
         ?>
         <form action="" method="post" id="mepr-authorizenet-payment-form">
             <input type="hidden" name="mepr_process_payment_form" value="Y" />
             <input type="hidden" name="mepr_transaction_id" value="<?php echo esc_attr($txn->id); ?>" />
+            <?php MeprTransactionsHelper::checkout_token_field($txn); ?>
             <?php
             foreach ($order_bump_product_ids as $order_id) {
                 ?>
@@ -670,7 +898,10 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
             ?>
             <div class="mepr-payment-method-desc-text mp_wrapper" style="display: block;">
                 <?php
-                echo MeprView::get_string('/checkout/MeprAuthorizeProfileGateway/payment_gateway_fields', get_defined_vars()); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+                echo wp_kses(
+                    MeprView::get_string('/checkout/MeprAuthorizeProfileGateway/payment_gateway_fields', get_defined_vars()),
+                    MeprAppHelper::kses_form_tags()
+                );
                 ?>
                 <br>
                 <input type="submit" class="mepr-submit"
@@ -726,6 +957,12 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
         $usr = $sub->user();
         if (!isset($usr->ID) || (int) $usr->ID <= 0) {
             throw new MeprGatewayException(esc_html__('Your payment details are invalid, please check them and try again.', 'memberpress'));
+        }
+
+        // A subscription with no schedule at the gateway has nothing to bill,
+        // so there is no card on it to change.
+        if (!$sub->has_gateway_subscr_id()) {
+            throw new MeprGatewayException(wp_kses(__('This subscription has no future payments scheduled, so its payment method cannot be updated.', 'memberpress'), []));
         }
 
         $args = [
@@ -824,14 +1061,9 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
                                autocomplete="cc-number" placeholder="<?php echo esc_attr(MeprUtils::cc_num($last4)); ?>"
                                required />
                         <input type="hidden" class="mepr-cc-num" name="update_cc_num" />
-                        <script>
-                          jQuery(document).ready(function ($) {
-                            $('input.cc-number').on('change blur', function (e) {
-                              var num = $(this).val().replace(/ /g, '');
-                              $('input.mepr-cc-num').val(num);
-                            });
-                          });
-                        </script>
+                        <?php
+                        MeprUtils::print_cc_number_script('mepr-authorize-profile-update');
+                        ?>
                     </div>
 
                     <input type="hidden" name="mepr-cc-type" class="cc-type" value="" />
@@ -845,15 +1077,9 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
                                pattern="\d*" autocomplete="cc-exp" placeholder="mm/yy" required>
                         <input type="hidden" class="cc-exp-month" name="update_cc_exp_month" />
                         <input type="hidden" class="cc-exp-year" name="update_cc_exp_year" />
-                        <script>
-                          jQuery(document).ready(function ($) {
-                            $('input.cc-exp').on('change blur', function (e) {
-                              var exp = $(this).payment('cardExpiryVal');
-                              $('input.cc-exp-month').val(exp.month);
-                              $('input.cc-exp-year').val(exp.year);
-                            });
-                          });
-                        </script>
+                        <?php
+                        MeprUtils::print_cc_exp_script('mepr-authorize-profile-update');
+                        ?>
                     </div>
 
                     <div class="mp-form-row">

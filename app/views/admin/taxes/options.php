@@ -14,7 +14,7 @@ if (!defined('ABSPATH')) {
             MeprAppHelper::info_tooltip(
                 'mepr-options-calculate-taxes',
                 __('Enable Tax Calculations', 'memberpress'),
-                __('Enable tax calculations on transactions on all memberships other than those where tax calculations have been specifically disabled.', 'memberpress')
+                __('Enable tax calculations on transactions on all products other than those where tax calculations have been specifically disabled.', 'memberpress')
             );
             ?>
         </th>
@@ -35,8 +35,8 @@ if (!defined('ABSPATH')) {
             <?php
             MeprAppHelper::info_tooltip(
                 'mepr-tax-calc-type',
-                __('Are membership prices exclusive or inclusive tax?', 'memberpress'),
-                __('<strong>Exclusive:</strong> The customer will pay the price of the membership plus the cost of the tax.</br></br><strong>Inclusive:</strong> The customer will pay just the price of the membership but will include the tax.', 'memberpress')
+                __('Are product prices exclusive or inclusive tax?', 'memberpress'),
+                __('<strong>Exclusive:</strong> The customer will pay the price of the product plus the cost of the tax.</br></br><strong>Inclusive:</strong> The customer will pay just the price of the product but will include the tax.', 'memberpress')
             );
             ?>
           </th>

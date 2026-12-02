@@ -1,6 +1,18 @@
-<?php if (!defined('ABSPATH')) {
-    die('You are not allowed to call this page directly.');
-} ?>
+<?php
+
+/**
+ * View: admin/onboarding/wizard.
+ *
+ * @var array $steps
+ */
+
+use MemberPress\GroundLevel\Mothership\AbstractPluginConnection;
+
+defined('ABSPATH') || exit;
+
+$plugin_connection = memberpress()->container()->get(AbstractPluginConnection::class);
+?>
+
 <div class="mepr-wizard">
   <div class="mepr-wizard-inner">
     <div class="mepr-onboarding-logo">
@@ -53,9 +65,7 @@
         $extra_class = '';
 
         if ($key === 0) {
-            $li = get_site_transient('mepr_license_info');
-
-            if (!$li) {
+            if (!$plugin_connection->getLicenseActivationStatus()) {
                 $extra_class = ' mepr-hidden';
             }
         }

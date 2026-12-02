@@ -38,13 +38,14 @@ if (!empty($product->group_id)) {
         <?php esc_html_e('Highlighted', 'memberpress'); ?>
       </label>
       <?php
+        // Keep the translation calls in this file on ONE line with phpcs:ignore after
+        // the closing paren. The Lite text-domain converter skips any call carrying a
+        // directive inside its argument list, silently shipping the wrong domain
+        // (memberpress-lite#63). Re-wrap only once memberpress-lite#64 lands.
         MeprAppHelper::info_tooltip(
             'mepr-pricing-page-highlight',
             __('Highlight', 'memberpress'),
-            __(
-                '<strong>Highlighted:</strong> Make this a Highlighted option on the Group Pricing Page. This makes it stand-out from the other listed memberships.', // phpcs:ignore Generic.Files.LineLength.TooLong
-                'memberpress'
-            )
+            __('<strong>Highlighted:</strong> Make this a Highlighted option on the Group Pricing Page. This makes it stand-out from the other listed memberships.', 'memberpress') // phpcs:ignore Generic.Files.LineLength.TooLong
         );
         ?>
     </div>
@@ -71,10 +72,7 @@ if (!empty($product->group_id)) {
         MeprAppHelper::info_tooltip(
             'mepr-pricing-display',
             __('Pricing Display', 'memberpress'),
-            __(
-                'This determines how the price will be displayed on the pricing table. If \'Auto\' is selected then MemberPress will automatically generate the price for you, if \'Custom\' is selected then you\'ll be able to enter your own custom pricing terms and if you select \'None\' then no price will be visible.', // phpcs:ignore Generic.Files.LineLength.TooLong
-                'memberpress'
-            )
+            __('This determines how the price will be displayed on the pricing table. If \'Auto\' is selected then MemberPress will automatically generate the price for you, if \'Custom\' is selected then you\'ll be able to enter your own custom pricing terms and if you select \'None\' then no price will be visible.', 'memberpress') // phpcs:ignore Generic.Files.LineLength.TooLong
         );
         ?>
       <select id="mepr-pricing-display" name="<?php echo esc_attr(MeprProduct::$pricing_display_str); ?>">

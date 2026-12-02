@@ -1,8 +1,18 @@
 <?php if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
-} ?>
+}
 
-<input type="hidden" name="action" value="<?php echo esc_attr(sanitize_text_field(wp_unslash($_REQUEST['action'] ?? ''))); ?>" />
+// Resolve currency symbol from subscription's latest transaction, falling back to primary.
+$sub_currency_symbol = $mepr_options->currency_symbol;
+if (isset($sub) && method_exists($sub, 'latest_txn')) {
+    $sub_latest_txn = $sub->latest_txn();
+    if ($sub_latest_txn && !empty($sub_latest_txn->currency)) {
+        $sub_currency_symbol = MeprCurrencyService::get_symbol($sub_latest_txn->currency);
+    }
+}
+?>
+
+<input type="hidden" name="action" value="<?php echo esc_attr(MeprAppCtrl::get_param('action')); ?>" />
 <?php wp_nonce_field('mepr_create_or_update_subscription', 'mepr_subscriptions_nonce'); ?>
 
 <tr valign="top">
@@ -13,6 +23,30 @@
   </td>
 </tr>
 
+<?php
+// Cart order back-link via the subscription's latest transaction.
+$_sub_order_id = 0;
+if (isset($sub) && (int) $sub->id > 0) {
+    $sub_latest = $sub->latest_txn();
+    if ($sub_latest && (int) $sub_latest->order_id > 0) {
+        $_sub_order_id = (int) $sub_latest->order_id;
+    }
+}
+if ($_sub_order_id > 0) :
+    $_sub_order = new MeprOrder($_sub_order_id);
+    if ((int) $_sub_order->id > 0 && $_sub_order->order_type === MeprOrder::$cart_type_str) :
+        ?>
+<tr valign="top">
+    <th scope="row"><label><?php esc_html_e('Cart Order:', 'memberpress'); ?></label></th>
+    <td>
+        <a href="<?php echo esc_url(admin_url('admin.php?page=memberpress-orders&action=detail&id=' . $_sub_order->id)); ?>">
+            <?php echo esc_html($_sub_order->trans_num); ?>
+        </a>
+    </td>
+</tr>
+    <?php endif;
+endif; ?>
+
 <tr valign="top">
   <th scope="row"><label for="user_login"><?php esc_html_e('User*:', 'memberpress'); ?></label></th>
   <td>
@@ -22,7 +56,7 @@
 </tr>
 
 <tr valign="top">
-  <th scope="row"><label for="product_id"><?php esc_html_e('Membership*:', 'memberpress'); ?></label></th>
+  <th scope="row"><label for="product_id"><?php echo esc_html(sprintf('%s*:', MeprProduct::singular_label())); ?></label></th>
   <td>
     <?php $products = MeprCptModel::all('MeprProduct', false, [
     'orderby' => 'title',
@@ -33,14 +67,16 @@
         <option value="<?php echo esc_attr($product->ID); ?>" <?php selected($sub->product_id, $product->ID); ?>><?php echo esc_html($product->post_title); ?></option>
       <?php endforeach; ?>
     </select>
-    <p class="description"><?php esc_html_e('The membership that was purchased', 'memberpress'); ?></p>
+    <p class="description"><?php
+        // Translators: %s: product/membership noun, cart-aware.
+        echo esc_html(sprintf(__('The %s that was purchased', 'memberpress'), strtolower(MeprProduct::singular_label()))); ?></p>
   </td>
 </tr>
 
 <tr valign="top">
   <th scope="row"><label for="price"><?php esc_html_e('Sub-Total*:', 'memberpress'); ?></label></th>
   <td>
-    <span><?php echo esc_html($mepr_options->currency_symbol); ?></span>
+    <span><?php echo esc_html($sub_currency_symbol); ?></span>
     <input type="text" name="price" id="price" value="<?php echo esc_attr(MeprUtils::format_currency_float($sub->price)); ?>" class="regular-text" style="width:95px !important;"/>
     <p class="description"><?php esc_html_e('The sub-total (amount before tax) of this subscription', 'memberpress'); ?></p>
   </td>
@@ -49,7 +85,7 @@
 <tr valign="top">
   <th scope="row"><label for="tax_amount"><?php esc_html_e('Tax Amount:', 'memberpress'); ?></label></th>
   <td>
-    <span><?php echo esc_html($mepr_options->currency_symbol); ?></span>
+    <span><?php echo esc_html($sub_currency_symbol); ?></span>
     <input type="text" name="tax_amount" id="tax_amount" value="<?php echo esc_attr(MeprUtils::format_currency_float($sub->tax_amount)); ?>" class="regular-text" style="width:95px !important;"/>
     <p class="description"><?php esc_html_e('The amount of taxes for this subscription', 'memberpress'); ?></p>
   </td>
@@ -134,7 +170,7 @@
         </label>
     </th>
     <td>
-        <span><?php echo esc_html($mepr_options->currency_symbol); ?></span>
+        <span><?php echo esc_html($sub_currency_symbol); ?></span>
         <input type="text" name="trial_amount" id="trial_amount" value="<?php echo esc_attr(MeprUtils::format_currency_float($sub->trial_amount)); ?>" class="regular-text" style="width:95px !important;"/>
         <p class="description"><?php esc_html_e('The sub-total (amount before tax) of this subscription', 'memberpress'); ?></p>
     </td>

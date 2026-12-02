@@ -50,9 +50,9 @@ abstract class MeprBaseMetaModel extends MeprBaseModel
      *
      * Mimics the behavior of 'add_{type}_meta'
      *
-     * @param string $meta_key   Meta key.
-     * @param string $meta_value Meta value. Will be serialized if an object or an array.
-     * @param string $unique     Value should be unique for the meta_key/object_id.
+     * @param string  $meta_key   Meta key.
+     * @param mixed   $meta_value Meta value. Will be serialized if an object or an array.
+     * @param boolean $unique     Value should be unique for the meta_key/object_id.
      *
      * @return integer|false The meta ID on success, false on failure.
      */
@@ -69,7 +69,7 @@ abstract class MeprBaseMetaModel extends MeprBaseModel
      * Mimics the behavior of 'update_{type}_meta'
      *
      * @param  string $meta_key   Meta key.
-     * @param  string $meta_value Meta value. Will be serialized if an object or an array.
+     * @param  mixed  $meta_value Meta value. Will be serialized if an object or an array.
      * @param  string $prev_value Prev value.
      * @return integer|boolean Meta ID if the key didn't exist, true on successful update, false on failure.
      */

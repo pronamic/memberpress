@@ -15,9 +15,11 @@ class MeprUsageCtrl extends MeprBaseCtrl
             add_filter('cron_schedules', [$this,'intervals']);
             add_action('mepr_snapshot_worker', [$this,'snapshot']);
 
-            if (!wp_next_scheduled('mepr_snapshot_worker')) {
-                 wp_schedule_event(time() + MeprUtils::weeks(1), 'mepr_snapshot_interval', 'mepr_snapshot_worker');
-            }
+            MeprUtils::schedule_event_on_init(
+                time() + MeprUtils::weeks(1),
+                'mepr_snapshot_interval',
+                'mepr_snapshot_worker'
+            );
         }
 
         add_action('mepr_display_general_options', [$this,'display_options'], 99);

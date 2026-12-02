@@ -20,8 +20,9 @@ jQuery(document).ready(function($) {
     var form = $(this).closest('form');
     var submittedTelInputs = document.querySelectorAll(".mepr-tel-input");
     for (var i = 0; i < submittedTelInputs.length; i++) {
-      var iti = window.intlTelInputGlobals.getInstance(submittedTelInputs[i]);
-      submittedTelInputs[i].value = iti.getNumber();
+      submittedTelInputs[i].value = typeof meprGetTelephoneNumber === 'function'
+        ? meprGetTelephoneNumber(submittedTelInputs[i])
+        : submittedTelInputs[i].value;
     }
   });
 

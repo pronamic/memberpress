@@ -44,10 +44,10 @@ $features          = array_merge(
         <div class="mepr-wizard-feature-right">
             <?php if ($feature['selectable']) : ?>
             <input type="checkbox" class="mepr-wizard-feature-input" value="<?php echo esc_attr($key); ?>" <?php checked(in_array($key, $selected_features, true)); ?> />
-            <img class="mepr-wizard-feature-checked" src="<?php echo esc_url(MEPR_IMAGES_URL . '/onboarding/checkbox-checked.svg'); ?>" alt="" />
-            <img class="mepr-wizard-feature-unchecked" src="<?php echo esc_url(MEPR_IMAGES_URL . '/onboarding/checkbox-unchecked.svg'); ?>" alt="" />
+            <img class="mepr-wizard-feature-checked" src="<?php echo esc_url(MEPR_BRAND_URL . '/images/onboarding/checkbox-checked.svg'); ?>" alt="<?php esc_attr_e('Selected', 'memberpress'); ?>" />
+            <img class="mepr-wizard-feature-unchecked" src="<?php echo esc_url(MEPR_BRAND_URL . '/images/onboarding/checkbox-unchecked.svg'); ?>" alt="<?php esc_attr_e('Not selected', 'memberpress'); ?>" />
             <?php else : ?>
-            <img src="<?php echo esc_url(MEPR_IMAGES_URL . '/onboarding/checkbox-disabled.svg'); ?>" alt="" />
+            <img src="<?php echo esc_url(MEPR_BRAND_URL . '/images/onboarding/checkbox-disabled.svg'); ?>" alt="<?php esc_attr_e('Unavailable', 'memberpress'); ?>" />
             <?php endif; ?>
 
             <?php if (false === $feature['selectable']) : ?>

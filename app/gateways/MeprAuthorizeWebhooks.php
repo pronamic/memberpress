@@ -25,7 +25,7 @@ class MeprAuthorizeWebhooks
     /**
      * Constructor for the MeprAuthorizeWebhooks class.
      *
-     * @param array                                                             $gateway_settings The gateway settings.
+     * @param object                                                            $gateway_settings The gateway settings.
      * @param MeprAuthorizeAPI|MeprArtificialAuthorizeNetProfileHttpClient|null $authorize_api    Optional. The HTTP client for Authorize.net profile.
      */
     public function __construct($gateway_settings, $authorize_api = null)
@@ -58,7 +58,7 @@ class MeprAuthorizeWebhooks
                         case 'net.authorize.payment.capture.created':
                         case 'net.authorize.payment.fraud.approved':
                             if ($request_json->payload->responseCode > 1) {
-                                  return $this->record_payment_failure($auth_transaction->transaction);
+                                return $this->record_payment_failure($auth_transaction->transaction);
                             } else {
                                 return $this->record_subscription_payment($auth_transaction->transaction);
                             }
@@ -132,12 +132,26 @@ class MeprAuthorizeWebhooks
             $txn_res = MeprTransaction::get_one_by_trans_num($auth_transaction->transId);
 
             if (is_object($txn_res) and isset($txn_res->id)) {
-                $txn         = new MeprTransaction($txn_res->id);
+                $txn = new MeprTransaction($txn_res->id);
+
+                // A repeat delivery of a failure already recorded is a no-op,
+                // otherwise one failed payment would notify the member each
+                // time an event about it arrives.
+                if ($txn->status === MeprTransaction::$failed_str) {
+                    return $txn;
+                }
+
                 $txn->status = MeprTransaction::$failed_str;
                 $txn->store();
+            } elseif (MeprOrder::trans_num_exists((string) $auth_transaction->transId)) {
+                // A charge captured at checkout settles rows that carry
+                // synthetic numbers, so the lookup above cannot find it; the
+                // order carries the capture's own number. Such a charge
+                // settles no schedule, so it has no renewal payment to fail.
+                return false;
             } elseif (!isset($auth_transaction->subscription->id) && $setup_job) {
                 $job                   = new MeprAuthorizeRetryJob();
-                $job->gateway_settings = $this->gateway_settings;
+                $job->gateway_id       = $this->gateway_settings->id;
                 $job->transaction_data = json_encode($auth_transaction);
                 $job->payment_failed   = true;
                 $job->enqueue_in('10m'); // Try again in 10 minutes, then it will retry every 30 minutes after.
@@ -192,10 +206,41 @@ class MeprAuthorizeWebhooks
      */
     public function record_subscription_payment($auth_transaction, $setup_job = true)
     {
+        $failed_txn = null;
+
+        // Whether this site has already recorded the transaction is settled
+        // first, and from two records, because a transaction it recorded is
+        // never a renewal to record again — except a failed row, which is
+        // completed in place (below).
+        if (!empty($auth_transaction->transId)) {
+            $txn = MeprTransaction::get_instance_by_trans_num((string) $auth_transaction->transId);
+
+            if ($txn instanceof MeprTransaction) {
+                // A fraud hold and its later approval share the same
+                // Authorize.net transaction id. Complete the failed row
+                // rather than treating the approval as a redelivery.
+                if ($txn->status === MeprTransaction::$failed_str) {
+                    $failed_txn = $txn;
+                } else {
+                    // A repeat delivery of an already-recorded transaction is a no-op,
+                    // otherwise webhook redeliveries would create duplicate transactions.
+                    return $txn;
+                }
+            }
+
+            // A charge captured at checkout settles rows that carry synthetic
+            // numbers, so the lookup above cannot find it; the order carries
+            // the capture's own number. The checkout records those rows, and
+            // recording here as well would book the money twice.
+            if (MeprOrder::trans_num_exists((string) $auth_transaction->transId)) {
+                return false;
+            }
+        }
+
         if ($setup_job && !isset($auth_transaction->subscription)) {
             // Enqueue a job to try again in 30 minutes.
             $job                   = new MeprAuthorizeRetryJob();
-            $job->gateway_settings = $this->gateway_settings;
+            $job->gateway_id       = $this->gateway_settings->id;
             $job->transaction_data = json_encode($auth_transaction);
             $job->payment_failed   = false;
             $job->enqueue_in('10m'); // Try again in 10 minutes. Then it will retry every 30 minutes after.
@@ -209,7 +254,11 @@ class MeprAuthorizeWebhooks
             return false;
         }
 
-        $txn = $this->insert_transaction($sub, $auth_transaction, MeprTransaction::$complete_str);
+        if ($failed_txn instanceof MeprTransaction) {
+            $txn = $this->complete_failed_transaction($failed_txn, $sub, $auth_transaction);
+        } else {
+            $txn = $this->insert_transaction($sub, $auth_transaction, MeprTransaction::$complete_str);
+        }
 
         $sub->status   = MeprSubscription::$active_str;
         $sub->cc_last4 = substr($auth_transaction->payment->creditCard->cardNumber, -4); // Don't get the XXXX part of the string.
@@ -284,6 +333,41 @@ class MeprAuthorizeWebhooks
         $txn->trans_num       = $auth_transaction->transId;
         $txn->gateway         = $this->gateway_settings->id;
         $txn->set_gross(isset($auth_transaction->settleAmount) ? $auth_transaction->settleAmount : $auth_transaction->authAmount);
+        $txn->store();
+
+        return $txn;
+    }
+
+    /**
+     * Complete a transaction previously recorded as failed.
+     *
+     * A fraud hold and its later approval share the same Authorize.net
+     * transaction id, so the approval must update the failed row rather
+     * than treat it as a redelivery. expires_at is recomputed the same
+     * way MeprTransaction::create() does, because expire_txns() has
+     * already set it one day in the past.
+     *
+     * @param  object $txn              Failed MeprTransaction.
+     * @param  object $sub              MeprSubscription.
+     * @param  object $auth_transaction AuthorizeNet transaction object.
+     * @return object MeprTransaction
+     */
+    private function complete_failed_transaction($txn, $sub, $auth_transaction)
+    {
+        $txn->status = MeprTransaction::$complete_str;
+        $amount      = isset($auth_transaction->settleAmount)
+            ? $auth_transaction->settleAmount
+            : $auth_transaction->authAmount;
+        $txn->set_gross($amount);
+
+        $expires_at_ts = $sub->get_expires_at(strtotime($txn->created_at));
+
+        if (is_null($expires_at_ts) || empty($expires_at_ts)) {
+            $txn->expires_at = MeprUtils::db_lifetime();
+        } else {
+            $txn->expires_at = MeprUtils::ts_to_mysql_date($expires_at_ts, 'Y-m-d 23:59:59');
+        }
+
         $txn->store();
 
         return $txn;

@@ -4,6 +4,8 @@ if (! defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
+use MemberPress\GroundLevel\Support\Time;
+
 #[AllowDynamicProperties]
 class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
 {
@@ -220,7 +222,7 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
         }
 
         if ($sub) {
-            $timestamp = isset($_POST['payment_date']) ? strtotime(sanitize_text_field(wp_unslash($_POST['payment_date']))) : time();
+            $timestamp = $this->get_ipn_timestamp();
             $first_txn = new MeprTransaction($sub->first_txn_id);
 
             if (! isset($first_txn->id) || empty($first_txn->id)) {
@@ -248,7 +250,7 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
             if ($this->is_subscr_trial_payment($sub)) {
                 $txn                  = $first_txn; // For use below in send notices.
                 $txn->created_at      = MeprUtils::ts_to_mysql_date($timestamp);
-                $txn->expires_at      = MeprUtils::ts_to_mysql_date(time() + MeprUtils::days($sub->trial_days), 'Y-m-d 23:59:59');
+                $txn->expires_at      = MeprUtils::ts_to_mysql_date($timestamp + MeprUtils::days($sub->trial_days), 'Y-m-d 23:59:59');
                 $txn->gateway         = $this->id;
                 $txn->trans_num       = sanitize_text_field(wp_unslash($_POST['txn_id'] ?? ''));
                 $txn->txn_type        = MeprTransaction::$payment_str;
@@ -580,8 +582,11 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
             return false;
         }
 
-        // Seriously ... if sub was already suspended what are we doing here?
-        if ($sub->status === MeprSubscription::$suspended_str) {
+        // A suspend must never override a terminal status: a cancelled subscription
+        // stays cancelled. PayPal can deliver a SUSPENDED webhook alongside a
+        // CANCELLED/EXPIRED one for the same event, so an out-of-order suspend must
+        // not resurrect it. Bail too if it is already suspended (nothing to do).
+        if ($sub->status === MeprSubscription::$suspended_str || $sub->status === MeprSubscription::$cancelled_str) {
             return $sub;
         }
 
@@ -776,9 +781,11 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
         $currency_code = strtoupper($mepr_options->currency_code);
         if ($this->settings->enable_smart_button === 'on' || $this->settings->enable_smart_button === true) {
             wp_enqueue_script('paypal-sdk-js', 'https://www.paypal.com/sdk/js?vault=true&enable-funding=venmo&currency=' . $currency_code . '&client-id=' . $client_id, [], null, true);
+            wp_enqueue_script('mepr-safe-message', MEPR_JS_URL . '/safe-message.js', [], MEPR_VERSION, false);
             wp_enqueue_script('mepr-paypalcommerce-form', MEPR_GATEWAYS_URL . '/paypal/form.js', [
                 'paypal-sdk-js',
                 'mepr-checkout-js',
+                'mepr-safe-message',
                 'jquery.payment',
             ], MEPR_VERSION, true);
 
@@ -796,7 +803,7 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
      */
     protected function get_paypal_order_object($pp_order_id)
     {
-        $response = wp_remote_get($this->settings->rest_api_url . '/v2/checkout/orders/' . $pp_order_id, [
+        $response = wp_remote_get($this->settings->rest_api_url . '/v2/checkout/orders/' . rawurlencode($pp_order_id), [
             'headers' => [
                 'Content-Type'                  => 'application/json',
                 'PayPal-Partner-Attribution-Id' => MeprPayPalConnectCtrl::PAYPAL_BN_CODE,
@@ -869,7 +876,8 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
      */
     public function get_paypal_subscription_object($pp_subscription_id)
     {
-        $response = wp_remote_get($this->settings->rest_api_url . '/v1/billing/subscriptions/' . $pp_subscription_id, [
+        $subscription_url = $this->settings->rest_api_url . '/v1/billing/subscriptions/';
+        $response         = wp_remote_get($subscription_url . rawurlencode($pp_subscription_id), [
             'headers' => [
                 'Content-Type'                  => 'application/json',
                 'PayPal-Partner-Attribution-Id' => MeprPayPalConnectCtrl::PAYPAL_BN_CODE,
@@ -916,6 +924,12 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
      */
     public static function get_paypal_connect_url($method_id, $sandbox = false, $onboarding = false)
     {
+        $site_uuid = get_option('mepr_authenticator_site_uuid');
+
+        if (empty($site_uuid)) {
+            return false;
+        }
+
         $base_return_url = admin_url('admin.php?page=memberpress-account-login&paypal-connect=1&method_id=' . $method_id, false);
 
         if ($onboarding) {
@@ -934,12 +948,6 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
             ], $base_return_url);
         }
 
-        $site_uuid = get_option('mepr_authenticator_site_uuid');
-
-        if (empty($site_uuid)) {
-            return false;
-        }
-
         $mepr_options = MeprOptions::fetch();
         $pm           = new self();
         $pm->load(['id' => $method_id]);
@@ -955,7 +963,11 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
             'mp_version'          => MEPR_VERSION,
         ];
 
-        $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
+        try {
+            $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
+        } catch (MeprMissingSecretTokenException $e) {
+            return false;
+        }
 
         if ($sandbox) {
             $service_url = MEPR_PAYPAL_SERVICE_URL . '/sandbox/onboarding/';
@@ -1045,9 +1057,7 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
             // If there is no trial period and there is an order bump, set the trial days to cover one payment cycle and
             // add the first subscription payment to the trial amount.
             if ($convert_to_trial) {
-                $now               = new DateTimeImmutable('now');
-                $end               = $now->modify(sprintf('+%d %s', $sub->period, $sub->period_type));
-                $trial_days        = $end->diff($now)->format('%a');
+                $trial_days        = MeprUtils::days_in_period((int) $sub->period, (string) $sub->period_type, Time::now());
                 $trial_total      += (float) $sub->total;
                 $trial_tax_amount += (float) $sub->tax_amount;
             }
@@ -1159,9 +1169,17 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
             $this->log($payload);
             $this->log($response);
 
-            if (($code < 200 || $code > 299) || !is_array($response) || !isset($response['links']) || !is_array($response['links'])) {
+            if (
+                ($code < 200 || $code > 299)
+                || !is_array($response)
+                || empty($response['id'])
+                || !isset($response['links'])
+                || !is_array($response['links'])
+            ) {
                 throw new MeprGatewayException(esc_html__('Could not create PayPal Order', 'memberpress'));
             }
+
+            $txn->update_meta('paypal_commerce_order_id', $response['id']);
 
             foreach ($response['links'] as $link) {
                 if (isset($link['rel']) && $link['rel'] === 'approve' && isset($link['href'])) {
@@ -1209,8 +1227,12 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
       <form action="" method="post" id="mepr-paypal-payment-form">
         <input type="hidden" name="mepr_process_payment_form" value="Y">
         <input type="hidden" name="mepr_transaction_id" value="<?php echo esc_attr($transaction_id); ?>">
+        <?php MeprTransactionsHelper::checkout_token_field($transaction_id); ?>
         <?php
-          echo MeprView::get_string('/checkout/MeprPayPalCommerceGateway/payment_form', get_defined_vars()); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+          echo wp_kses(
+              MeprView::get_string('/checkout/MeprPayPalCommerceGateway/payment_form', get_defined_vars()),
+              MeprAppHelper::kses_form_tags()
+          );
         ?>
         <div class="mepr_spacer">&nbsp;</div>
         <input type="submit" class="mepr-submit" value="<?php echo esc_attr_x('Submit', 'ui', 'memberpress'); ?>"/>
@@ -1462,7 +1484,7 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
                     'total_cycles'   => 1,
                 ];
 
-                $sequence_number++;
+                ++$sequence_number;
             }
 
             $billing_cycles[] = [
@@ -1571,13 +1593,10 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
         $enable_smart_button_str                = "{$mepr_options->integrations_str}[{$this->id}][enable_smart_button]";
         $enable_paypal_standard_debug_email_str = "{$mepr_options->integrations_str}[{$this->id}][enable_paypal_standard_debug_email]";
 
-        $account_email                      = get_option('mepr_authenticator_account_email');
-        $secret                             = get_option('mepr_authenticator_secret_token');
-        $site_uuid                          = get_option('mepr_authenticator_site_uuid');
         $payment_id                         = $this->id;
         $enable_smart_button                = $settings->enable_smart_button === 'on' || $settings->enable_smart_button === true;
         $enable_paypal_standard_debug_email = $settings->enable_paypal_standard_debug_email === 'on' || $settings->enable_paypal_standard_debug_email === true;
-        if ($account_email && $secret && $site_uuid) {
+        if (MeprAuthenticatorCtrl::is_connected()) {
             $paypal_connect_url_sandbox = self::get_paypal_connect_url($this->id, true);
             $paypal_connect_url         = self::get_paypal_connect_url($this->id);
         } else {
@@ -1699,7 +1718,7 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
 
                     if ($txn instanceof MeprTransaction) {
                         $order                   = $txn->order();
-                        $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id_and_gateway($order->id, $this->id, $txn->id) : [];
+                        $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id($order->id, $txn->id) : [];
 
                         if ($order instanceof MeprOrder && count($order_bump_transactions)) {
                             foreach ($order_bump_transactions as $transaction) {
@@ -1775,11 +1794,11 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
                     if ($sub->id > 0 && $sub->gateway === $this->id && $txn instanceof MeprTransaction && $txn->id > 0) {
                         // Check if this is a multi-item purchase.
                         $order                   = $txn->order();
-                        $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id_and_gateway($order->id, $this->id, $txn->id) : [];
+                        $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id($order->id, $txn->id) : [];
 
                         if ($order instanceof MeprOrder && count($order_bump_transactions)) {
                             if (!$order->is_complete() && !$order->is_processing()) {
-                                $order->update_meta('processing', true);
+                                $order->start_processing();
                                 $transactions = array_merge([$txn], $order_bump_transactions);
 
                                 foreach ($transactions as $transaction) {
@@ -2028,7 +2047,7 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
 
             // Check if this is a multi-item purchase.
             $order                   = $txn->order();
-            $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id_and_gateway($order->id, $this->id, $txn->id) : [];
+            $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id($order->id, $txn->id) : [];
             $transactions            = array_merge([$txn], $order_bump_transactions);
 
             if (!empty($subscription_id)) {
@@ -2036,6 +2055,25 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
                 $subscription = $this->get_paypal_subscription_object($subscription_id);
 
                 if (!isset($subscription['id'], $subscription['status'])) {
+                    throw new MeprGatewayException(__('Subscription not found', 'memberpress'));
+                }
+
+                // The PayPal subscription must be the one stored for a subscription on this order.
+                $bound = false;
+
+                foreach ($transactions as $transaction) {
+                    $sub = $transaction->subscription();
+
+                    if (
+                        $sub instanceof MeprSubscription
+                        && $sub->id > 0
+                        && (string) $sub->subscr_id === (string) $subscription['id']
+                    ) {
+                        $bound = true;
+                    }
+                }
+
+                if (!$bound) {
                     throw new MeprGatewayException(__('Subscription not found', 'memberpress'));
                 }
 
@@ -2063,6 +2101,13 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
                 $token = isset($_GET['token']) ? sanitize_text_field(wp_unslash($_GET['token'])) : '';
 
                 if (!empty($token)) {
+                    // Only the PayPal order created for this transaction may be captured.
+                    $order_id = (string) $txn->get_meta('paypal_commerce_order_id', true);
+
+                    if ($order_id === '' || !hash_equals($order_id, $token)) {
+                        throw new MeprGatewayException(__('Order could not be captured', 'memberpress'));
+                    }
+
                     $pp_order = $this->capture_paypal_commerce_order($token);
 
                     if (isset($pp_order['status']) && in_array($pp_order['status'], ['COMPLETED', 'PENDING'], true)) {
@@ -2070,7 +2115,7 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
 
                         if ($order instanceof MeprOrder && count($order_bump_transactions)) {
                             if (!$order->is_complete() && !$order->is_processing()) {
-                                $order->update_meta('processing', true);
+                                $order->start_processing();
                                 $transactions = array_merge([$txn], $order_bump_transactions);
 
                                 foreach ($transactions as $transaction) {
@@ -2112,9 +2157,7 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
             $product_url = MeprUtils::get_permalink($product->ID);
             $product_url = !empty($product_url) ? $product_url : home_url();
 
-            MeprUtils::wp_redirect(esc_url_raw(add_query_arg([
-                'errors' => $e->getMessage(),
-            ], $product_url)));
+            MeprUtils::wp_redirect(esc_url_raw(MeprRequestErrors::keep('checkout', [$e->getMessage()], $product_url)));
         }
     }
 
@@ -2170,12 +2213,12 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
         $mepr_options = MeprOptions::fetch();
         ?>
     <h4><?php esc_html_e('Your payment at PayPal was cancelled.', 'memberpress'); ?></h4>
-    <p><?php echo MeprHooks::apply_filters('mepr_paypal_cancel_message', sprintf( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+    <p><?php echo wp_kses(MeprHooks::apply_filters('mepr_paypal_cancel_message', sprintf(
         // Translators: %1$s: opening anchor tag, %2$s: closing anchor tag.
         esc_html__('You can retry your purchase by %1$sclicking here%2$s.', 'memberpress'),
         '<a href="' . esc_url(MeprUtils::get_permalink()) . '">',
         '</a>'
-    )); ?>
+    )), MeprAppHelper::kses_form_tags()); ?>
       <br/></p>
         <?php
     }
@@ -2188,7 +2231,8 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
      */
     protected function capture_paypal_commerce_order($pp_order_id)
     {
-        $response = wp_remote_post($this->settings->rest_api_url . '/v2/checkout/orders/' . $pp_order_id . '/capture', [
+        $capture_url = $this->settings->rest_api_url . '/v2/checkout/orders/' . rawurlencode($pp_order_id) . '/capture';
+        $response    = wp_remote_post($capture_url, [
             'headers' => [
                 'Content-Type'                  => 'application/json',
                 'PayPal-Partner-Attribution-Id' => MeprPayPalConnectCtrl::PAYPAL_BN_CODE,

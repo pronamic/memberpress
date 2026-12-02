@@ -8,7 +8,7 @@
 <?php if ($ld_migration_possible) : ?>
   <div id="mepr-wizard-ld-migrator-success" class="mepr-hidden">
     <div class="mepr-wizard-success-notice">
-      <img src="<?php echo esc_url(MEPR_IMAGES_URL . '/onboarding/green-check.svg'); ?>" alt="">
+      <img src="<?php echo esc_url(MEPR_BRAND_URL . '/images/onboarding/green-check.svg'); ?>" alt="<?php esc_attr_e('Success', 'memberpress'); ?>">
       <span><?php esc_html_e('Migration complete! Migrated courses can be protected using the link below.', 'memberpress'); ?></span>
     </div>
   </div>
@@ -50,7 +50,7 @@
     </div>
     <div>
       <div class="mepr-wizard-selected-content-expand-menu" data-id="mepr-wizard-selected-content-menu">
-        <img src="<?php echo esc_url(MEPR_IMAGES_URL . '/onboarding/expand-menu.svg'); ?>" alt="">
+        <img src="<?php echo esc_url(MEPR_BRAND_URL . '/images/onboarding/expand-menu.svg'); ?>" alt="<?php esc_attr_e('Expand details', 'memberpress'); ?>">
       </div>
       <div id="mepr-wizard-selected-content-menu" class="mepr-wizard-selected-content-menu mepr-hidden">
         <div id="mepr-wizard-selected-content-delete"><?php esc_html_e('Remove', 'memberpress'); ?></div>

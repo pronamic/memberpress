@@ -22,7 +22,7 @@ class MeprRulesHelper
      */
     public static function access_row($access_condition = null, int $index = 0): void
     {
-        echo self::access_row_string($access_condition, $index); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo wp_kses(self::access_row_string($access_condition, $index), MeprAppHelper::kses_form_tags());
     }
 
     /**
@@ -43,7 +43,7 @@ class MeprRulesHelper
      */
     public static function access_types_dropdown(string $selected = ''): void
     {
-        echo self::access_types_dropdown_string($selected); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo wp_kses(self::access_types_dropdown_string($selected), MeprAppHelper::kses_form_tags());
     }
 
     /**
@@ -64,7 +64,7 @@ class MeprRulesHelper
      */
     public static function access_operators_dropdown(string $type = '', string $selected = ''): void
     {
-        echo self::access_operators_dropdown_string($type, $selected); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo wp_kses(self::access_operators_dropdown_string($type, $selected), MeprAppHelper::kses_form_tags());
     }
 
     /**
@@ -102,16 +102,17 @@ class MeprRulesHelper
         } elseif ('capability' === $type) {
             MeprAppHelper::capabilities_input($field_name, $value, $field_classes);
         } else {
-            // phpcs:disable WordPress.Security.EscapeOutput.OutputNotEscaped
-            echo MeprHooks::apply_filters(
-                'mepr_rule_access_condition_field_html',
-                '<span class="mepr-rule-access-condition-input">&nbsp;</span>',
-                $type,
-                $value,
-                $field_name,
-                $field_classes
+            echo wp_kses(
+                MeprHooks::apply_filters(
+                    'mepr_rule_access_condition_field_html',
+                    '<span class="mepr-rule-access-condition-input">&nbsp;</span>',
+                    $type,
+                    $value,
+                    $field_name,
+                    $field_classes
+                ),
+                MeprAppHelper::kses_form_tags()
             );
-            // phpcs:enable WordPress.Security.EscapeOutput.OutputNotEscaped
         }
     }
 
@@ -123,9 +124,11 @@ class MeprRulesHelper
      */
     public static function access_conditions_field_string(string $type = '', string $value = ''): string
     {
-        ob_start();
-        self::access_conditions_field($type, $value);
-        return ob_get_clean();
+        $field = MeprView::capture(static function () use ($type, $value) {
+            self::access_conditions_field($type, $value);
+        });
+
+        return $field;
     }
 
     /**
@@ -148,17 +151,17 @@ class MeprRulesHelper
         if ($type === 'custom') {
             $is_regexp = false;
 
-            if (!isset($_POST["_is{$field_name}_regexp"]) and isset($options["_is{$field_name}_regexp"])) {
-                $is_regexp = $options["_is{$field_name}_regexp"];
-            }
+            $posted_regexp = MeprAppCtrl::get_param("_is{$field_name}_regexp", null);
 
-            if (isset($_POST["_is{$field_name}_regexp"])) {
+            if ($posted_regexp !== null) {
                 $is_regexp = true;
+            } elseif (isset($options["_is{$field_name}_regexp"])) {
+                $is_regexp = $options["_is{$field_name}_regexp"];
             }
 
             ?>
       <span id="<?php echo esc_attr($field_name); ?>-wrap">
-        <input type="text" name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-input" value="<?php echo esc_attr(isset($_POST[$field_name]) ? sanitize_text_field(wp_unslash($_POST[$field_name])) : $content); ?>" onblur="mepr_update_rule_post_title( jQuery('#_mepr_rules_type').val(), this.value )" data-validation="required" data-validation-error-msg="<?php esc_attr_e('Content cannot be blank', 'memberpress'); ?>" />
+        <input type="text" name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-input" value="<?php echo esc_attr(MeprAppCtrl::get_param($field_name, $content)); ?>" onblur="mepr_update_rule_post_title( jQuery('#_mepr_rules_type').val(), this.value )" data-validation="required" data-validation-error-msg="<?php esc_attr_e('Content cannot be blank', 'memberpress'); ?>" />
         <input type="checkbox" name="<?php echo esc_attr('_is' . $field_name . '_regexp'); ?>" id="<?php echo esc_attr('_is' . $field_name . '_regexp'); ?>" <?php checked($is_regexp); ?> />&nbsp;<?php esc_html_e('Regular Expression', 'memberpress'); ?>
       </span>
             <?php
@@ -175,7 +178,7 @@ class MeprRulesHelper
                 __('All Except IDs', 'memberpress'),
                 __('If you want to exclude all except some Pages or Posts, list their IDs here in a comma separated list. Example: 102, 32, 546', 'memberpress')
             ); ?>
-        <input type="text" name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-input" value="<?php echo esc_attr(isset($_POST[$field_name]) ? sanitize_text_field(wp_unslash($_POST[$field_name])) : $content); ?>" onblur="mepr_update_rule_post_title( jQuery('#_mepr_rules_type').val(), this.value )" />
+        <input type="text" name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-input" value="<?php echo esc_attr(MeprAppCtrl::get_param($field_name, $content)); ?>" onblur="mepr_update_rule_post_title( jQuery('#_mepr_rules_type').val(), this.value )" />
       </span>
             <?php
             return;
@@ -194,7 +197,7 @@ class MeprRulesHelper
             return;
         }
 
-        $field_value = ( isset($_POST[$field_name]) ? sanitize_text_field(wp_unslash($_POST[$field_name])) : $content );
+        $field_value = MeprAppCtrl::get_param($field_name, $content);
         if (!empty($field_value)) {
             $obj = MeprRule::get_content($type, $content);
         }

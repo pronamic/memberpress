@@ -9,6 +9,12 @@ use MemberPress\GroundLevel\Support\Time;
 class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface, MeprTransactionInterface
 {
     /**
+     * The transaction meta key holding a payment's own expiration, saved before
+     * the "expires after" extra time of a payment-cycle limit is added to it.
+     */
+    private const LIMIT_PAID_EXPIRES_AT_META_KEY = 'limit_cycles_paid_expires_at';
+
+    /**
      * Instance Variables & Methods
      **/
 
@@ -17,14 +23,14 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
      *
      * @var string
      */
-    public static $pending_str   = 'pending';
+    public static $pending_str = 'pending';
 
     /**
      * String value for active subscription status.
      *
      * @var string
      */
-    public static $active_str    = 'active';
+    public static $active_str = 'active';
 
     /**
      * String value for suspended subscription status.
@@ -39,6 +45,18 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
      * @var string
      */
     public static $cancelled_str = 'cancelled';
+
+    /**
+     * Prefix of a locally generated subscription number.
+     *
+     * A subscription is given one of these on construction, and a gateway
+     * replaces it with the number its own recurring schedule carries. A
+     * subscription still holding this prefix has no schedule at the gateway,
+     * so there is nothing remote to cancel or update.
+     *
+     * @var string
+     */
+    public static $local_subscr_id_prefix = 'mp-sub-';
 
     /**
      * Array of valid subscription statuses.
@@ -68,7 +86,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         $this->initialize(
             [
                 'id'                         => 0,
-                'subscr_id'                  => 'mp-sub-' . uniqid(),
+                'subscr_id'                  => self::$local_subscr_id_prefix . uniqid(),
                 'gateway'                    => 'manual',
                 'user_id'                    => 0,
                 'product_id'                 => 0,
@@ -91,6 +109,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                 'status'                     => MeprSubscription::$pending_str,
                 'created_at'                 => null,
                 'total'                      => 0.00,
+                'currency'                   => '',
                 'tax_rate'                   => 0.00,
                 'tax_amount'                 => 0.00,
                 'tax_reversal_amount'        => 0.00,
@@ -344,7 +363,8 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $sub_id = $wpdb->get_var(
             $wpdb->prepare(
-                "SELECT sub.id FROM {$wpdb->mepr_subscriptions} AS sub WHERE sub.subscr_id=%s ORDER BY sub.id DESC LIMIT 1",
+                'SELECT sub.id FROM %i AS sub WHERE sub.subscr_id=%s ORDER BY sub.id DESC LIMIT 1',
+                $wpdb->mepr_subscriptions,
                 $subscr_id
             )
         );
@@ -371,7 +391,8 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $ids = $wpdb->get_col(
             $wpdb->prepare(
-                "SELECT id FROM {$wpdb->mepr_subscriptions} WHERE subscr_id LIKE %s",
+                'SELECT id FROM %i WHERE subscr_id LIKE %s',
+                $wpdb->mepr_subscriptions,
                 $wpdb->esc_like($search) . '%'
             )
         );
@@ -406,14 +427,17 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
 
         global $wpdb;
 
-        $order  = empty($order) ? '' : " ORDER BY {$order}";
-        $limit  = empty($limit) ? '' : " LIMIT {$limit}";
+        $order = MeprUtils::sanitize_order_by($order);
+        $order = $order ? " ORDER BY {$order}" : '';
+        $limit = empty($limit) ? '' : MeprUtils::sanitize_limit($limit);
+        $limit = $limit !== '' ? " LIMIT {$limit}" : '';
+
         $fields = $count ? 'COUNT(*)' : 'sub.*';
 
         $sql = "
       SELECT {$fields}
-        FROM {$wpdb->mepr_subscriptions} AS sub
-          JOIN {$wpdb->mepr_transactions} AS t
+        FROM %i AS sub
+          JOIN %i AS t
             ON sub.id = t.subscription_id
         WHERE t.user_id = %d
           AND t.status IN(%s,%s)
@@ -427,22 +451,40 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         {$order}{$limit}
       ";
 
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $prepared_sql = $wpdb->prepare($sql, $user_id, MeprTransaction::$complete_str, MeprTransaction::$confirmed_str, MeprSubscription::$pending_str, MeprSubscription::$cancelled_str, MeprSubscription::$cancelled_str, MeprUtils::db_now());
+            $prepared_sql = $wpdb->prepare(
+                $sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $sql holds literals, %i table placeholders and the validated order and limit clauses.
+                $wpdb->mepr_subscriptions,
+                $wpdb->mepr_transactions,
+                $user_id,
+                MeprTransaction::$complete_str,
+                MeprTransaction::$confirmed_str,
+                MeprSubscription::$pending_str,
+                MeprSubscription::$cancelled_str,
+                MeprSubscription::$cancelled_str,
+                MeprUtils::db_now()
+            );
         } else {
             $sql .= "
           AND t.expires_at > %s
         {$order}{$limit}
       ";
 
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $prepared_sql = $wpdb->prepare($sql, $user_id, MeprTransaction::$complete_str, MeprTransaction::$confirmed_str, MeprSubscription::$pending_str, MeprUtils::db_now());
+            $prepared_sql = $wpdb->prepare(
+                $sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $sql holds literals, %i table placeholders and the validated order and limit clauses.
+                $wpdb->mepr_subscriptions,
+                $wpdb->mepr_transactions,
+                $user_id,
+                MeprTransaction::$complete_str,
+                MeprTransaction::$confirmed_str,
+                MeprSubscription::$pending_str,
+                MeprUtils::db_now()
+            );
         }
 
         if ($count) {
-            return $wpdb->get_var($prepared_sql); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            return $wpdb->get_var($prepared_sql); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared above.
         } else {
-            return $wpdb->get_results($prepared_sql); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            return $wpdb->get_results($prepared_sql); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared above.
         }
     }
 
@@ -456,7 +498,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         global $wpdb;
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->get_results("SELECT * FROM {$wpdb->mepr_subscriptions}");
+        return $wpdb->get_results($wpdb->prepare('SELECT * FROM %i', $wpdb->mepr_subscriptions));
     }
 
     /**
@@ -483,7 +525,9 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         global $wpdb;
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $wpdb->query($wpdb->prepare("UPDATE {$wpdb->mepr_subscriptions} SET product_id = 0 WHERE product_id = %d", $id));
+        $wpdb->query(
+            $wpdb->prepare('UPDATE %i SET product_id = 0 WHERE product_id = %d', $wpdb->mepr_subscriptions, $id)
+        );
     }
 
     /**
@@ -498,7 +542,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         global $wpdb;
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $wpdb->query($wpdb->prepare("UPDATE {$wpdb->mepr_subscriptions} SET user_id = 0 WHERE user_id = %d", $id));
+        $wpdb->query($wpdb->prepare('UPDATE %i SET user_id = 0 WHERE user_id = %d', $wpdb->mepr_subscriptions, $id));
     }
 
     /**
@@ -560,7 +604,10 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
             -- Ordering parameters --
         */
         // Parameters that are going to be used to order the result.
-        $order_by = (!empty($order_by) and !empty($order)) ? ($order_by = ' ORDER BY ' . $order_by . ' ' . $order) : '';
+        $order_by = (!empty($order_by) and !empty($order))
+            ? MeprUtils::sanitize_order_by($order_by . ' ' . $order)
+            : '';
+        $order_by = $order_by ? ' ORDER BY ' . $order_by : '';
 
         // Page Number.
         if (empty($paged) or !is_numeric($paged) or $paged <= 0) {
@@ -576,13 +623,31 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
 
         $wpdb->query('SET SQL_BIG_SELECTS=1'); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 
-        $asql  = "({$lsql['query']}) UNION ({$sql['query']}){$order_by}{$limit}";
+        $asql  = "{$lsql['query']} UNION {$sql['query']}{$order_by}{$limit}";
         $acsql = "SELECT (({$lsql['total_query']}) + ({$sql['total_query']}))";
 
-        $results = $wpdb->get_results($asql); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $count   = $wpdb->get_var($acsql); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // The union parts are prepared by list_table(); the order and limit clauses are validated above.
+        $results = $wpdb->get_results($asql); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- See comment above.
+        $count   = $wpdb->get_var($acsql); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- See comment above.
 
         return compact('results', 'count');
+    }
+
+    /**
+     * Reads the sanitized list filters from the current request.
+     *
+     * @return array The filters the subscription list queries understand.
+     */
+    private static function request_params(): array
+    {
+        return MeprUtils::list_params([
+            'member'       => ['sanitize_text_field'],
+            'subscription' => ['absint'],
+            'prd_id'       => ['absint'],
+            'membership'   => ['absint'],
+            'status'       => ['sanitize_key'],
+            'gateway'      => ['sanitize_text_field'],
+        ]);
     }
 
     /**
@@ -622,7 +687,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         };
 
         if (is_null($params)) {
-            $params = $_GET;
+            $params = self::request_params();
         }
 
         if (!empty($pmt_methods)) {
@@ -638,15 +703,15 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         }
 
         // The transaction count.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
         $txn_count = $wpdb->prepare(
-            "
+            '
       (SELECT COUNT(*)
-         FROM {$mepr_db->transactions} AS txn_cnt
+         FROM %i AS txn_cnt
         WHERE txn_cnt.subscription_id=sub.id
-          AND txn_cnt.status=%s)",
+          AND txn_cnt.status=%s)',
+            $wpdb->mepr_transactions,
             MeprTransaction::$complete_str
-        ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
+        );
 
         $active = $wpdb->prepare(
             '
@@ -677,21 +742,27 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
             '<span class="mepr-active">' . __('Yes', 'memberpress') . '</span>'
         );
 
-        $fname = "
+        $fname = $wpdb->prepare(
+            "
       (SELECT um_fname.meta_value
-         FROM {$wpdb->usermeta} AS um_fname
+         FROM %i AS um_fname
         WHERE um_fname.user_id = u.ID
           AND um_fname.meta_key = 'first_name'
         LIMIT 1)
-    ";
+    ",
+            $wpdb->usermeta
+        );
 
-        $lname = "
+        $lname = $wpdb->prepare(
+            "
       (SELECT um_lname.meta_value
-         FROM {$wpdb->usermeta} AS um_lname
+         FROM %i AS um_lname
         WHERE um_lname.user_id = u.ID
           AND um_lname.meta_key = 'last_name'
         LIMIT 1)
-    ";
+    ",
+            $wpdb->usermeta
+        );
 
         $cols = ['sub_type' => "'subscription'"];
         if ($en('id', $encols)) {
@@ -743,7 +814,8 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
 
         if (wp_doing_ajax()) {
             $stripe_customer_id_keys = $wpdb->get_col($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-                "SELECT DISTINCT meta_key FROM {$wpdb->usermeta} WHERE meta_key LIKE %s",
+                'SELECT DISTINCT meta_key FROM %i WHERE meta_key LIKE %s',
+                $wpdb->usermeta,
                 $wpdb->esc_like('_mepr_stripe_customer_id_') . '%'
             ));
 
@@ -755,7 +827,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                             IFNULL(
                                 (
                                     SELECT meta_value
-                                    FROM {$wpdb->usermeta}
+                                    FROM %i
                                     WHERE meta_key = %s
                                     AND user_id = u.ID
                                     LIMIT 1
@@ -763,6 +835,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                                 ''
                             )
                             ",
+                            $wpdb->usermeta,
                             $stripe_customer_id_key
                         );
                     }
@@ -819,53 +892,56 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
 
         $important_joins = ['status','user_id','product_id'];
 
-        $joins[] = "/* IMPORTANT */ LEFT JOIN {$wpdb->users} AS u ON u.ID = sub.user_id";
-        $joins[] = "/* IMPORTANT */ LEFT JOIN {$wpdb->posts} AS prd ON prd.ID = sub.product_id";
+        $joins[] = $wpdb->prepare('/* IMPORTANT */ LEFT JOIN %i AS u ON u.ID = sub.user_id', $wpdb->users);
+        $joins[] = $wpdb->prepare('/* IMPORTANT */ LEFT JOIN %i AS prd ON prd.ID = sub.product_id', $wpdb->posts);
 
         // The first transaction.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         $joins[] = $wpdb->prepare(
-            "LEFT JOIN {$mepr_db->transactions} AS first_txn
+            'LEFT JOIN %i AS first_txn
          ON first_txn.id=(
            SELECT ft1.id
-             FROM {$mepr_db->transactions} AS ft1
+             FROM %i AS ft1
             WHERE ft1.subscription_id=sub.id
               AND ft1.status IN (%s,%s)
             ORDER BY ft1.id ASC
             LIMIT 1
-         )",
+         )',
+            $wpdb->mepr_transactions,
+            $wpdb->mepr_transactions,
             MeprTransaction::$confirmed_str,
             MeprTransaction::$complete_str
         );
 
         // The last transaction made.
         $joins[] = $wpdb->prepare(
-            "LEFT JOIN {$mepr_db->transactions} AS last_txn
+            'LEFT JOIN %i AS last_txn
          ON last_txn.id=(
            SELECT lt1.id
-             FROM {$mepr_db->transactions} AS lt1
+             FROM %i AS lt1
             WHERE lt1.subscription_id=sub.id
               AND lt1.status IN (%s,%s)
             ORDER BY lt1.id DESC
             LIMIT 1
-         )",
+         )',
+            $wpdb->mepr_transactions,
+            $wpdb->mepr_transactions,
             MeprTransaction::$confirmed_str,
             MeprTransaction::$complete_str
         );
 
         // The transaction associated with this subscription with the latest expiration date.
         $joins[] = $wpdb->prepare(
-            "LEFT JOIN {$mepr_db->transactions} AS expiring_txn
+            'LEFT JOIN %i AS expiring_txn
          ON expiring_txn.id = (
            SELECT t.id
-            FROM {$mepr_db->transactions} AS t
+            FROM %i AS t
            WHERE t.subscription_id=sub.id
              AND t.status IN (%s,%s)
              AND ( t.expires_at = %s
                    OR ( t.expires_at <> %s
                         AND t.expires_at=(
                           SELECT MAX(t2.expires_at)
-                            FROM {$mepr_db->transactions} as t2
+                            FROM %i as t2
                            WHERE t2.subscription_id=sub.id
                              AND t2.status IN (%s,%s)
                         )
@@ -873,18 +949,24 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                  )
            ORDER BY t.expires_at
            LIMIT 1
-         )",
+         )',
+            $wpdb->mepr_transactions,
+            $wpdb->mepr_transactions,
             MeprTransaction::$confirmed_str,
             MeprTransaction::$complete_str,
             MeprUtils::db_lifetime(),
             MeprUtils::db_lifetime(),
+            $wpdb->mepr_transactions,
             MeprTransaction::$confirmed_str,
             MeprTransaction::$complete_str
-        ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        );
 
         return MeprDb::list_table(
             MeprHooks::apply_filters('mepr_recurring_subscriptions_table_cols', $cols),
-            MeprHooks::apply_filters('mepr_recurring_subscriptions_table_from', "{$mepr_db->subscriptions} AS sub"),
+            MeprHooks::apply_filters(
+                'mepr_recurring_subscriptions_table_from',
+                $wpdb->prepare('%i AS sub', $mepr_db->subscriptions)
+            ),
             MeprHooks::apply_filters('mepr_recurring_subscriptions_table_joins', $joins),
             MeprHooks::apply_filters('mepr_recurring_subscriptions_table_args', $args),
             $order_by,
@@ -936,7 +1018,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         };
 
         if (is_null($params)) {
-            $params = $_GET;
+            $params = self::request_params();
         }
 
         if (!empty($pmt_methods)) {
@@ -951,8 +1033,16 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
             $gateway = 'txn.gateway';
         }
 
-        $fname = "(SELECT um_fname.meta_value FROM {$wpdb->usermeta} AS um_fname WHERE um_fname.user_id = u.ID AND um_fname.meta_key = 'first_name' LIMIT 1)";
-        $lname = "(SELECT um_lname.meta_value FROM {$wpdb->usermeta} AS um_lname WHERE um_lname.user_id = u.ID AND um_lname.meta_key = 'last_name' LIMIT 1)";
+        $fname = $wpdb->prepare(
+            '(SELECT um_fname.meta_value FROM %i AS um_fname WHERE um_fname.user_id = u.ID ' .
+            "AND um_fname.meta_key = 'first_name' LIMIT 1)",
+            $wpdb->usermeta
+        );
+        $lname = $wpdb->prepare(
+            '(SELECT um_lname.meta_value FROM %i AS um_lname WHERE um_lname.user_id = u.ID ' .
+            "AND um_lname.meta_key = 'last_name' LIMIT 1)",
+            $wpdb->usermeta
+        );
 
         $cols = ['sub_type' => "'transaction'"];
 
@@ -1110,17 +1200,24 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         }
 
         $joins   = [];
-        $joins[] = "/* IMPORTANT */ LEFT JOIN {$wpdb->users} AS u ON u.ID = txn.user_id";
-        $joins[] = "/* IMPORTANT */ LEFT JOIN {$wpdb->posts} AS prd ON prd.ID = txn.product_id";
-        $joins[] = "/* IMPORTANT */ LEFT JOIN {$wpdb->posts} AS c ON c.ID = txn.coupon_id";
+        $joins[] = $wpdb->prepare('/* IMPORTANT */ LEFT JOIN %i AS u ON u.ID = txn.user_id', $wpdb->users);
+        $joins[] = $wpdb->prepare('/* IMPORTANT */ LEFT JOIN %i AS prd ON prd.ID = txn.product_id', $wpdb->posts);
+        $joins[] = $wpdb->prepare('/* IMPORTANT */ LEFT JOIN %i AS c ON c.ID = txn.coupon_id', $wpdb->posts);
 
         if ($en('period_type', $encols)) {
-            $joins[] = $wpdb->prepare("LEFT JOIN {$wpdb->postmeta} AS pm_period_type ON pm_period_type.post_id = prd.ID AND pm_period_type.meta_key = %s", MeprProduct::$period_type_str);
+            $joins[] = $wpdb->prepare(
+                'LEFT JOIN %i AS pm_period_type ON pm_period_type.post_id = prd.ID AND pm_period_type.meta_key = %s',
+                $wpdb->postmeta,
+                MeprProduct::$period_type_str
+            );
         }
 
         return MeprDb::list_table(
             MeprHooks::apply_filters('mepr_nonrecurring_subscriptions_table_cols', $cols),
-            MeprHooks::apply_filters('mepr_nonrecurring_subscriptions_table_from', "{$mepr_db->transactions} AS txn"),
+            MeprHooks::apply_filters(
+                'mepr_nonrecurring_subscriptions_table_from',
+                $wpdb->prepare('%i AS txn', $mepr_db->transactions)
+            ),
             MeprHooks::apply_filters('mepr_nonrecurring_subscriptions_table_joins', $joins),
             MeprHooks::apply_filters('mepr_nonrecurring_subscriptions_table_args', $args),
             $order_by,
@@ -1182,13 +1279,31 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
             return false;
         }
 
-        $coupon = new MeprCoupon($this->coupon_id);
+        $coupon = false;
 
-        if (!isset($coupon->ID) || $coupon->ID <= 0) {
-            return false;
+        /*
+         * Data-at-rest read: the stored coupon_id must stay readable in
+         * brand builds that strip only the coupons feature tier, so the
+         * lookup rides on the model's availability, not the module's.
+         */
+        if (MeprFeatures::class_usable('MeprCoupon')) {
+            $found = new MeprCoupon($this->coupon_id);
+
+            if (isset($found->ID) && $found->ID > 0) {
+                $coupon = $found;
+            }
         }
 
-        return $coupon;
+        /**
+         * Filters the coupon resolved from the subscription's stored coupon_id.
+         *
+         * The default is the guarded lookup above; builds that also strip
+         * the MeprCoupon model degrade to "no coupon" instead of fataling.
+         *
+         * @param false|MeprCoupon $coupon       The resolved coupon (false when unresolvable).
+         * @param MeprSubscription $subscription The subscription.
+         */
+        return MeprHooks::apply_filters('mepr_subscription_coupon', $coupon, $this);
     }
 
     /**
@@ -1210,6 +1325,44 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         }
 
         return $order;
+    }
+
+    /**
+     * The subscription's first-period charge as an amount breakdown
+     * (the array {@see MeprTransaction::apply_amount_breakdown()}
+     * consumes).
+     *
+     * A trialing subscription's first charge is its trial trio (0.00
+     * for a free trial); otherwise it is the first period's price and
+     * tax. Recording bakes this onto the confirmation transaction and
+     * the preview display fills a blank row from it, so both read one
+     * derivation of what the first period costs.
+     *
+     * @return array{amount:float,total:float,tax_amount:float,tax_rate:float,tax_desc:string,tax_class:string,tax_reversal_amount:float}
+     */
+    public function first_period_breakdown(): array
+    {
+        if ($this->trial && $this->trial_days > 0) {
+            return [
+                'amount'              => (float) $this->trial_total - (float) $this->trial_tax_amount,
+                'total'               => (float) $this->trial_total,
+                'tax_amount'          => (float) $this->trial_tax_amount,
+                'tax_rate'            => (float) $this->tax_rate,
+                'tax_desc'            => (string) $this->tax_desc,
+                'tax_class'           => (string) $this->tax_class,
+                'tax_reversal_amount' => (float) $this->trial_tax_reversal_amount,
+            ];
+        }
+
+        return [
+            'amount'              => (float) $this->price,
+            'total'               => (float) $this->total,
+            'tax_amount'          => (float) $this->tax_amount,
+            'tax_rate'            => (float) $this->tax_rate,
+            'tax_desc'            => (string) $this->tax_desc,
+            'tax_class'           => (string) $this->tax_class,
+            'tax_reversal_amount' => (float) $this->tax_reversal_amount,
+        ];
     }
 
     /**
@@ -1262,15 +1415,15 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
             $where = "AND {$where}";
         }
 
-        if (!empty($order) && !preg_match('/ORDER BY/i', $order)) {
-            $order = "ORDER BY {$order}";
-        }
+        $order = MeprUtils::sanitize_order_by($order);
+        $order = $order ? "ORDER BY {$order}" : '';
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $res = $wpdb->get_col(
             $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT id FROM {$wpdb->mepr_transactions} AS t WHERE t.subscription_id = %d {$where} {$order}",
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $where is a fragment prepared by the caller; $order is validated above.
+                "SELECT id FROM %i AS t WHERE t.subscription_id = %d {$where} {$order}",
+                $wpdb->mepr_transactions,
                 $this->id
             )
         );
@@ -1289,8 +1442,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
     }
 
     /**
-     * Cancels the subscription if payment cycles limit is reached.
-     * Uses $trial_offset if a paid trial payment exists.
+     * Cancels the subscription if its payment-cycle limit is reached.
      *
      * @return void
      */
@@ -1307,67 +1459,204 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
             return; // What else to do here?
         }
 
-        $trial_offset = (($this->trial && $this->trial_amount > 0.00) ? 1 : 0);
-        if (1 === $trial_offset && $this->prorated_trial && $this->trial && $this->limit_cycles) {
-            $trial_offset = 0;
-        }
-
         // Cancel this subscription if the payment cycles are limited and have been reached.
-        if ($this->status === MeprSubscription::$active_str && ($this->txn_count - $trial_offset) >= $this->limit_cycles_num) {
+        if ($this->status === MeprSubscription::$active_str && $this->limit_cycles_reached()) {
+            // The flags apply to this cancellation only; their values from before it are restored after it.
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+            $flags              = array_intersect_key($_REQUEST, array_flip(['expire', 'silent']));
             $_REQUEST['expire'] = true; // Pass the expire request.
             $_REQUEST['silent'] = true; // Don't want to send cancellation notices.
             try {
                 $pm->process_cancel_subscription($this->id);
             } catch (Exception $e) {
-                // TODO: We might want to actually do something here at some point.
-                return;
+                MeprUtils::debug_log(
+                    "Could not cancel subscription $this->id at its payment cycle limit: {$e->getMessage()}"
+                );
+            } finally {
+                unset($_REQUEST['expire'], $_REQUEST['silent']);
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+                $_REQUEST = $flags + $_REQUEST;
             }
         }
     }
 
     /**
-     * This should be called from process_cancel_subscription
+     * Checks whether the subscription's payments have reached its payment-cycle limit.
+     * A paid trial's payment does not count, unless the trial is prorated.
+     *
+     * @return boolean
+     */
+    private function limit_cycles_reached(): bool
+    {
+        $trial_offset = (($this->trial && $this->trial_amount > 0.00) ? 1 : 0);
+        if (1 === $trial_offset && $this->prorated_trial && $this->trial && $this->limit_cycles) {
+            $trial_offset = 0;
+        }
+
+        return ($this->txn_count - $trial_offset) >= $this->limit_cycles_num;
+    }
+
+    /**
+     * Applies the payment-cycle limit's action once the subscription's payments have reached
+     * the limit. Called from the gateways' cancellation recording.
      *
      * @return void
      */
     public function limit_reached_actions()
     {
-        // Check if limiting is even enabled.
-        if (!$this->limit_cycles) {
+        // Check if limiting is even enabled, and its limit reached.
+        if (!$this->limit_cycles || !$this->limit_cycles_reached()) {
             return;
         }
 
-        if ($this->limit_cycles_action === 'lifetime' || $this->limit_cycles_action === 'expires_after') {
+        if ($this->limit_cycles_action === 'lifetime') {
             $txn = $this->latest_txn();
 
-            if (!empty($txn) && $txn instanceof MeprTransaction) {
-                if ($this->limit_cycles_action === 'lifetime') {
-                    $txn->expires_at = MeprUtils::db_lifetime(); // Lifetime expiration.
-                } elseif ($this->limit_cycles_action === 'expires_after') {
-                    $expires_at = $this->get_expires_at(strtotime($txn->created_at));
-
-                    switch ($this->limit_cycles_expires_type) {
-                        case 'days':
-                            $expires_at += MeprUtils::days($this->limit_cycles_expires_after);
-                            break;
-                        case 'weeks':
-                            $expires_at += MeprUtils::weeks($this->limit_cycles_expires_after);
-                            break;
-                        case 'months':
-                            $expires_at += MeprUtils::months($this->limit_cycles_expires_after, strtotime($txn->created_at));
-                            break;
-                        case 'years':
-                            $expires_at += MeprUtils::years($this->limit_cycles_expires_after, strtotime($txn->created_at));
-                    }
-
-                    $txn->expires_at = MeprUtils::ts_to_mysql_date($expires_at); // Lifetime expiration.
-                }
-
+            if ($txn instanceof MeprTransaction) {
+                $txn->expires_at = MeprUtils::db_lifetime();
                 $txn->store();
             }
+        } elseif ($this->limit_cycles_action === 'expires_after') {
+            $this->add_limit_extra_time();
         }
 
         MeprHooks::do_action('mepr_limit_payment_cycles_reached', $this);
+    }
+
+    /**
+     * Gives the last payment the "expires after" extra time of a payment-cycle limit.
+     *
+     * The extra time runs on from the date the subscription is paid up to: the latest
+     * expiration its payments paid for, without any extra time already given. Before a
+     * payment's expiration is first extended, its own expiration is saved in transaction
+     * meta, and the paid-up date is read from those saved values. A run repeated, or two
+     * runs at once, therefore write the same date, and a later payment gets the extra
+     * time after its own paid date. Extra months or years are calendar months from the
+     * paid-up date. Without a paid-up date, such as with only lifetime payments, the
+     * extra time runs on from the date derived from the last payment's recorded time. A
+     * later expiration on the last payment, lifetime included, is kept, except on the first
+     * run for a subscription whose payments are all lifetime.
+     *
+     * @return void
+     */
+    private function add_limit_extra_time(): void
+    {
+        $rows = $this->limit_paid_rows();
+
+        if (empty($rows)) {
+            return;
+        }
+
+        $last       = end($rows);
+        $paid_dates = array_filter(
+            array_map(static fn(object $row): ?string => self::limit_row_paid_expires_at($row), $rows)
+        );
+        $expires_at = empty($paid_dates)
+            ? $this->get_expires_at(strtotime($last->created_at))
+            : strtotime(max($paid_dates));
+
+        switch ($this->limit_cycles_expires_type) {
+            case 'days':
+                $expires_at += MeprUtils::days($this->limit_cycles_expires_after);
+                break;
+            case 'weeks':
+                $expires_at += MeprUtils::weeks($this->limit_cycles_expires_after);
+                break;
+            case 'months':
+                $expires_at += MeprUtils::months($this->limit_cycles_expires_after, $expires_at);
+                break;
+            case 'years':
+                $expires_at += MeprUtils::years($this->limit_cycles_expires_after, $expires_at);
+        }
+
+        // The limit only lengthens the payment's expiration: a later one, such as lifetime set by hand,
+        // is kept. A subscription whose payments are all lifetime gets the derived date on the first run.
+        if (
+            ($last->paid_expires_at !== null || !empty($paid_dates))
+            && (
+                $last->expires_at === MeprUtils::db_lifetime()
+                || $last->expires_at > MeprUtils::ts_to_mysql_date($expires_at)
+            )
+        ) {
+            return;
+        }
+
+        // The payment's own expiration is saved before it is extended, so no run reads an
+        // expiration it extended without its saved value.
+        if ($last->paid_expires_at === null) {
+            $txn = new MeprTransaction($last->id);
+
+            // False also means another run saved it first; only a missing value stops the extension.
+            if (
+                $txn->add_meta(self::LIMIT_PAID_EXPIRES_AT_META_KEY, $last->expires_at, true) === false
+                && empty($txn->get_meta(self::LIMIT_PAID_EXPIRES_AT_META_KEY, true))
+            ) {
+                MeprUtils::debug_log(
+                    "Payment limit on subscription $this->id gave no extra time: " .
+                    "the paid expiration of transaction $txn->id could not be saved."
+                );
+
+                return;
+            }
+        }
+
+        // Loaded just before the store, which writes the whole row, so it writes the row's current values.
+        $txn             = new MeprTransaction($last->id);
+        $txn->expires_at = MeprUtils::ts_to_mysql_date($expires_at);
+        $txn->store();
+    }
+
+    /**
+     * Gets the date a transaction row paid for, read for a payment limit's extra time: its saved paid
+     * expiration when it has one, else its expiration. An expiration shortened after the extra
+     * time was given caps the saved value. A lifetime payment paid for no date.
+     *
+     * @param  object $row A row from limit_paid_rows().
+     * @return string|null The date, or null for none.
+     */
+    private static function limit_row_paid_expires_at(object $row): ?string
+    {
+        $lifetime = MeprUtils::db_lifetime();
+        $paid     = $row->paid_expires_at ?? $row->expires_at;
+
+        if (empty($paid) || $paid === $lifetime) {
+            return null;
+        }
+
+        if (!empty($row->expires_at) && $row->expires_at !== $lifetime && $row->expires_at < $paid) {
+            return $row->expires_at;
+        }
+
+        return $paid;
+    }
+
+    /**
+     * Gets the subscription's complete and confirmed transactions, oldest first, each with its
+     * expiration and the paid expiration saved before a payment limit's extra time, if any.
+     *
+     * @return object[] Rows with `id`, `created_at`, `expires_at` and `paid_expires_at` (null when none is saved).
+     */
+    private function limit_paid_rows(): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        return $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT t.id, t.created_at, t.expires_at, MIN(m.meta_value) AS paid_expires_at
+                    FROM $wpdb->mepr_transactions AS t
+                    LEFT JOIN $wpdb->mepr_transaction_meta AS m
+                        ON m.transaction_id = t.id AND m.meta_key = %s
+                    WHERE t.subscription_id = %d
+                        AND t.status IN (%s, %s)
+                    GROUP BY t.id, t.created_at, t.expires_at
+                    ORDER BY t.id",
+                self::LIMIT_PAID_EXPIRES_AT_META_KEY,
+                $this->id,
+                MeprTransaction::$complete_str,
+                MeprTransaction::$confirmed_str
+            )
+        ) ?: [];
     }
 
     /**
@@ -1384,7 +1673,8 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         // Set expiration 1 day in the past so it expires NOW.
         $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             $wpdb->prepare(
-                "UPDATE {$wpdb->mepr_transactions} SET expires_at = %s WHERE subscription_id = %d AND subscription_id > 0 AND expires_at >= %s",
+                'UPDATE %i SET expires_at = %s WHERE subscription_id = %d AND subscription_id > 0 AND expires_at >= %s',
+                $wpdb->mepr_transactions,
                 MeprUtils::ts_to_mysql_date($time - MeprUtils::days(1)),
                 $this->id,
                 MeprUtils::ts_to_mysql_date($time)
@@ -1403,7 +1693,9 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
 
         $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             $wpdb->prepare(
-                "UPDATE {$wpdb->mepr_transactions} SET expires_at = created_at WHERE subscription_id = %d AND txn_type = %s AND expires_at >= %s",
+                'UPDATE %i SET expires_at = created_at WHERE subscription_id = %d AND txn_type = %s AND expires_at ' .
+                '>= %s',
+                $wpdb->mepr_transactions,
                 $this->id,
                 MeprTransaction::$subscription_confirmation_str,
                 MeprUtils::db_now()
@@ -1517,9 +1809,16 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
      */
     public function days_in_this_period($ignore_trial = false)
     {
+        $period_seconds = null;
+
         if ($this->in_trial() && !$ignore_trial) {
             $period_seconds = MeprUtils::days($this->trial_days);
-        } else {
+        } elseif ($this->id > 0) {
+            $pm             = $this->payment_method();
+            $period_seconds = $pm instanceof MeprBaseGateway ? $pm->get_current_period_seconds($this) : null;
+        }
+
+        if ($period_seconds === null) {
             if ((int)$this->id > 0) {
                 $latest_txn = $this->latest_txn();
 
@@ -1541,13 +1840,16 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                     if (!$this->id) {
                         $period_seconds = MeprUtils::months($this->period, Time::now()); // Probably an upgrade calculation, x months from now.
                     } else {
-                        $add_days = 0;
+                        $add_days          = 0;
+                        $renewal_base_date = $this->renewal_base_date;
 
-                        if ($this->trial) {
+                        // A base date other than the created date (a resume, or the gateway's own
+                        // anchor) already includes the trial.
+                        if ($this->trial && $this->created_at === $renewal_base_date) {
                             $add_days = $this->trial_days;
                         }
 
-                        $renewal_dom    = gmdate('j', strtotime(gmdate('c', strtotime($this->renewal_base_date . " +{$add_days} days"))));
+                        $renewal_dom    = gmdate('j', strtotime("$renewal_base_date +$add_days days"));
                         $period_seconds = MeprUtils::months($this->period, strtotime($latest_txn->created_at), false, $renewal_dom);
                     }
                     break;
@@ -1611,7 +1913,8 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $status = $wpdb->get_var(
             $wpdb->prepare(
-                "SELECT status FROM {$wpdb->mepr_transactions} WHERE subscription_id = %d ORDER BY id DESC LIMIT 1",
+                'SELECT status FROM %i WHERE subscription_id = %d ORDER BY id DESC LIMIT 1',
+                $wpdb->mepr_transactions,
                 $this->id
             )
         );
@@ -1631,7 +1934,8 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $status = $wpdb->get_var(
             $wpdb->prepare(
-                "SELECT status FROM {$wpdb->mepr_transactions} WHERE subscription_id = %d ORDER BY id DESC LIMIT 1",
+                'SELECT status FROM %i WHERE subscription_id = %d ORDER BY id DESC LIMIT 1',
+                $wpdb->mepr_transactions,
                 $this->id
             )
         );
@@ -1667,6 +1971,21 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
     public function is_cancelled()
     {
         return ($this->status === self::$cancelled_str);
+    }
+
+    /**
+     * Whether the gateway issued this subscription's number.
+     *
+     * A subscription is constructed with a locally generated number and keeps
+     * it until a gateway stores the number of the recurring schedule it
+     * created. So a false answer means the gateway holds no schedule for this
+     * subscription, and there is nothing remote to cancel, update, or bill.
+     *
+     * @return boolean
+     */
+    public function has_gateway_subscr_id(): bool
+    {
+        return $this->subscr_id !== '' && strpos((string) $this->subscr_id, self::$local_subscr_id_prefix) !== 0;
     }
 
     /**
@@ -1817,6 +2136,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                     $evt_txn = $old_sub->latest_txn();
                     $old_sub->expire_txns(); // Expire associated transactions for the old subscription.
                     $_REQUEST['silent'] = true; // Don't want to send cancellation notices.
+                    unset($_REQUEST['expire'], $_REQUEST['limit_payment_cycles']); // An upgrade is a plain cancel.
                     if ($old_sub->status !== MeprSubscription::$cancelled_str) {
                         $old_sub->cancel();
                     }
@@ -1837,7 +2157,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                 }
             }
         } catch (Exception $e) {
-            // Nothing for now.
+            MeprUtils::debug_log("Could not cancel the previous subscription for subscription $this->id: {$e->getMessage()}");
         }
 
         if (!empty($evt_txn)) {
@@ -1867,8 +2187,9 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
 
         // Used in monthly / yearly calcs.
         $renewal_date_ts = MeprUtils::db_date_to_ts($this->renewal_base_date);
+        // Account for trial periods, but not when the base date is a resume or the gateway's own anchor.
         if ($this->trial && $this->created_at === $this->renewal_base_date) {
-            $renewal_date_ts += MeprUtils::days($this->trial_days); // Account for trial periods (but not if paused & resumed with Stripe).
+            $renewal_date_ts += MeprUtils::days($this->trial_days);
         }
 
         switch ($this->period_type) {
@@ -1913,7 +2234,9 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                 $day_num     = gmdate('j', $renewal_date_ts);
                 $month_num   = gmdate('n', $renewal_date_ts);
                 $period_days = $period * 365;
-                $tolerance   = 14; // Max number of days from the renewal date to be considered an early/late renewal.
+
+                // Max number of days from the renewal date to be considered an early/late renewal.
+                $tolerance = (int) MeprHooks::apply_filters('mepr_subscription_renewal_tolerance', 14, $this, $created_ts);
 
                 $expires_ts += MeprUtils::years($period, $created_ts, false, $day_num, $month_num);
 
@@ -1930,9 +2253,47 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
 
                 $new_days_till_expire = floor(( $expires_ts - $created_ts ) / MeprUtils::days(1));
 
-                // One final check, if we're still outside of tolerance just add 1 year from the created_ts like we used to.
+                /*
+                 * The payment landed well outside the early/late window (e.g. an annual renewal
+                 * after a run of failed payments). Rather than drift the expiry to created_ts +
+                 * 1 year and compound the drift each cycle, snap it to the renewal anniversary
+                 * so it stays in sync with the gateway's next charge. See #3205.
+                 */
                 if (( $new_days_till_expire < ( $period_days - $tolerance ) ) || ( $new_days_till_expire > ( $period_days + $tolerance ) )) {
-                    $expires_ts = ( $created_ts + MeprUtils::years($period, $created_ts) );
+                    /*
+                     * Anniversary alignment defaults to annual plans only. Multi-year plans keep the
+                     * legacy created_ts + period behavior, since their renewals fall on a multi-year
+                     * grid a yearly anniversary can't represent. The filter can override either way:
+                     * false reverts annual plans (e.g. imports with unreliable dates), true opts a
+                     * multi-year plan in when its anniversary is trustworthy.
+                     */
+                    $align_to_anniversary = (bool) MeprHooks::apply_filters(
+                        'mepr_align_yearly_renewal_to_anniversary',
+                        1 === $period,
+                        $this,
+                        $created_ts
+                    );
+
+                    if ($align_to_anniversary) {
+                        /*
+                         * Anchor on the most recent anniversary on or before the payment, then build the
+                         * anniversary one period later by year. This counts a late payment toward the
+                         * current period no matter how late it arrived (as long as it is still before the
+                         * next anniversary) - a shortened term that stays in sync with the gateway's next
+                         * charge, per the product decision on #3205. Building by year keeps the expiry on
+                         * the billing anniversary and resolves Feb 29 in non-leap years without month
+                         * overflow.
+                         */
+                        $anniversary_ts = $this->renewal_anniversary_on_or_before($created_ts, $day_num, $month_num);
+                        $expires_ts     = $this->build_anniversary_ts(
+                            $day_num,
+                            $month_num,
+                            (int) gmdate('Y', $anniversary_ts) + $period,
+                            $created_ts
+                        );
+                    } else {
+                        $expires_ts = ( $created_ts + MeprUtils::years($period, $created_ts) );
+                    }
                 }
 
                 $expires_ts += MeprUtils::days($mepr_options->grace_expire_days);
@@ -1942,6 +2303,72 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         }
 
         return $expires_ts;
+    }
+
+    /**
+     * Gets the timestamp of the most recent renewal anniversary on or before the given payment date.
+     *
+     * Used by {@see get_expires_at()} to align a renewal's expiration with the subscription's billing
+     * anniversary (issue #3205). Anchoring on the anniversary that starts the payment's period means
+     * building one period later lands the expiry on the next anniversary, counting a late payment
+     * toward the current period rather than drifting into the next one (which previously granted a
+     * free extra year). The member gets a shortened term that stays in sync with the gateway's next
+     * charge - the tradeoff agreed on the issue.
+     *
+     * @param integer $created_ts The payment/creation timestamp.
+     * @param integer $day_num    The anniversary day of month (1-31).
+     * @param integer $month_num  The anniversary month (1-12).
+     *
+     * @return integer The anniversary timestamp on or before $created_ts.
+     */
+    protected function renewal_anniversary_on_or_before($created_ts, $day_num, $month_num)
+    {
+        $year = (int) gmdate('Y', $created_ts);
+
+        // This calendar year's anniversary, or last year's if it hasn't happened yet relative to the payment.
+        $anniversary_ts = $this->build_anniversary_ts($day_num, $month_num, $year, $created_ts);
+
+        if ($anniversary_ts > $created_ts) {
+            $anniversary_ts = $this->build_anniversary_ts($day_num, $month_num, $year - 1, $created_ts);
+        }
+
+        return $anniversary_ts;
+    }
+
+    /**
+     * Builds the UTC timestamp for a renewal anniversary in a specific year.
+     *
+     * Preserves the time-of-day from $created_ts and safely handles Feb 29 anniversaries in non-leap
+     * years by falling back to Feb 28 (mirroring {@see MeprUtils::years()}).
+     *
+     * @param integer $day_num    The anniversary day of month (1-31).
+     * @param integer $month_num  The anniversary month (1-12).
+     * @param integer $year       The target year.
+     * @param integer $created_ts The reference timestamp (used for time-of-day).
+     *
+     * @return integer The anniversary timestamp.
+     */
+    protected function build_anniversary_ts($day_num, $month_num, $year, $created_ts)
+    {
+        $day_num   = (int) $day_num;
+        $month_num = (int) $month_num;
+        $year      = (int) $year;
+
+        // Feb 29 only exists on leap years; fall back to Feb 28 otherwise.
+        if (2 === $month_num && 29 === $day_num && !checkdate(2, 29, $year)) {
+            $day_num = 28;
+        }
+
+        try {
+            $date = new DateTime(
+                sprintf('%04d-%02d-%02d %s', $year, $month_num, $day_num, gmdate('H:i:s', $created_ts)),
+                new DateTimeZone('UTC')
+            );
+        } catch (Exception $e) {
+            return $created_ts;
+        }
+
+        return $date->getTimestamp();
     }
 
     /**
@@ -1961,13 +2388,17 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
             'trial'      => 0,
         ];
 
-        if (empty($cpn_code) || !MeprCoupon::is_valid_coupon_code($cpn_code, $prd->ID)) {
+        /*
+         * The coupons module resolves and validates the code against the
+         * product; with no listener (stripped builds) the mock coupon keeps
+         * downstream pricing intact.
+         */
+        $cpn = empty($cpn_code)
+            ? false
+            : MeprHooks::apply_filters('mepr_coupon_from_code', false, $cpn_code, ['product_id' => $prd->ID]);
+
+        if ($cpn === false) {
             $cpn = $mock_cpn;
-        } else {
-            $cpn = MeprCoupon::get_one_from_code($cpn_code);
-            if (!$cpn) {
-                $cpn = $mock_cpn;
-            }
         }
 
         $this->product_id                 = $prd->ID;
@@ -2000,7 +2431,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
             $this->price = MeprUtils::maybe_round_to_minimum_amount($prd->adjusted_price());
         }
 
-        // This will only happen with a real coupon.
+        // This will only happen with a real coupon; instanceof never autoloads. mepr:coupon-surface.
         if ($cpn instanceof MeprCoupon) {
             $cpn->maybe_apply_trial_override($this);
 
@@ -2259,7 +2690,8 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $res = $wpdb->get_var(
             $wpdb->prepare(
-                "SELECT COUNT(*) FROM {$wpdb->mepr_transactions} WHERE status = %s AND subscription_id = %d",
+                'SELECT COUNT(*) FROM %i WHERE status = %s AND subscription_id = %d',
+                $wpdb->mepr_transactions,
                 MeprTransaction::$failed_str,
                 $this->id
             )
@@ -2294,7 +2726,15 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                 $this->trial_tax_reversal_amount = 0.00;
             }
         } elseif ($calculate_taxes) {
-            list($this->price, $this->total, $this->tax_rate, $this->tax_amount, $this->tax_desc, $this->tax_class, $this->tax_reversal_amount) = $usr->calculate_tax($subtotal, $num_decimals, $prd->ID);
+            // A gross differing from the subtotal means the caller knows the
+            // tax-inclusive amount (an advertised price or a recorded
+            // charge); the gross-preserving math keeps the total equal to
+            // it, never a recomposition from rounded parts.
+            if ($gross > 0 && (float) $gross !== (float) $subtotal) {
+                list($this->price, $this->total, $this->tax_rate, $this->tax_amount, $this->tax_desc, $this->tax_class, $this->tax_reversal_amount) = $usr->calculate_tax_from_gross((float) $gross, (int) $num_decimals, (int) $prd->ID);
+            } else {
+                list($this->price, $this->total, $this->tax_rate, $this->tax_amount, $this->tax_desc, $this->tax_class, $this->tax_reversal_amount) = $usr->calculate_tax($subtotal, $num_decimals, $prd->ID);
+            }
             if ($this->trial) {
                 $this->set_trial_taxes($num_decimals);
             }
@@ -2322,8 +2762,15 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         $mepr_options = MeprOptions::fetch();
 
         if ($mepr_options->attr('tax_calc_type') === 'inclusive') {
+            // The inclusive price is the gross the customer sees; keep it as
+            // the authoritative amount so the total stays exactly that.
+            $gross    = $subtotal;
             $usr      = $this->user();
-            $subtotal = $usr->calculate_subtotal($subtotal, null, 2, $this->product());
+            $subtotal = $usr->calculate_subtotal($gross, null, 2, $this->product());
+
+            $this->apply_tax($subtotal, 2, $gross);
+
+            return;
         }
 
         $this->apply_tax($subtotal, 2, $subtotal);
@@ -2344,15 +2791,18 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
     {
         $mepr_options = MeprOptions::fetch();
 
-        $usr = $this->user();
+        $usr    = $this->user();
+        $prd    = $this->product();
+        $prd_id = $prd instanceof MeprProduct ? (int) $prd->ID : null;
 
         // Proration amounts are always subtotals, so treat them as exclusive
         // even when inclusive taxes are enabled. This prevents double-extraction of tax.
         if ($is_proration || $mepr_options->attr('tax_calc_type') !== 'inclusive') {
-            $trial_taxes = $usr->calculate_tax($this->trial_amount, $num_decimals);
+            $trial_taxes = $usr->calculate_tax($this->trial_amount, $num_decimals, $prd_id);
         } else {
-            $subtotal    = $usr->calculate_subtotal($this->trial_amount, null, 2, $this->product());
-            $trial_taxes = $usr->calculate_tax($subtotal, $num_decimals);
+            // The inclusive trial price is the gross the customer sees; the
+            // gross-preserving math keeps trial_total equal to it exactly.
+            $trial_taxes = $usr->calculate_tax_from_gross((float) $this->trial_amount, (int) $num_decimals, $prd_id);
         }
 
         $this->trial_amount              = $trial_taxes[0];
@@ -2375,7 +2825,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         $usr      = $this->user();
         $prd      = $this->product();
         $tax_rate = $usr->tax_rate($prd->ID);
-        $subtotal = $usr->calculate_subtotal($gross, $tax_rate->reversal ? 0 : null, 2, $prd);
+        $subtotal = $usr->calculate_subtotal($gross, $tax_rate->reverse_charge ? 0 : null, 2, $prd);
 
         $this->apply_tax($subtotal, 2, $gross);
     }
@@ -2410,20 +2860,23 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         switch ($mgm) {
             case 'get':
                 // Get the first real payment.
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only flag for the payment lookup.
                 if (isset($_REQUEST['mepr_get_real_payment'])) {
                     $where = $wpdb->prepare('AND t.txn_type = %s AND t.status = %s', MeprTransaction::$payment_str, MeprTransaction::$complete_str);
                 }
 
                 $txn_id = $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "SELECT t.id FROM {$wpdb->mepr_transactions} AS t WHERE t.subscription_id = %d {$where} ORDER BY t.id ASC LIMIT 1",
+                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $where is a fragment prepared above.
+                    "SELECT t.id FROM %i AS t WHERE t.subscription_id = %d {$where} ORDER BY t.id ASC LIMIT 1",
+                    $wpdb->mepr_transactions,
                     $this->rec->id
                 ));
 
                 // No real payments yet, so let's look for a confirmation?
                 if (empty($txn_id)) {
                     $txn_id = $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-                        "SELECT t.id FROM {$wpdb->mepr_transactions} AS t WHERE t.subscription_id = %d ORDER BY t.id ASC LIMIT 1",
+                        'SELECT t.id FROM %i AS t WHERE t.subscription_id = %d ORDER BY t.id ASC LIMIT 1',
+                        $wpdb->mepr_transactions,
                         $this->rec->id
                     ));
                 }
@@ -2452,7 +2905,9 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $id = $wpdb->get_var(
                     $wpdb->prepare(
-                        "SELECT t.id FROM {$wpdb->mepr_transactions} AS t WHERE t.subscription_id = %d AND t.status IN (%s, %s) ORDER BY t.id DESC LIMIT 1",
+                        'SELECT t.id FROM %i AS t WHERE t.subscription_id = %d AND t.status IN (%s, %s) ORDER BY ' .
+                        't.id DESC LIMIT 1',
+                        $wpdb->mepr_transactions,
                         $this->rec->id,
                         MeprTransaction::$complete_str,
                         MeprTransaction::$confirmed_str
@@ -2481,29 +2936,31 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                 // phpcs:disable WordPress.DB.DirectDatabaseQuery
                 $id = $wpdb->get_var(
                     $wpdb->prepare(
-                        "
+                        '
                         SELECT t.id
-                            FROM {$wpdb->mepr_transactions} AS t
+                            FROM %i AS t
                         WHERE t.subscription_id=%d
                             AND t.status IN (%s,%s)
                             AND (t.expires_at = %s
                                 OR (t.expires_at <> %s
                                     AND t.expires_at = (
                                         SELECT MAX(t2.expires_at)
-                                        FROM {$wpdb->mepr_transactions} as t2
+                                        FROM %i as t2
                                         WHERE t2.subscription_id=%d
                                         AND t2.status IN (%s,%s)
                                     )
                                 )
                             )
-                        " .
+                        ' .
                         // If there's a lifetime and an expires at, favor the lifetime.
                         'ORDER BY t.expires_at, t.status ASC LIMIT 1',
+                        $wpdb->mepr_transactions,
                         $this->rec->id,
                         MeprTransaction::$confirmed_str,
                         MeprTransaction::$complete_str,
                         MeprUtils::db_lifetime(),
                         MeprUtils::db_lifetime(),
+                        $wpdb->mepr_transactions,
                         $this->rec->id,
                         MeprTransaction::$confirmed_str,
                         MeprTransaction::$complete_str
@@ -2533,7 +2990,9 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 return $wpdb->get_var(
                     $wpdb->prepare(
-                        "SELECT COUNT(*) FROM {$wpdb->mepr_transactions} AS t WHERE t.subscription_id = %d AND t.subscription_id > 0 AND t.status = %s",
+                        'SELECT COUNT(*) FROM %i AS t WHERE t.subscription_id = %d AND t.subscription_id > 0 AND ' .
+                        't.status = %s',
+                        $wpdb->mepr_transactions,
                         $this->rec->id,
                         MeprTransaction::$complete_str
                     )
@@ -2565,29 +3024,31 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $expires_at = $wpdb->get_var(
                     $wpdb->prepare(
-                        "
+                        '
                         SELECT t.expires_at
-                            FROM {$wpdb->mepr_transactions} AS t
+                            FROM %i AS t
                         WHERE t.subscription_id=%d
                             AND t.status IN (%s,%s)
                             AND (t.expires_at = %s
                                 OR (t.expires_at <> %s
                                     AND t.expires_at=(
                                         SELECT MAX(t2.expires_at)
-                                        FROM {$wpdb->mepr_transactions} as t2
+                                        FROM %i as t2
                                         WHERE t2.subscription_id=%d
                                         AND t2.status IN (%s,%s)
                                     )
                                 )
                             )
-                        " .
+                        ' .
                         // If there's a lifetime and an expires at, favor the lifetime.
                         'ORDER BY t.expires_at LIMIT 1',
+                        $wpdb->mepr_transactions,
                         $this->rec->id,
                         MeprTransaction::$confirmed_str,
                         MeprTransaction::$complete_str,
                         MeprUtils::db_lifetime(),
                         MeprUtils::db_lifetime(),
+                        $wpdb->mepr_transactions,
                         $this->rec->id,
                         MeprTransaction::$confirmed_str,
                         MeprTransaction::$complete_str
@@ -2670,14 +3131,15 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
     }
 
     /**
-     * This is the effective start date for the subscription. Under normal circumstances
-     * this is just the created_at date but when a subscription is paused and resumed
-     * the startdate will reset to whenever the latest resume_at date occurs.
+     * The date renewals are counted from: renewals fall on its day of the month
+     * (and its month, for yearly periods). It is the created date unless the
+     * gateway gives another, such as the latest resume or the gateway's own
+     * billing anchor, which can be a future date.
      *
      * @param string $mgm   The magic method.
      * @param mixed  $value The value to set.
      *
-     * @return string The prepared column statement.
+     * @return string|boolean The renewal base date for a get, false for a set, true otherwise.
      */
     protected function mgm_renewal_base_date($mgm, $value = '')
     {
@@ -2702,12 +3164,15 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
     /**
      * Specifies the attributes for upgrading subscriptions to the new table.
      *
+     * The subscr_id default derives from the legacy post ID, which is unique
+     * per row and portable across MySQL and SQLite.
+     *
      * @return array The attributes for upgrading subscriptions.
      */
     public static function upgrade_attrs()
     {
         return [
-            'subscr_id'                  => "CONCAT('mp-sub-',UUID_SHORT())",
+            'subscr_id'                  => "CONCAT('" . self::$local_subscr_id_prefix . "',pst.ID)",
             'gateway'                    => 'manual',
             'user_id'                    => 0,
             'product_id'                 => 0,
@@ -2754,14 +3219,14 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
             $col = "pm_{$slug}.meta_value";
         } elseif ($slug === 'subscr_id') {
             $col = "IFNULL(pm_{$slug}.meta_value,{$default})";
-        } elseif (is_integer($default)) {
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        } elseif (is_int($default)) {
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $slug is a key of the fixed legacy column list.
             $col = $wpdb->prepare("IFNULL(pm_{$slug}.meta_value,%d)", $default);
         } elseif (is_float($default)) {
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $slug is a key of the fixed legacy column list.
             $col = $wpdb->prepare("IFNULL(pm_{$slug}.meta_value,%f)", $default);
         } else {
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $slug is a key of the fixed legacy column list.
             $col = $wpdb->prepare("IFNULL(pm_{$slug}.meta_value,%s)", $default);
         }
 
@@ -2806,7 +3271,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
 
         // Don't upgrade any that are already upgraded.
         if ($exclude_already_upgraded) {
-            $args[] = "pst.ID NOT IN (SELECT id FROM {$mepr_db->subscriptions})";
+            $args[] = $wpdb->prepare('pst.ID NOT IN (SELECT id FROM %i)', $mepr_db->subscriptions);
         }
 
         if (!is_null($subscription_id)) {
@@ -2833,7 +3298,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
 
         return MeprDb::list_table(
             $cols,
-            "{$wpdb->posts} AS pst",
+            $wpdb->prepare('%i AS pst', $wpdb->posts),
             $joins,
             $args,
             $order_by,
@@ -2864,8 +3329,9 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         $subq  = self::upgrade_query($subscription_id, $exclude_already_upgraded, $limit);
         $attrs = 'id,' . implode(',', array_keys(self::upgrade_attrs()));
 
-        $query = "INSERT IGNORE INTO {$wpdb->mepr_subscriptions} ({$attrs}) {$subq['query']}";
-        $res = $wpdb->query($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $query = $wpdb->prepare('INSERT IGNORE INTO %i', $wpdb->mepr_subscriptions) . " ({$attrs}) {$subq['query']}";
+        // Column names come from the fixed legacy list and the sub-select is prepared in upgrade_query().
+        $res = $wpdb->query($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- See comment above.
 
         if ($res === false) { // $res will never return a WP_Error
             throw new MeprDbMigrationException(sprintf(
@@ -2896,8 +3362,9 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         $val   = $vals[$slug];
 
         return $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "{$join} {$wpdb->postmeta} AS pm_{$slug} ON pm_{$slug}.post_id = {$post}.ID AND pm_{$slug}.meta_key = %s",
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $join, $slug and $post are fixed internal identifiers.
+            "{$join} %i AS pm_{$slug} ON pm_{$slug}.post_id = {$post}.ID AND pm_{$slug}.meta_key = %s",
+            $wpdb->postmeta,
             $val
         );
     }

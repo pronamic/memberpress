@@ -22,15 +22,27 @@ if (!defined('ABSPATH')) {
   <p>
     <input name="<?php echo esc_attr(MeprProduct::$price_str); ?>" id="<?php echo esc_attr(MeprProduct::$price_str); ?>" type="text" value="<?php echo esc_attr(MeprUtils::format_currency_float($product->price)); ?>" />
   </p>
-  <p>
-    <strong><?php esc_html_e('Billing Type:', 'memberpress'); ?></strong>
-  </p>
-  <p>
-    <select id="mepr-product-billing-type">
-      <option value="recurring"<?php echo (($product->period_type !== 'lifetime') ? ' selected="selected"' : ''); ?>><?php esc_html_e('Recurring', 'memberpress'); ?></option>
-      <option value="single"<?php echo (($product->period_type === 'lifetime') ? ' selected="selected"' : ''); ?>><?php esc_html_e('One-Time', 'memberpress'); ?></option>
-    </select>
-  </p>
+  <div id="mepr-billing-type-row">
+    <p>
+      <strong><?php esc_html_e('Billing Type:', 'memberpress'); ?></strong>
+    </p>
+    <p>
+      <select id="mepr-product-billing-type">
+        <option value="recurring"<?php echo (($product->period_type !== 'lifetime') ? ' selected="selected"' : ''); ?>><?php esc_html_e('Recurring', 'memberpress'); ?></option>
+        <option value="single"<?php echo (($product->period_type === 'lifetime') ? ' selected="selected"' : ''); ?>><?php esc_html_e('One-Time', 'memberpress'); ?></option>
+      </select>
+    </p>
+  </div>
+  <?php
+    // Suggests switching to the Digital product type — a cart feature — so only when the cart is on.
+    $_mepr_show_nudge = MeprOptions::cart_enabled()
+        && $product->effective_type() === MeprProduct::TYPE_MEMBERSHIP
+        && $product->period_type === 'lifetime'
+        && (float) $product->price > 0.00;
+    ?>
+  <div id="mepr-one-time-membership-nudge"<?php echo $_mepr_show_nudge ? '' : ' class="mepr-hidden"'; ?> style="background:#f0f6fc;border-left:4px solid #2271b1;padding:8px 12px;margin:8px 0;">
+    <p><?php esc_html_e('This product is configured as a membership but uses a one-time payment. Consider switching the Product Type to "Digital" — digital products are designed for one-time purchases and give the same lifetime access.', 'memberpress'); ?></p>
+  </div>
 
   <input type="hidden"
          id="<?php echo esc_attr(MeprProduct::$period_str); ?>"
@@ -162,7 +174,7 @@ if (!defined('ABSPATH')) {
           <?php MeprAppHelper::info_tooltip(
               'mepr-product-trial-once',
               __('Restrict Trial to One Per Member', 'memberpress'),
-              __('When checked, this option will allow a member to go through the trial once. If they cancel their subscription and try to re-subscribe then they\'ll be able to do so but without the trial. Note: Coupons set to override a membership trial will still work even with this checked.', 'memberpress')
+              __('When checked, this option will allow a member to go through the trial once. If they cancel their subscription and try to re-subscribe then they\'ll be able to do so but without the trial. Note: Coupons set to override a product trial will still work even with this checked.', 'memberpress')
           ); ?>
         </p>
       </div>
@@ -210,6 +222,8 @@ if (!defined('ABSPATH')) {
       </div>
     </div>
   </div>
+
+  <?php // Per-currency pricing moved to "Currencies" tab in Product Options meta box. ?>
 
   <!-- The NONCE below prevents post meta from being blanked on move to trash -->
   <input type="hidden" name="<?php echo esc_attr(MeprProduct::$nonce_str); ?>" value="<?php echo esc_attr(wp_create_nonce(MeprProduct::$nonce_str . wp_salt())); ?>" />

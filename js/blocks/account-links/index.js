@@ -7,6 +7,7 @@ const { __ } = wp.i18n;
 import Edit from './edit';
 
 registerBlockType("memberpress/account-links", {
+    apiVersion: 3,
     title: __("Account Links", "memberpress"),
     icon: "editor-ul",
     category: "memberpress",

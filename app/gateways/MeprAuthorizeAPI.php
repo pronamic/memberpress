@@ -18,7 +18,7 @@ class MeprAuthorizeAPI
      *
      * @var string
      */
-    public static $live_api_endpoint    = 'https://api.authorize.net/xml/v1/request.api';
+    public static $live_api_endpoint = 'https://api.authorize.net/xml/v1/request.api';
 
     /**
      * The API endpoint to use for requests.

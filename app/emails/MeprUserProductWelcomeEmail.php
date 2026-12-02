@@ -17,8 +17,8 @@ class MeprUserProductWelcomeEmail extends MeprBaseProductEmail
     {
         $mepr_options = MeprOptions::fetch();
 
-        $this->title       = __('Membership-Specific Welcome Email to User', 'memberpress');
-        $this->description = __('This email is sent when this membership is purchased.', 'memberpress');
+        $this->title       = __('Product-Specific Welcome Email to User', 'memberpress');
+        $this->description = __('This email is sent when this product is purchased.', 'memberpress');
         $this->ui_order    = 1;
 
         $enabled      = false;

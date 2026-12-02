@@ -52,7 +52,14 @@ abstract class MeprBaseReminderEmail extends MeprBaseEmail
             return $default;
         }
 
-        return $this->reminder->emails[$classname][$fieldname];
+        $value = $this->reminder->emails[$classname][$fieldname];
+
+        if ('body' === $fieldname && is_string($value)) {
+            // Older default templates escaped their <strong> tags, so saved bodies show them as text.
+            $value = str_replace(['&lt;strong&gt;', '&lt;/strong&gt;'], ['<strong>', '</strong>'], $value);
+        }
+
+        return $value;
     }
 
     /**

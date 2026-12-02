@@ -1,5 +1,7 @@
 <?php
 
+use MemberPress\GroundLevel\Mothership\Manager\AddonsManager;
+
 if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
@@ -14,11 +16,9 @@ class MeprAddonsCtrl extends MeprBaseCtrl
     public function load_hooks()
     {
         add_action('admin_enqueue_scripts', [$this, 'enqueue_scripts']);
-        add_action('wp_ajax_mepr_addon_activate', [$this, 'ajax_addon_activate']);
-        add_action('wp_ajax_mepr_addon_deactivate', [$this, 'ajax_addon_deactivate']);
-        add_action('wp_ajax_mepr_addon_install', [$this, 'ajax_addon_install']);
-        add_filter('wp_mail_smtp_core_get_upgrade_link', [$this, 'smtp_affiliate_link']);
-        add_filter('monsterinsights_shareasale_id', [$this, 'monsterinsights_shareasale_id']);
+        add_filter('wp_mail_smtp_core_get_upgrade_link', [$this, 'set_smtp_affiliate_link']);
+        add_filter('monsterinsights_shareasale_id', [$this, 'set_monsterinsights_shareasale_id']);
+        add_action('wp_ajax_mepr_set_affiliate_install_flag', [$this, 'ajax_set_affiliate_install_flag']);
     }
 
     /**
@@ -28,16 +28,11 @@ class MeprAddonsCtrl extends MeprBaseCtrl
      */
     public static function route()
     {
-        $force      = isset($_GET['refresh']) && $_GET['refresh'] === 'true';
-        $addons     = class_exists('MeprUpdateCtrl') ? MeprUpdateCtrl::addons(true, $force, true) : null;
-        $plugins    = get_plugins();
-        $active_tab = isset($_GET['tab']) ? sanitize_text_field($_GET['tab']) : 'addons';
-        wp_cache_delete('plugins', 'plugins');
-
-        // Get registered tabs.
+        $active_tab      = isset($_GET['tab']) ? sanitize_text_field($_GET['tab']) : 'addons';
         $registered_tabs = self::get_registered_tabs();
+        $addons_manager  = memberpress()->container()->get(AddonsManager::class);
 
-        MeprView::render('/admin/addons/ui', get_defined_vars());
+        MeprView::render('/admin/addons/ui', compact('active_tab', 'registered_tabs', 'addons_manager'));
     }
 
     /**
@@ -108,22 +103,6 @@ class MeprAddonsCtrl extends MeprBaseCtrl
     public function enqueue_scripts($hook)
     {
         if (preg_match('/_page_memberpress-addons$/', $hook)) {
-            wp_enqueue_style('mepr-addons-css', MEPR_CSS_URL . '/admin-addons.css', [], MEPR_VERSION);
-            wp_enqueue_script('list-js', MEPR_JS_URL . '/vendor/list.min.js', [], '1.5.0');
-            wp_enqueue_script('jquery-match-height', MEPR_JS_URL . '/vendor/jquery.matchHeight-min.js', [], '0.7.2');
-            wp_enqueue_script('mepr-addons-js', MEPR_JS_URL . '/admin_addons.js', ['list-js', 'jquery-match-height'], MEPR_VERSION);
-
-            wp_localize_script('mepr-addons-js', 'MeprAddons', [
-                'ajax_url'              => admin_url('admin-ajax.php'),
-                'nonce'                 => wp_create_nonce('mepr_addons'),
-                'active'                => __('Active', 'memberpress'),
-                'inactive'              => __('Inactive', 'memberpress'),
-                'activate'              => __('Activate', 'memberpress'),
-                'deactivate'            => __('Deactivate', 'memberpress'),
-                'install_failed'        => __('Could not install add-on. Please download from memberpress.com and install manually.', 'memberpress'),
-                'plugin_install_failed' => __('Could not install plugin. Please download and install manually.', 'memberpress'),
-            ]);
-
             // Get active tab for conditional enqueuing.
             $active_tab = isset($_GET['tab']) ? sanitize_text_field($_GET['tab']) : 'addons';
 
@@ -137,176 +116,8 @@ class MeprAddonsCtrl extends MeprBaseCtrl
         }
 
         if (preg_match('/_page_memberpress-affiliates$/', $hook)) {
-            wp_enqueue_style('mepr-sister-plugin-css', MEPR_CSS_URL . '/admin-sister-plugin.css', [], MEPR_VERSION);
+            wp_enqueue_style('mepr-sister-plugin-css', MEPR_CSS_URL . '/admin-sister-plugin.css', [], MeprBaseCartCtrl::cart_asset_ver('/admin-sister-plugin.css'));
         }
-    }
-
-    /**
-     * Ajax addon activate.
-     *
-     * @return void
-     */
-    public function ajax_addon_activate()
-    {
-        if (!isset($_POST['plugin'])) {
-            wp_send_json_error(__('Bad request.', 'memberpress'));
-        }
-
-        if (!current_user_can('activate_plugins')) {
-            wp_send_json_error(__('Sorry, you don\'t have permission to do this.', 'memberpress'));
-        }
-
-        if (!check_ajax_referer('mepr_addons', false, false)) {
-            wp_send_json_error(__('Security check failed.', 'memberpress'));
-        }
-
-        $result = activate_plugins(sanitize_text_field(wp_unslash($_POST['plugin'])));
-        $type   = isset($_POST['type']) ? sanitize_key($_POST['type']) : 'add-on';
-
-        if (is_wp_error($result)) {
-            if ($type === 'plugin') {
-                wp_send_json_error(__('Could not activate plugin. Please activate from the Plugins page manually.', 'memberpress'));
-            } else {
-                wp_send_json_error(__('Could not activate add-on. Please activate from the Plugins page manually.', 'memberpress'));
-            }
-        }
-
-        if ($type === 'plugin') {
-            wp_send_json_success(__('Plugin activated.', 'memberpress'));
-        } else {
-            wp_send_json_success(__('Add-on activated.', 'memberpress'));
-        }
-    }
-
-    /**
-     * Ajax addon deactivate.
-     *
-     * @return void
-     */
-    public function ajax_addon_deactivate()
-    {
-        if (!isset($_POST['plugin'])) {
-            wp_send_json_error(__('Bad request.', 'memberpress'));
-        }
-
-        if (!current_user_can('deactivate_plugins')) {
-            wp_send_json_error(__('Sorry, you don\'t have permission to do this.', 'memberpress'));
-        }
-
-        if (!check_ajax_referer('mepr_addons', false, false)) {
-            wp_send_json_error(__('Security check failed.', 'memberpress'));
-        }
-
-        deactivate_plugins(sanitize_text_field(wp_unslash($_POST['plugin'])));
-        $type = isset($_POST['type']) ? sanitize_key($_POST['type']) : 'add-on';
-
-        if ($type === 'plugin') {
-            wp_send_json_success(__('Plugin deactivated.', 'memberpress'));
-        } else {
-            wp_send_json_success(__('Add-on deactivated.', 'memberpress'));
-        }
-    }
-
-    /**
-     * Ajax addon install.
-     *
-     * @return void
-     */
-    public function ajax_addon_install()
-    {
-        if (!isset($_POST['plugin'])) {
-            wp_send_json_error(__('Bad request.', 'memberpress'));
-        }
-
-        if (!current_user_can('install_plugins') || !current_user_can('activate_plugins')) {
-            wp_send_json_error(__('Sorry, you don\'t have permission to do this.', 'memberpress'));
-        }
-
-        if (!check_ajax_referer('mepr_addons', false, false)) {
-            wp_send_json_error(__('Security check failed.', 'memberpress'));
-        }
-
-        $type = isset($_POST['type']) ? sanitize_key($_POST['type']) : 'add-on';
-
-        if ($type === 'plugin') {
-            $error = esc_html__('Could not install plugin. Please download and install manually.', 'memberpress');
-        } else {
-            $error = esc_html__('Could not install add-on. Please download from memberpress.com and install manually.', 'memberpress');
-        }
-
-        // Set the current screen to avoid undefined notices.
-        set_current_screen('memberpress_page_memberpress-addons');
-
-        // Prepare variables.
-        $url = esc_url_raw(
-            add_query_arg(
-                [
-                    'page' => 'memberpress-addons',
-                ],
-                admin_url('admin.php')
-            )
-        );
-
-        $creds = request_filesystem_credentials($url, '', false, false, null);
-
-        // Check for file system permissions.
-        if (false === $creds) {
-            wp_send_json_error($error);
-        }
-
-        if (!WP_Filesystem($creds)) {
-            wp_send_json_error($error);
-        }
-
-        // We do not need any extra credentials if we have gotten this far, so let's install the plugin.
-        require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
-
-        // Do not allow WordPress to search/download translations, as this will break JS output.
-        remove_action('upgrader_process_complete', ['Language_Pack_Upgrader', 'async_upgrade'], 20);
-
-        // Create the plugin upgrader with our custom skin.
-        $installer = new Plugin_Upgrader(new MeprAddonInstallSkin());
-
-        $plugin = esc_url_raw(wp_unslash($_POST['plugin']));
-        $installer->install($plugin);
-
-        if ($plugin === 'https://downloads.wordpress.org/plugin/google-analytics-for-wordpress.latest-stable.zip') {
-            update_option('memberpress_installed_monsterinsights', true);
-        }
-
-        if ($plugin === 'https://downloads.wordpress.org/plugin/wp-mail-smtp.latest-stable.zip') {
-            update_option('memberpress_installed_wp_mail_smtp', true);
-        }
-
-        // Flush the cache and return the newly installed plugin basename.
-        wp_cache_flush();
-
-        if ($installer->plugin_info()) {
-            $plugin_basename = $installer->plugin_info();
-
-            // Activate the plugin silently.
-            $activated = activate_plugin($plugin_basename);
-
-            if (!is_wp_error($activated)) {
-                wp_send_json_success(
-                    [
-                        'message'   => $type === 'plugin' ? __('Plugin installed & activated.', 'memberpress') : __('Add-on installed & activated.', 'memberpress'),
-                        'activated' => true,
-                        'basename'  => $plugin_basename,
-                    ]
-                );
-            } else {
-                wp_send_json_success(
-                    [
-                        'message'   => $type === 'plugin' ? __('Plugin installed.', 'memberpress') : __('Add-on installed.', 'memberpress'),
-                        'activated' => false,
-                        'basename'  => $plugin_basename,
-                    ]
-                );
-            }
-        }
-
-        wp_send_json_error($error);
     }
 
     /**
@@ -336,12 +147,12 @@ class MeprAddonsCtrl extends MeprBaseCtrl
     }
 
     /**
-     * Monsterinsights shareasale id.
+     * Sets Monsterinsights shareasale id.
      *
      * @param  string $id The id.
      * @return string
      */
-    public function monsterinsights_shareasale_id($id)
+    public function set_monsterinsights_shareasale_id($id)
     {
         if (get_option('memberpress_installed_monsterinsights')) {
             $id = '409876';
@@ -351,18 +162,53 @@ class MeprAddonsCtrl extends MeprBaseCtrl
     }
 
     /**
-     * SMTP affiliate link.
+     * Sets SMTP affiliate link.
      *
      * @param  string $link The link.
      * @return string
      */
-    public function smtp_affiliate_link($link)
+    public function set_smtp_affiliate_link($link)
     {
         if (get_option('memberpress_installed_wp_mail_smtp')) {
             $link = 'https://shareasale.com/r.cfm?b=834775&u=409876&m=64312&urllink=wpmailsmtp%2Ecom%2Flite%2Dupgrade%2F&afftrack=MP%2DAnalytics%2DMenu%2DItem';
         }
 
         return $link;
+    }
+
+    /**
+     * Records that an affiliate plugin was installed through MemberPress so the
+     * matching affiliate link/ID filters can opt in.
+     *
+     * @return void
+     */
+    public function ajax_set_affiliate_install_flag(): void
+    {
+        if (!check_ajax_referer('mepr_set_affiliate_install_flag', '_ajax_nonce', false)) {
+            wp_send_json_error(__('Security check failed.', 'memberpress'));
+        }
+
+        if (!current_user_can('install_plugins')) {
+            wp_send_json_error(__("Sorry, you don't have permission to do this.", 'memberpress'));
+        }
+
+        $main_file = isset($_POST['main_file']) ? sanitize_text_field(wp_unslash($_POST['main_file'])) : '';
+
+        if (empty($main_file)) {
+            wp_send_json_error(__('Bad request.', 'memberpress'));
+        }
+
+        $affiliate_plugins = [
+            'google-analytics-for-wordpress/googleanalytics.php' => 'monsterinsights',
+            'wp-mail-smtp/wp_mail_smtp.php'                      => 'wp_mail_smtp',
+        ];
+
+        if (isset($affiliate_plugins[$main_file])) {
+            update_option("memberpress_installed_{$affiliate_plugins[$main_file]}", true);
+            wp_send_json_success();
+        }
+
+        wp_send_json_error();
     }
 
     /**

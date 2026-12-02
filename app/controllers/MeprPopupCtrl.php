@@ -32,8 +32,8 @@ class MeprPopupCtrl extends MeprBaseCtrl
      */
     public function __construct()
     {
-        $this->popup_css = MEPR_CSS_URL . '/vendor/magnific-popup.min.css';
-        $this->popup_js  = MEPR_JS_URL . '/vendor/jquery.magnific-popup.min.js';
+        $this->popup_css = MEPR_CSS_URL . '/dialog.css';
+        $this->popup_js  = MEPR_JS_URL . '/dialog.js';
 
         /**
          * This is an array of the currently defined popups, used to validate that the popup specified actually exists.
@@ -70,6 +70,21 @@ class MeprPopupCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Enqueues the shared dialog assets and their translated labels.
+     *
+     * @return void
+     */
+    public function enqueue_dialog_assets()
+    {
+        wp_enqueue_style('mepr-dialog', $this->popup_css, [], MEPR_VERSION);
+        wp_enqueue_script('mepr-dialog', $this->popup_js, ['jquery'], MEPR_VERSION, true);
+        wp_localize_script('mepr-dialog', 'MeprDialogL10n', [
+            'closeLabel'  => __('Close', 'memberpress'),
+            'dialogLabel' => __('Dialog', 'memberpress'),
+        ]);
+    }
+
+    /**
      * Enqueues admin scripts and styles for popups.
      *
      * @param string $hook The current admin page hook.
@@ -89,22 +104,20 @@ class MeprPopupCtrl extends MeprBaseCtrl
         if (
             false !== strstr($hook, 'memberpress') ||
             ( $hook === 'edit.php' &&
-            isset($_REQUEST['post_type']) &&
-            in_array($_REQUEST['post_type'], $mepr_cpts, true) )
+            in_array(MeprAppCtrl::get_param('post_type'), $mepr_cpts, true) )
         ) {
-            wp_register_style('jquery-magnific-popup', $this->popup_css);
+            $this->enqueue_dialog_assets();
             wp_enqueue_style(
                 'mepr-admin-popup',
                 MEPR_CSS_URL . '/admin_popup.css',
-                ['jquery-magnific-popup'],
+                ['mepr-dialog'],
                 MEPR_VERSION
             );
 
-            wp_register_script('jquery-magnific-popup', $this->popup_js, ['jquery']);
             wp_enqueue_script(
                 'mepr-admin-popup',
                 MEPR_JS_URL . '/admin_popup.js',
-                ['jquery','jquery-magnific-popup'],
+                ['jquery','mepr-dialog'],
                 MEPR_VERSION
             );
             $loc = [
@@ -139,7 +152,7 @@ class MeprPopupCtrl extends MeprBaseCtrl
      */
     public function ajax_stop_or_delay_popup()
     {
-        MeprUtils::check_ajax_referer('mepr-admin-popup', 'security');
+        check_ajax_referer('mepr-admin-popup', 'security');
 
         // If this isn't a MemberPress authorized user, then bail.
         if (!MeprUtils::is_mepr_admin()) {

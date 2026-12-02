@@ -114,39 +114,55 @@ class MeprUserRoles
     /**
      * Sets roles for users based on their memberships.
      *
+     * Both filters resolve before anything is written, and additions are applied
+     * before removals, so no state written along the way drops the user below
+     * the role set they end up holding.
+     *
      * @param WP_User $wp_user The user object.
      *
      * @return void
      */
     public function set_users_roles($wp_user)
     {
-        // Okay we're going to be a bit tricky here
-        // 1 What we need to do is run through all Memberships and get a list of ALL Roles attached to ALL Memberships
-        // 2 Then we need to get the Roles this user should have according to their active memberships
-        // 3 Then we need to get an array_diff of the two, and remove the one's that are different
-        // 4 Then we'll re-add the Roles the user should have (from step 2 above)
-        // Along the way we also need to keep track of Roles the user may have which aren't associated with Memberships - and make sure they stay in place
-        // And lastly - make sure the user doesn't have an empty $wp_user->roles - if they somehow do - we'll just set the default role.
-        $roles_user_should_have = $this->get_users_active_roles($wp_user);
-        $roles_to_remove        = $this->get_roles_to_remove($wp_user);
+        // Resolved once and handed to both: each of these forces the transaction
+        // query, and they must agree on which memberships are active.
+        $mepr_user          = new MeprUser($wp_user->ID);
+        $active_product_ids = $mepr_user->active_product_subscriptions('ids', true);
 
-        // Remove the Roles they shouldn't have.
-        $roles_to_remove = MeprHooks::apply_filters('mepr_userroles_remove_roles', $roles_to_remove, $wp_user);
-        if (!empty($roles_to_remove)) {
-            $this->remove_roles($wp_user, $roles_to_remove);
+        $roles_user_should_have = $this->get_users_active_roles($wp_user, $active_product_ids);
+        $roles_to_remove        = $this->get_roles_to_remove($wp_user, $active_product_ids);
+
+        $roles_to_remove        = MeprHooks::apply_filters('mepr_userroles_remove_roles', $roles_to_remove, $wp_user);
+        $roles_user_should_have = MeprHooks::apply_filters('mepr_userroles_add_roles', $roles_user_should_have, $wp_user);
+
+        // Nothing records which membership granted a role, so the site default is
+        // the only one that can safely be treated as not membership-owned.
+        $current_roles = array_values((array)$wp_user->roles);
+        $final_roles   = $this->final_roles($current_roles, $roles_to_remove, $roles_user_should_have);
+
+        // No usable role to land on, so leave the user as they are. Stripping
+        // them would only trade one broken account for another.
+        if (empty($final_roles)) {
+            return;
         }
 
-        // Add the Roles they should have.
-        $roles_user_should_have = MeprHooks::apply_filters('mepr_userroles_add_roles', $roles_user_should_have, $wp_user);
-        if (!empty($roles_user_should_have)) {
-            $this->add_roles($wp_user, $roles_user_should_have);
+        // Add before removing, so every state written along the way is a
+        // superset of the final one and the user is never stored role-less.
+        $roles_to_add = array_diff($final_roles, $current_roles);
+        if (!empty($roles_to_add)) {
+            $this->add_roles($wp_user, $roles_to_add);
+        }
+
+        $roles_to_drop = array_diff($current_roles, $final_roles);
+        if (!empty($roles_to_drop)) {
+            $this->remove_roles($wp_user, $roles_to_drop);
         }
 
         // Reset the user caches.
         clean_user_cache($wp_user);
 
-        // Check if the user now has no Roles - if so - we'll reset them to the default WP Role
-        // Need to do this after cleaning user caches to ensure we get the proper $wp_user->roles.
+        // Last resort. add_role() and remove_role() fire actions a third party
+        // can act on, so re-read the user rather than trust what we computed.
         $wp_user = get_user_by('id', $wp_user->ID);
 
         if ($wp_user !== false && empty($wp_user->roles)) {
@@ -174,45 +190,103 @@ class MeprUserRoles
     /**
      * Retrieves active roles for a user.
      *
-     * @param WP_User $wp_user The user object.
+     * @param WP_User    $wp_user            The user object.
+     * @param array|null $active_product_ids Active membership IDs, looked up when not given.
      *
      * @return array List of active roles
      */
-    public function get_users_active_roles($wp_user)
+    public function get_users_active_roles($wp_user, $active_product_ids = null)
     {
-        $mp_user  = new MeprUser($wp_user->ID);
-        $products = $mp_user->active_product_subscriptions('ids', true);
+        if (!is_array($active_product_ids)) {
+            $mp_user            = new MeprUser($wp_user->ID);
+            $active_product_ids = $mp_user->active_product_subscriptions('ids', true);
+        }
 
-        return $this->get_roles_from_products_array($products);
+        return $this->get_roles_from_products_array($active_product_ids);
     }
 
     /**
      * Retrieves roles to be removed from a user.
      *
-     * @param WP_User $wp_user The user object.
+     * Lapsed and refunded memberships both count. Active memberships are the
+     * caller's snapshot where given, so a renewal is never misread as lapsed.
+     *
+     * @param WP_User    $wp_user            The user object.
+     * @param array|null $active_product_ids Active membership IDs, looked up when not given.
      *
      * @return array List of roles to remove
      */
-    public function get_roles_to_remove($wp_user)
+    public function get_roles_to_remove($wp_user, $active_product_ids = null)
     {
         $inactive_memberships = [];
 
         $mepr_user   = new MeprUser($wp_user->ID);
-        $memberships = $mepr_user->active_product_subscriptions('ids', true, false);
+        $memberships = array_merge(
+            (array)$mepr_user->active_product_subscriptions('ids', true, false),
+            $this->refunded_product_ids($wp_user->ID)
+        );
+
+        if (!is_array($active_product_ids)) {
+            $active_product_ids = $mepr_user->active_product_subscriptions('ids', true);
+        }
+
+        $active_product_ids = array_map('intval', $active_product_ids);
 
         if (!empty($memberships)) {
             foreach ($memberships as $membership) {
-                if (!($mepr_user->is_already_subscribed_to($membership))) {
+                if (!in_array((int)$membership, $active_product_ids, true)) {
                     $inactive_memberships[] = $membership;
                 }
             }
         }
 
-        return $this->get_roles_from_products_array($inactive_memberships);
+        $roles = $this->get_roles_from_products_array(array_unique($inactive_memberships));
+
+        // WordPress grants the default role at registration, so this method
+        // excludes it; mepr_userroles_remove_roles is the opt-in to reclaim it.
+        $default_role = $this->default_role();
+
+        return $default_role === '' ? array_values($roles) : array_values(array_diff($roles, [$default_role]));
+    }
+
+    /**
+     * Memberships the user has a refunded transaction for.
+     *
+     * The complete-only subscription query never sees a refunded row, so without
+     * this a refunded membership would keep the roles it granted. Sites that
+     * want refunds left alone can empty the list through the filter.
+     *
+     * @param integer $user_id The user ID.
+     *
+     * @return array List of product IDs
+     */
+    protected function refunded_product_ids($user_id)
+    {
+        $mepr_db = MeprDb::fetch();
+
+        $product_ids = array_map('intval', (array)$mepr_db->get_col(
+            $mepr_db->transactions,
+            'product_id',
+            [
+                'user_id' => $user_id,
+                'status'  => MeprTransaction::$refunded_str,
+            ]
+        ));
+
+        $product_ids = (array)MeprHooks::apply_filters('mepr_userroles_refunded_product_ids', $product_ids, $user_id);
+
+        $product_ids = array_map('intval', array_filter($product_ids, 'is_numeric'));
+
+        return array_values(array_filter($product_ids, function ($id) {
+            return $id > 0;
+        }));
     }
 
     /**
      * Retrieves roles from a products array.
+     *
+     * Memberships with the override switched off are skipped: the stored role
+     * list outlives the checkbox, and stale meta must not move anyone's roles.
      *
      * @param array $products The array of product IDs.
      *
@@ -228,6 +302,10 @@ class MeprUserRoles
         $roles = [];
 
         foreach ($products as $id) {
+            if (!get_post_meta($id, '_mepruserroles_enabled', true)) {
+                continue;
+            }
+
             $prd_roles = get_post_meta($id, '_mepruserroles_roles', true);
 
             if (!empty($prd_roles) && is_array($prd_roles)) {
@@ -236,6 +314,59 @@ class MeprUserRoles
         }
 
         return $roles;
+    }
+
+    /**
+     * The role set a user should come out of a reconcile holding.
+     *
+     * Unregistered slugs are dropped - WordPress stores them but they grant no
+     * capabilities. An empty result falls back to the site default, reseeded even
+     * where a filter asked for it, and stays empty when that default is unusable.
+     *
+     * @param array $current_roles   Roles the user holds now.
+     * @param array $roles_to_remove Roles inactive memberships have claimed back.
+     * @param array $roles_to_add    Roles active memberships grant.
+     *
+     * @return array
+     */
+    protected function final_roles($current_roles, $roles_to_remove, $roles_to_add)
+    {
+        $final_roles = array_unique(array_merge(
+            array_diff($current_roles, (array)$roles_to_remove),
+            (array)$roles_to_add
+        ));
+
+        $wp_roles    = wp_roles();
+        $final_roles = array_values(array_filter($final_roles, function ($role) use ($wp_roles) {
+            return $wp_roles->is_role($role);
+        }));
+
+        if (empty($final_roles)) {
+            $default_role = $this->default_role();
+
+            $final_roles = $default_role === '' ? [] : [$default_role];
+        }
+
+        return $final_roles;
+    }
+
+    /**
+     * The site's default role, or an empty string when it is unusable.
+     *
+     * An unregistered slug is worth no more here than anywhere else: it would
+     * be stored happily and still leave the account showing no role.
+     *
+     * @return string
+     */
+    protected function default_role()
+    {
+        $default_role = get_option('default_role');
+
+        if (!is_string($default_role) || !wp_roles()->is_role($default_role)) {
+            return '';
+        }
+
+        return $default_role;
     }
 
     // Be very careful here - this will WIPE OUT all user's roles and reset it to only one Role
@@ -249,7 +380,15 @@ class MeprUserRoles
      */
     public function reset_role($wp_user)
     {
-        $wp_user->set_role(get_option('default_role'));
+        $default_role = $this->default_role();
+
+        // Nothing usable to reset to, so leave the user alone rather than swap
+        // one unusable role set for another.
+        if ($default_role === '') {
+            return;
+        }
+
+        $wp_user->set_role($default_role);
 
         // Reset the user caches.
         clean_user_cache($wp_user);
@@ -356,12 +495,12 @@ class MeprUserRoles
         ?>
     <div id="mepr-userroles" class="mepr-product-adv-item">
       <input type="checkbox" name="mepruserroles_enabled" id="mepruserroles_enabled" <?php checked($enabled); ?> />
-      <label for="mepruserroles_enabled"><?php esc_html_e('User Roles for this Membership', 'memberpress'); ?></label>
+      <label for="mepruserroles_enabled"><?php esc_html_e('User Roles for this Product', 'memberpress'); ?></label>
 
         <?php MeprAppHelper::info_tooltip(
             'mepruserroles-list-override',
-            __('Enable Membership User Roles', 'memberpress'),
-            __('These Roles will be added to and removed from the user automatically based on their current subscription status to this Membership level. When they are not active on any Memberships, their Role will go back to the Role you have set in your WordPress -> Settings -> General page.', 'memberpress')
+            __('Enable Product User Roles', 'memberpress'),
+            __('These Roles will be added to and removed from the user automatically based on their current subscription status to this Product level. When they are not active on any Products, their Role will go back to the Role you have set in your WordPress -> Settings -> General page.', 'memberpress')
         );
         ?>
 
@@ -387,6 +526,10 @@ class MeprUserRoles
      */
     public function save_product_override($product)
     {
+        if (!wp_verify_nonce(sanitize_text_field(wp_unslash($_POST[MeprProduct::$nonce_str] ?? '')), MeprProduct::$nonce_str . wp_salt())) {
+            return;
+        }
+
         if (isset($_POST['mepruserroles_enabled']) && isset($_POST['mepruserroles_product_roles'])) {
             update_post_meta($product->ID, '_mepruserroles_enabled', true);
             $roles = array_map('sanitize_text_field', wp_unslash($_POST['mepruserroles_product_roles']));

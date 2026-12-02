@@ -406,6 +406,201 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
     public static $plan_code_str = '_mepr_plan_code';
 
     /**
+     * Meta key for product type (membership, digital, physical)
+     *
+     * @var string
+     */
+    public static $type_str = '_mepr_product_type';
+
+    const TYPE_MEMBERSHIP = 'membership';
+    const TYPE_DIGITAL    = 'digital';
+    const TYPE_PHYSICAL   = 'physical';
+
+    /**
+     * Returns all valid product type identifiers.
+     *
+     * @return string[]
+     */
+    public static function types(): array
+    {
+        return [self::TYPE_MEMBERSHIP, self::TYPE_DIGITAL, self::TYPE_PHYSICAL];
+    }
+
+    /**
+     * Product types currently offered in the UI (admin type dropdown and shop tabs).
+     * TYPE_PHYSICAL is valid but hidden for now — add it here to re-enable it everywhere.
+     *
+     * @return string[]
+     */
+    public static function available_types(): array
+    {
+        return [self::TYPE_MEMBERSHIP, self::TYPE_DIGITAL];
+    }
+
+    /**
+     * Singular display noun — type-aware with a product ("Membership"/"Product"); generic "Product" without.
+     *
+     * @param  MeprProduct|null $product Optional product for type-aware wording.
+     * @return string
+     */
+    public static function singular_label(?MeprProduct $product = null): string
+    {
+        if ($product instanceof MeprProduct) {
+            return $product->effective_type() === self::TYPE_MEMBERSHIP
+                ? __('Membership', 'memberpress')
+                : __('Product', 'memberpress');
+        }
+
+        return __('Product', 'memberpress');
+    }
+
+    /**
+     * Plural display noun — type-aware with a product ("Memberships"/"Products"); generic "Products" without.
+     *
+     * @param  MeprProduct|null $product Optional product for type-aware wording.
+     * @return string
+     */
+    public static function plural_label(?MeprProduct $product = null): string
+    {
+        if ($product instanceof MeprProduct) {
+            return $product->effective_type() === self::TYPE_MEMBERSHIP
+                ? __('Memberships', 'memberpress')
+                : __('Products', 'memberpress');
+        }
+
+        return __('Products', 'memberpress');
+    }
+
+    /**
+     * Returns display labels keyed by type identifier.
+     *
+     * @return string[]
+     */
+    public static function type_labels(): array
+    {
+        return [
+            self::TYPE_MEMBERSHIP => _x('Membership', 'product type', 'memberpress'),
+            self::TYPE_DIGITAL    => _x('Digital', 'product type', 'memberpress'),
+            self::TYPE_PHYSICAL   => _x('Physical', 'product type', 'memberpress'),
+        ];
+    }
+
+    /**
+     * Returns the display label and CSS class for a product type badge.
+     *
+     * @param  string $product_type One of the TYPE_* constants.
+     * @return array{label: string, class: string}
+     */
+    public static function get_type_badge(string $product_type): array
+    {
+        $badges = [
+            self::TYPE_MEMBERSHIP => [
+                'label' => __('Membership', 'memberpress'),
+                'class' => 'mepr-type-badge-membership',
+            ],
+            self::TYPE_DIGITAL    => [
+                'label' => __('Digital', 'memberpress'),
+                'class' => 'mepr-type-badge-digital',
+            ],
+            self::TYPE_PHYSICAL   => [
+                'label' => __('Physical', 'memberpress'),
+                'class' => 'mepr-type-badge-physical',
+            ],
+        ];
+
+        return $badges[$product_type] ?? $badges[self::TYPE_MEMBERSHIP];
+    }
+
+    /**
+     * Meta key for product SKU
+     *
+     * @var string
+     */
+    public static $sku_str = '_mepr_product_sku';
+
+    /**
+     * Meta key for shop visibility
+     *
+     * @var string
+     */
+    public static $shop_visibility_str = '_mepr_product_shop_visibility';
+
+    /**
+     * Meta key for maximum quantity per cart
+     *
+     * @var string
+     */
+    public static $max_quantity_str = '_mepr_product_max_quantity';
+
+    /**
+     * Effective max quantity when no product-level limit is configured.
+     * Used as the UI cap on stepper inputs.
+     */
+    const CART_QTY_UNLIMITED = 99;
+
+    /**
+     * Return whether this product is available for purchase.
+     *
+     * A product is unavailable when it has been trashed (post_status != 'publish')
+     * or permanently deleted (ID resolves to 0 via initialize_new_cpt defaults).
+     *
+     * @return boolean
+     */
+    public function is_available(): bool
+    {
+        return $this->ID > 0 && $this->post_status === 'publish' && $this->post_type === self::$cpt;
+    }
+
+    /**
+     * Return the effective max purchasable quantity for a product.
+     *
+     * A stored value of 0 (or empty) means "no limit" — returns CART_QTY_UNLIMITED.
+     *
+     * @param  integer $product_id The product ID.
+     * @return integer
+     */
+    public static function get_cart_max_qty(int $product_id): int
+    {
+        $stored = (int) get_post_meta($product_id, self::$max_quantity_str, true);
+        return $stored > 0 ? $stored : self::CART_QTY_UNLIMITED;
+    }
+
+    /**
+     * Meta key for requires shipping flag
+     *
+     * @var string
+     */
+    public static $requires_shipping_str = '_mepr_product_requires_shipping';
+
+    /**
+     * Meta key for flat-rate shipping cost
+     *
+     * @var string
+     */
+    public static $shipping_cost_str = '_mepr_product_shipping_cost';
+
+    /**
+     * Meta key for product weight
+     *
+     * @var string
+     */
+    public static $weight_str = '_mepr_product_weight';
+
+    /**
+     * Meta key for product weight unit
+     *
+     * @var string
+     */
+    public static $weight_unit_str = '_mepr_product_weight_unit';
+
+    /**
+     * Meta key for enable registration page toggle
+     *
+     * @var string
+     */
+    public static $enable_registration_page_str = '_mepr_product_enable_registration_page';
+
+    /**
      * Meta key for nonce
      *
      * @var string
@@ -474,13 +669,6 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
      * @var array
      */
     public $expire_types;
-
-    /**
-     * Cached applicable coupon codes for this product instance, keyed by MD5 hash of method parameters.
-     *
-     * @var array<string, string>
-     */
-    private $applicable_coupon_code_cache = [];
 
     /**
      * Constructor for the MeprProduct class.
@@ -552,6 +740,12 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
                 'customize_profile_fields'   => false,
                 'custom_profile_fields'      => [],
                 'cannot_purchase_message'    => _x('You don\'t have access to purchase this item.', 'ui', 'memberpress'),
+                'type'                       => self::TYPE_MEMBERSHIP,
+                'sku'                        => '',
+                'shop_visibility'            => '',
+                'max_quantity'               => 0,
+                'requires_shipping'          => false,
+                'shipping_cost'              => 0.00,
             ]
         );
 
@@ -712,7 +906,9 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
         update_post_meta($id, self::$tax_class_str, $this->tax_class);
         update_post_meta($id, self::$allow_renewal_str, $this->allow_renewal);
         update_post_meta($id, self::$access_url_str, $this->access_url);
-        update_post_meta($id, self::$emails_str, $this->emails);
+        $emails = $this->emails;
+        MeprUtils::encode_emoji_recursive($emails);
+        update_post_meta($id, self::$emails_str, $emails);
         update_post_meta($id, self::$disable_address_fields_str, $this->disable_address_fields); // Mostly for free products.
         update_post_meta($id, self::$simultaneous_subscriptions_str, $this->simultaneous_subscriptions);
         update_post_meta($id, self::$use_custom_template_str, $this->use_custom_template);
@@ -733,6 +929,110 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
         } else {
             delete_post_meta($id, self::$custom_profile_fields_str);
         }
+    }
+
+    /**
+     * The product's effective type. While the cart is disabled every product is a Membership, so
+     * digital/physical products fall back to a one-time (lifetime) membership. Route type-dependent
+     * logic through this rather than reading the raw type meta directly.
+     *
+     * @return string One of the TYPE_* constants.
+     */
+    public function effective_type(): string
+    {
+        return self::effective_type_for($this->ID);
+    }
+
+    /**
+     * Static variant of effective_type() for call sites that only have a product ID
+     * (e.g. cart item loops) and should avoid instantiating MeprProduct.
+     *
+     * Cart disabled ⇒ membership. Blank/missing type meta ⇒ membership.
+     *
+     * @param  integer $product_id Product post ID.
+     * @return string One of the TYPE_* constants.
+     */
+    public static function effective_type_for($product_id)
+    {
+        if (!MeprOptions::cart_enabled()) {
+            return self::TYPE_MEMBERSHIP;
+        }
+
+        return self::stored_type_for($product_id);
+    }
+
+    /**
+     * Stored product type. Blank or missing meta is membership.
+     *
+     * Unlike effective_type(), this does not collapse to membership when the cart is off.
+     *
+     * @return string One of the TYPE_* constants.
+     */
+    public function stored_type()
+    {
+        return self::stored_type_for($this->ID);
+    }
+
+    /**
+     * Stored product type for a product ID. Blank or missing meta is membership.
+     *
+     * @param  integer $product_id Product post ID.
+     * @return string One of the TYPE_* constants.
+     */
+    public static function stored_type_for($product_id)
+    {
+        $type = get_post_meta((int) $product_id, self::$type_str, true);
+
+        return empty($type) ? self::TYPE_MEMBERSHIP : $type;
+    }
+
+    /**
+     * Get whether the registration page is enabled for this product.
+     *
+     * Returns true when meta is absent (backward compat for existing products
+     * created before the cart feature — they should retain registration page).
+     * Returns the stored boolean when meta exists.
+     *
+     * @return boolean
+     */
+    public function get_enable_registration_page(): bool
+    {
+        // With the cart disabled, every product falls back to the legacy registration/signup page.
+        if (!MeprOptions::cart_enabled()) {
+            return true;
+        }
+
+        // Standalone registration page is membership-only — never available for digital/physical
+        // products (cart/shop only), regardless of stored meta or a tampered save.
+        if ($this->effective_type() !== self::TYPE_MEMBERSHIP) {
+            return false;
+        }
+
+        $val = get_post_meta($this->ID, self::$enable_registration_page_str, true);
+        // Empty string means meta doesn't exist — default to true for backward compat (INST-02).
+        $result = ('' === $val) ? true : (bool) $val;
+        return (bool) MeprHooks::apply_filters('mepr_product_enable_registration_page', $result, $this);
+    }
+
+    /**
+     * Whether this product opts into the giftable add-to-cart flow.
+     * Core defaults to false; the gifting add-on hooks mepr_product_is_giftable.
+     *
+     * @return boolean
+     */
+    public function is_giftable(): bool
+    {
+        return (bool) MeprHooks::apply_filters('mepr_product_is_giftable', false, $this);
+    }
+
+    /**
+     * Whether this product can only be purchased as a gift (implies giftable).
+     *
+     * @return boolean
+     */
+    public function is_gift_only(): bool
+    {
+        return $this->is_giftable() && (bool) MeprHooks::apply_filters('mepr_product_is_gift_only', false, $this);
     }
 
     /**
@@ -807,7 +1107,7 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
     }
 
     /**
-     * This presents the price as a float, based on the information contained in
+     * This presents the adjusted price, based on the information contained in
      * $this, the user_id and $coupon_code passed to it.
      *
      * If a user_id and a coupon code is present just adjust the price based on
@@ -818,29 +1118,41 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
      *
      * @param  string|null $coupon_code The coupon code.
      * @param  boolean     $prorate     Whether to prorate the price.
-     * @return float
+     * @return string The adjusted price, formatted to two decimal places.
      */
     public function adjusted_price($coupon_code = null, $prorate = true)
     {
-        $current_user  = MeprUtils::get_currentuserinfo();
-        $product_price = $this->price;
-        $mepr_options  = MeprOptions::fetch();
+        $current_user = MeprUtils::get_currentuserinfo();
+        $mepr_options = MeprOptions::fetch();
 
-        // Note to future self, we do not want to validate the coupon
-        // here as it causes major issues if the coupon has expired
-        // or has reached its usage count max. See notes above this method.
-        if (!empty($coupon_code)) {
-            $coupon = MeprCoupon::get_one_from_code($coupon_code);
+        $display_currency = MeprOptions::cart_enabled() ? MeprCurrencyService::get_display_currency() : null;
+        $primary_currency = $mepr_options->currency_code;
 
-            if ($coupon !== false) {
-                $product_price = $coupon->apply_discount($product_price, $this->is_one_time_payment(), $this);
-            }
+        if ($display_currency && $display_currency !== $primary_currency) {
+            $product_price = MeprCurrencyService::get_product_price($this->ID, $display_currency);
+        } else {
+            $product_price = $this->price;
         }
 
-        if (!empty($_REQUEST['ca']) || !empty($_REQUEST['mpca_corporate_account_id'])) {
-            // Signup is a Corporate Account validated in validate_ca_signup and associate_sub_account.
-            $product_price = 0.00;
-        } elseif ($prorate && $this->is_one_time_payment() && $this->is_prorated()) {
+        /**
+         * Applies code-based price adjustments before proration.
+         *
+         * Unlike WP core pre_* hooks this is a pipeline stage, not a
+         * short-circuit: callbacks receive the base price and return the
+         * (possibly discounted) price. The coupons module applies its
+         * discount here; with no listener the price passes through, so
+         * stripped builds never discount. Callbacks must not validate the
+         * code (expired or maxed-out coupons still discount at display
+         * time; validating here causes major issues). The post-proration
+         * counterpart is the mepr_adjusted_price filter below.
+         *
+         * @param float       $product_price The base product price.
+         * @param string|null $coupon_code   The coupon code, if any.
+         * @param MeprProduct $product       The product.
+         */
+        $product_price = MeprHooks::apply_filters('mepr_pre_adjusted_price', $product_price, $coupon_code, $this);
+
+        if ($prorate && $this->is_one_time_payment() && $this->is_prorated()) {
             $grp = $this->group();
 
             // Calculate days in this new period.
@@ -897,36 +1209,27 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
      */
     public function is_payment_required($coupon_code = null)
     {
-        if ($coupon_code && !MeprCoupon::is_valid_coupon_code($coupon_code, $this->ID)) {
-            $coupon_code = null;
-        }
+        /**
+         * Filters the coupon code before it decides whether payment is due.
+         *
+         * The coupons module nulls codes that are not valid for this
+         * product; with no listener the code passes through, and the
+         * price filters downstream simply apply no discount.
+         *
+         * @param string|null $coupon_code The submitted coupon code.
+         * @param MeprProduct $product     The product.
+         */
+        $coupon_code = MeprHooks::apply_filters('mepr_product_valid_coupon_code', $coupon_code, $this);
 
         return $this->adjusted_price($coupon_code) > 0.00;
     }
 
     /**
-     * Get auto-apply coupons for this product.
-     *
-     * @param  boolean $only_applicable Whether to filter only coupons applicable at current time (default true).
-     * @param  boolean $use_cache       Whether to use cache for retrieval (cache is always updated).
-     * @return array<array<string, mixed>> Array of coupon data arrays (same coupon can appear multiple times with different dates).
-     */
-    private function get_auto_apply_coupons(bool $only_applicable = true, bool $use_cache = true): array
-    {
-        $coupons_by_product = MeprProductsHelper::get_auto_apply_coupons_for_products(
-            [$this->ID],
-            $only_applicable,
-            $use_cache
-        );
-
-        return $coupons_by_product[$this->ID] ?? [];
-    }
-
-    /**
      * Get the currently applicable coupon code for this product.
      *
-     * First checks for a coupon code in request parameter (if enabled), then checks auto-apply coupons
-     * and returns the first valid coupon code found. Results are cached per instance.
+     * The resolution logic (request parameter, then group auto-apply
+     * schedules) lives in the coupons module behind the filter below, so
+     * builds without the feature always resolve to an empty string.
      *
      * @param  boolean $use_coupon_param    Whether to check request parameter for coupon.
      * @param  string  $coupon_param_source Source for coupon parameter: 'GET', 'POST', or 'REQUEST' (default 'GET').
@@ -940,42 +1243,20 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
         int $user_id = 0,
         bool $use_cache = true
     ): string {
-        $user_id = 0 >= (int) $user_id ? get_current_user_id() : $user_id;
-
-        // Generate cache key from method name and parameters.
-        $cache_key = md5(implode('|', [__METHOD__, $use_coupon_param, $coupon_param_source, $user_id]));
-
-        // Return cached value if available and cache is enabled.
-        if ($use_cache && isset($this->applicable_coupon_code_cache[$cache_key])) {
-            return $this->applicable_coupon_code_cache[$cache_key];
-        }
-
-        // First check for coupon in request parameter (if enabled).
-        if ($use_coupon_param) {
-            $coupon_param = MeprCouponsHelper::validate_coupon_param($this->ID, $coupon_param_source, $user_id);
-            if (!empty($coupon_param)) {
-                $this->applicable_coupon_code_cache[$cache_key] = $coupon_param;
-                return $this->applicable_coupon_code_cache[$cache_key];
-            }
-        }
-
-        // Get auto-apply coupons (filtered by time applicability).
-        $auto_apply_coupons = $this->get_auto_apply_coupons(true, $use_cache);
-
-        // Loop through auto-apply coupons and return the first valid one.
-        foreach ($auto_apply_coupons as $coupon_data) {
-            $coupon_id = (int) ($coupon_data[MeprGroup::$group_coupon_coupon_id_str] ?? 0);
-            if ($coupon_id > 0) {
-                $coupon = new MeprCoupon($coupon_id);
-                if ($coupon->ID && $coupon->is_valid($this->ID, $user_id, false)) {
-                    $this->applicable_coupon_code_cache[$cache_key] = $coupon->post_title; // Coupon code is stored in post_title.
-                    return $this->applicable_coupon_code_cache[$cache_key];
-                }
-            }
-        }
-
-        $this->applicable_coupon_code_cache[$cache_key] = '';
-        return '';
+        /**
+         * Filters the applicable coupon code for a product.
+         *
+         * @param string      $code    The applicable code (default empty).
+         * @param MeprProduct $product The product.
+         * @param array       $args    Resolution arguments: use_coupon_param,
+         *                             coupon_param_source, user_id, use_cache.
+         */
+        return (string) MeprHooks::apply_filters('mepr_product_applicable_coupon_code', '', $this, [
+            'use_coupon_param'    => $use_coupon_param,
+            'coupon_param_source' => $coupon_param_source,
+            'user_id'             => $user_id,
+            'use_cache'           => $use_cache,
+        ]);
     }
 
     /**
@@ -1108,22 +1389,33 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
     /**
      * Get the pricing page product IDs.
      *
+     * @deprecated 1.12.16 No longer used internally.
+     *
      * @return array
      */
     public static function get_pricing_page_product_ids()
     {
-        global $wpdb;
+        _deprecated_function(__METHOD__, '1.12.16');
+        return [];
+    }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->get_col($wpdb->prepare(
-            "SELECT p.ID, p.menu_order
-            FROM {$wpdb->postmeta} AS m INNER JOIN {$wpdb->posts} AS p
-            ON p.ID = m.post_id
-            WHERE m.meta_key = %s
-            AND m.meta_value = 1
-            ORDER BY p.menu_order, p.ID",
-            self::$show_on_pricing_str
-        ));
+    /**
+     * The product's display name: the trimmed post title, or a generated
+     * "Product {ID}" label when the title is empty, for surfaces that
+     * require a non-empty name.
+     *
+     * @return string
+     */
+    public function display_name(): string
+    {
+        $name = trim((string) $this->post_title);
+
+        if ($name === '') {
+            // Translators: %d: product ID.
+            $name = sprintf(__('Product %d', 'memberpress'), $this->ID);
+        }
+
+        return $name;
     }
 
     /**
@@ -1257,7 +1549,9 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $txn_id = $wpdb->get_var(
             $wpdb->prepare(
-                "SELECT tr.id AS id FROM {$wpdb->mepr_transactions} AS tr WHERE tr.user_id=%d AND tr.product_id=%d AND tr.status=%s AND tr.expires_at=%s AND tr.txn_type <> %s ORDER BY tr.created_at DESC LIMIT 1",
+                'SELECT tr.id AS id FROM %i AS tr WHERE tr.user_id=%d AND tr.product_id=%d AND tr.status=%s AND ' .
+                'tr.expires_at=%s AND tr.txn_type <> %s ORDER BY tr.created_at DESC LIMIT 1',
+                $wpdb->mepr_transactions,
                 $user_id,
                 $this->ID,
                 MeprTransaction::$complete_str,
@@ -1274,7 +1568,9 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $txn_id = $wpdb->get_var(
             $wpdb->prepare(
-                "SELECT tr.id AS id FROM {$wpdb->mepr_transactions} AS tr WHERE tr.user_id=%d AND tr.product_id=%d AND tr.status=%s AND tr.expires_at > %s ORDER BY tr.created_at DESC LIMIT 1",
+                'SELECT tr.id AS id FROM %i AS tr WHERE tr.user_id=%d AND tr.product_id=%d AND tr.status=%s AND ' .
+                'tr.expires_at > %s ORDER BY tr.created_at DESC LIMIT 1',
+                $wpdb->mepr_transactions,
                 $user_id,
                 $this->ID,
                 MeprTransaction::$complete_str,
@@ -1430,32 +1726,8 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
      */
     public static function cleanup_db()
     {
-        global $wpdb;
-        $date     = time();
-        $last_run = get_option(self::$last_run_str, 0); // Prevents all this code from executing on every page load.
-
-        if (($date - $last_run) > 86400) { // Runs once at most once a day.
-            update_option(self::$last_run_str, $date);
-            $sq1_res = $wpdb->get_col($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-                "SELECT ID
-                FROM {$wpdb->posts}
-                WHERE post_type = %s AND
-                      post_status = 'auto-draft'",
-                self::$cpt
-            ));
-            if (!empty($sq1_res)) {
-                $post_ids = implode(',', $sq1_res);
-                $q        = "DELETE
-                  FROM {$wpdb->postmeta}
-                  WHERE post_id IN ({$post_ids})";
-                $wpdb->query($q); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                $wpdb->query($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-                    "DELETE FROM {$wpdb->posts}
-                     WHERE post_type = %s AND
-                           post_status = 'auto-draft'",
-                    self::$cpt
-                ));
-            }
+        if (self::claim_cleanup_run(self::$last_run_str, MeprUtils::days(1))) {
+            self::delete_auto_drafts();
         }
     }
 
@@ -1539,6 +1811,23 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
     public function url($args = '', $modify_if_https = false)
     {
         if (isset($this->ID)) {
+            // When standalone registration page is disabled, link to the checkout
+            // page with ?product= so the item is auto-added to the cart.
+            if (!$this->get_enable_registration_page()) {
+                $options      = MeprOptions::fetch();
+                $checkout_url = $options->checkout_page_url();
+
+                if (!empty($checkout_url)) {
+                    $url = add_query_arg('product', $this->ID, $checkout_url) . $args;
+
+                    if (MeprUtils::is_ssl() && $modify_if_https) {
+                        $url = preg_replace('!^http:!', 'https:', $url);
+                    }
+                    $url = MeprHooks::apply_filters('mepr_product_url', $url, $this, $args, $modify_if_https);
+                    return $url;
+                }
+            }
+
             $url = MeprUtils::get_permalink($this->ID) . $args;
 
             if (MeprUtils::is_ssl() && $modify_if_https) {
@@ -1601,7 +1890,9 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $already_trialled = $wpdb->get_var(
                     $wpdb->prepare(
-                        "SELECT COUNT(*) FROM {$wpdb->mepr_transactions} AS t WHERE t.user_id=%d AND t.product_id=%d AND t.txn_type IN (%s,%s) AND t.status IN (%s,%s,%s)",
+                        'SELECT COUNT(*) FROM %i AS t WHERE t.user_id=%d AND t.product_id=%d AND t.txn_type IN ' .
+                        '(%s,%s) AND t.status IN (%s,%s,%s)',
+                        $wpdb->mepr_transactions,
                         $current_user->ID,
                         $this->ID,
                         MeprTransaction::$subscription_confirmation_str,
@@ -1671,13 +1962,11 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
             return false;
         }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $result = $wpdb->get_var(
+        $result = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             $wpdb->prepare(
-                "SELECT ID FROM {$wpdb->posts}
-                WHERE FIND_IN_SET(ID, %s)
-                ORDER BY menu_order DESC, ID DESC LIMIT 1",
-                implode(',', $active_memberships)
+                'SELECT ID FROM %i WHERE ID IN (' . implode(',', array_fill(0, count($active_memberships), '%d')) .
+                ') ORDER BY menu_order DESC, ID DESC LIMIT 1',
+                ...array_merge([$wpdb->posts], $active_memberships)
             )
         );
 
@@ -1685,144 +1974,10 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
     }
 
     /**
-     * Get the Stripe Product ID
-     *
-     * @param  string $gateway_id The gateway ID.
-     * @return string|false
-     */
-    public function get_stripe_product_id($gateway_id)
-    {
-        return get_post_meta($this->ID, '_mepr_stripe_product_id_' . $gateway_id, true);
-    }
-
-    /**
-     * Get the Stripe Initial payment product ID
-     *
-     * @param  string $gateway_id The gateway ID.
-     * @return string|false
-     */
-    public function get_stripe_initial_payment_product_id($gateway_id)
-    {
-        return get_post_meta($this->ID, '_mepr_stripe_initial_payment_product_id_' . $gateway_id, true);
-    }
-
-    /**
-     * Set the Stripe Product ID
-     *
-     * @param string $gateway_id The gateway ID.
-     * @param string $product_id The Stripe Product ID.
-     */
-    public function set_stripe_product_id($gateway_id, $product_id)
-    {
-        update_post_meta($this->ID, '_mepr_stripe_product_id_' . $gateway_id, $product_id);
-    }
-
-    /**
-     * Set the Stripe Initial Payment Product ID
-     *
-     * @param string $gateway_id The gateway ID.
-     * @param string $product_id The Stripe Product ID.
-     */
-    public function set_stripe_initial_payment_product_id($gateway_id, $product_id)
-    {
-        update_post_meta($this->ID, '_mepr_stripe_initial_payment_product_id_' . $gateway_id, $product_id);
-    }
-
-    /**
-     * Get the Stripe Plan ID for this product's current payment terms
-     *
-     * @param  string $gateway_id The gateway ID.
-     * @param  string $amount     The payment amount (excluding tax).
-     * @return string|false
-     */
-    public function get_stripe_plan_id($gateway_id, $amount)
-    {
-        $meta_key = sprintf('_mepr_stripe_plan_id_%s_%s', $gateway_id, $this->terms_hash($amount));
-
-        $plan_id = get_post_meta($this->ID, $meta_key, true);
-
-        return MeprHooks::apply_filters('mepr_product_get_stripe_plan_id', $plan_id, $this, $gateway_id, $amount);
-    }
-
-    /**
-     * Set the Stripe Plan ID for this product's current payment terms
-     *
-     * @param string $gateway_id The gateway ID.
-     * @param string $amount     The payment amount (excluding tax).
-     * @param string $plan_id    The Stripe Plan ID.
-     */
-    public function set_stripe_plan_id($gateway_id, $amount, $plan_id)
-    {
-        $meta_key = sprintf('_mepr_stripe_plan_id_%s_%s', $gateway_id, $this->terms_hash($amount));
-
-        update_post_meta($this->ID, $meta_key, $plan_id);
-    }
-
-    /**
-     * Get the hash of the payment terms
-     *
-     * If this hash changes then a different Stripe Plan will be created.
-     *
-     * @param  string $amount The payment amount.
-     * @return string
-     */
-    private function terms_hash($amount)
-    {
-        $mepr_options = MeprOptions::fetch();
-
-        $terms = [
-            'currency'    => $mepr_options->currency_code,
-            'amount'      => $amount,
-            'period'      => $this->period,
-            'period_type' => $this->period_type,
-        ];
-
-        return md5(serialize($terms));
-    }
-
-    /**
-     * Delete the Stripe Product ID
-     *
-     * @param string $gateway_id The gateway ID.
-     * @param string $product_id The Stripe Product ID.
-     */
-    public static function delete_stripe_product_id($gateway_id, $product_id)
-    {
-        if (is_string($product_id) && $product_id !== '') {
-            delete_metadata('post', null, '_mepr_stripe_product_id_' . $gateway_id, $product_id, true);
-        }
-    }
-
-    /**
-     * Delete the Stripe Plan ID
-     *
-     * @param string $gateway_id The gateway ID.
-     * @param string $plan_id    The Stripe Plan ID.
-     */
-    public static function delete_stripe_plan_id($gateway_id, $plan_id)
-    {
-        if (!is_string($plan_id) || $plan_id === '') {
-            return;
-        }
-
-        global $wpdb;
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $meta_ids = $wpdb->get_col($wpdb->prepare(
-            "SELECT meta_id FROM {$wpdb->postmeta} WHERE meta_key LIKE %s AND meta_value = %s",
-            $wpdb->esc_like('_mepr_stripe_plan_id_' . $gateway_id) . '%',
-            $plan_id
-        ));
-
-        if (is_array($meta_ids) && count($meta_ids)) {
-            foreach ($meta_ids as $meta_id) {
-                delete_metadata_by_mid('post', $meta_id);
-            }
-        }
-    }
-
-    /**
      * Get the array of order bumps chosen for this product
+     *
+     * Reads the `_mepr_order_bumps` meta only. Signup checkout validates posted order bumps
+     * against get_order_bump_ids(), which add-ons can filter.
      *
      * @return MeprProduct[]
      */
@@ -1845,6 +2000,33 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
     }
 
     /**
+     * Get the IDs of the products accepted as order bumps on this product's signup checkout.
+     *
+     * Reads the `_mepr_order_bumps` meta through a filter, so an add-on that stores its own
+     * order bumps (MemberPress Funnels) can supply the list for the products it manages.
+     *
+     * @return int[]
+     */
+    public function get_order_bump_ids(): array
+    {
+        $product_ids = get_post_meta($this->ID, '_mepr_order_bumps', true);
+
+        /**
+         * Filters the product IDs accepted as order bumps on a product's signup checkout.
+         *
+         * @param array       $product_ids The order bump product IDs from the `_mepr_order_bumps` meta.
+         * @param MeprProduct $product     The product being purchased.
+         */
+        $product_ids = MeprHooks::apply_filters(
+            'mepr_order_bump_allowed_product_ids',
+            is_array($product_ids) ? $product_ids : [],
+            $this
+        );
+
+        return is_array($product_ids) ? array_map('intval', $product_ids) : [];
+    }
+
+    /**
      * Get the array of order bumps chosen for this product marked as required.
      *
      * @return int[]
@@ -1852,6 +2034,22 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
     public function get_required_order_bumps()
     {
         $product_ids = get_post_meta($this->ID, '_mepr_order_bumps_required', true);
+
+        /**
+         * Filters the product IDs required as order bumps on a product's signup checkout.
+         *
+         * Each required ID must also be in the `mepr_order_bump_allowed_product_ids` list;
+         * core rejects a posted order bump that is not allowed.
+         *
+         * @param array       $product_ids The required order bump product IDs from the `_mepr_order_bumps_required` meta.
+         * @param MeprProduct $product     The product being purchased.
+         */
+        $product_ids = MeprHooks::apply_filters(
+            'mepr_order_bump_required_product_ids',
+            is_array($product_ids) ? $product_ids : [],
+            $this
+        );
+
         $order_bumps = [];
         if (!is_array($product_ids)) {
             return $order_bumps;

@@ -26,7 +26,7 @@ class MeprDrmDebugHelper
 
         $tests['direct']['mepr_drm_debug'] = [
             'label' => __('MemberPress - DRM Info', 'memberpress'),
-            'test' => ['MeprDrmDebugHelper', 'run_drm_debug'],
+            'test'  => ['MeprDrmDebugHelper', 'run_drm_debug'],
         ];
 
         return $tests;
@@ -45,7 +45,6 @@ class MeprDrmDebugHelper
 
         // Build content from separate sections.
         $content .= self::get_drm_status_section();
-        $content .= self::get_app_fee_section();
         $content .= self::get_drm_options_section();
         $content .= self::get_drm_events_section();
         $content .= self::get_debug_styles();
@@ -58,15 +57,15 @@ class MeprDrmDebugHelper
         }
 
         return [
-            'label' => __('DRM Debug Information', 'memberpress'),
-            'status' => 'critical',
-            'badge' => [
+            'label'       => __('DRM Debug Information', 'memberpress'),
+            'status'      => 'critical',
+            'badge'       => [
                 'label' => 'DRM',
                 'color' => 'orange',
             ],
             'description' => $content,
-            'actions' => '',
-            'test' => 'run_drm_debug',
+            'actions'     => '',
+            'test'        => 'run_drm_debug',
         ];
     }
 
@@ -82,15 +81,14 @@ class MeprDrmDebugHelper
      */
     private static function generate_html_js_button()
     {
-        $button_html = '<div style="text-align: right; margin-bottom: 5px;">';
+        $button_html  = '<div style="text-align: right; margin-bottom: 5px;">';
         $button_html .= sprintf(
             '<button class="button button-small copy-debug" onclick="meprDownloadDebug(this)" data-target="mepr-drm-debug-content">%s</button>',
             esc_html__('Download', 'memberpress')
         );
         $button_html .= '</div>';
 
-        $button_js = '
-        <script>
+        $js_code = '
         function meprDownloadDebug(button) {
             const debugId = button.getAttribute("data-target");
             const debugContent = document.getElementById(debugId);
@@ -292,11 +290,17 @@ class MeprDrmDebugHelper
                 console.error("Content processing failed:", error);
             }
         }
-        </script>';
+        ';
+
+        wp_register_script('mepr-drm-debug-download', false, [], MEPR_VERSION);
+        wp_add_inline_script('mepr-drm-debug-download', $js_code);
+        $button_js = MeprView::capture(static function () {
+            wp_print_scripts(['mepr-drm-debug-download']);
+        });
 
         return [
             'html' => $button_html,
-            'js' => $button_js,
+            'js'   => $button_js,
         ];
     }
 
@@ -309,7 +313,7 @@ class MeprDrmDebugHelper
      */
     private static function get_drm_status_section()
     {
-        $drm_status = MeprDrmHelper::get_status();
+        $drm_status  = MeprDrmHelper::get_status();
         $license_key = MeprDrmHelper::get_key();
 
         if (empty($drm_status)) {
@@ -321,34 +325,34 @@ class MeprDrmDebugHelper
         }
 
         $drm_event_data = self::get_current_drm_event_data();
-        $content = '<h2>' . esc_html__('Current DRM Status', 'memberpress') . '</h2>';
-        $content .= '<table id="drm-status-table" class="widefat striped">';
-        $content .= sprintf(
+        $content        = '<h2>' . esc_html__('Current DRM Status', 'memberpress') . '</h2>';
+        $content       .= '<table id="drm-status-table" class="widefat striped">';
+        $content       .= sprintf(
             '<tr><th>%s</th><td>%s</td></tr>',
             esc_html__('DRM Event Type', 'memberpress'),
             esc_html($drm_event_data['type'] ?? '-')
         );
-        $content .= sprintf(
+        $content       .= sprintf(
             '<tr><th>%s</th><td>%s</td></tr>',
             esc_html__('DRM Days Elapsed', 'memberpress'),
             esc_html($drm_event_data['days_elapsed'] ?? '-')
         );
-        $content .= sprintf(
+        $content       .= sprintf(
             '<tr><th>%s</th><td>%s</td></tr>',
             esc_html__('DRM Status', 'memberpress'),
             esc_html($drm_status)
         );
-        $content .= sprintf(
+        $content       .= sprintf(
             '<tr><th>%s</th><td>%s</td></tr>',
             esc_html__('License Key', 'memberpress'),
             esc_html($license_key)
         );
-        $content .= sprintf(
+        $content       .= sprintf(
             '<tr><th>%s</th><td>%s</td></tr>',
             esc_html__('License Valid', 'memberpress'),
             MeprDrmHelper::is_valid() ? esc_html__('Yes', 'memberpress') : esc_html__('No', 'memberpress')
         );
-        $content .= '</table>';
+        $content       .= '</table>';
 
         if (!empty($drm_event_data['type']) && !empty($drm_event_data['event']) && $drm_event_data['event'] instanceof MeprEvent) {
             $content .= '<h3>' . esc_html__('Current DRM Event Information', 'memberpress') . '</h3>';
@@ -376,7 +380,7 @@ class MeprDrmDebugHelper
     {
         global $wpdb;
 
-        $content = sprintf('<h2>%s</h2>', esc_html__('DRM Options Log', 'memberpress'));
+        $content  = sprintf('<h2>%s</h2>', esc_html__('DRM Options Log', 'memberpress'));
         $content .= '<table class="widefat striped">';
         $content .= sprintf(
             '<tr><th>%s</th><th>%s</th></tr>',
@@ -393,7 +397,7 @@ class MeprDrmDebugHelper
         );
 
         foreach ($drm_options as $option) {
-            $value = self::format_option_value($option->option_name, $option->option_value);
+            $value    = self::format_option_value($option->option_name, $option->option_value);
             $content .= sprintf(
                 '<tr><th>%s</th><td>%s</td></tr>',
                 esc_html($option->option_name),
@@ -412,7 +416,7 @@ class MeprDrmDebugHelper
      */
     private static function get_drm_events_section()
     {
-        $content = sprintf('<h2>%s</h2>', esc_html__('DRM Events Chronological', 'memberpress'));
+        $content  = sprintf('<h2>%s</h2>', esc_html__('DRM Events Chronological', 'memberpress'));
         $content .= '<table class="widefat striped">';
         $content .= sprintf(
             '<tr><th>%s</th><th>%s</th><th>%s</th></tr>',
@@ -431,347 +435,6 @@ class MeprDrmDebugHelper
         $content .= '</table>';
 
         return $content;
-    }
-
-    /**
-     * Generates the application fee section of the debug report
-     *
-     * Shows fee settings, subscription counts, and fee history
-     *
-     * @return string HTML content for the application fee section
-     */
-    private static function get_app_fee_section()
-    {
-        $content = '<h2>' . esc_html__('Application Fee Information', 'memberpress') . '</h2>';
-
-        // Basic information table.
-        $content .= self::get_app_fee_basic_info();
-
-        // Fee history table.
-        $content .= self::get_app_fee_history();
-
-        return $content;
-    }
-
-    /**
-     * Generates the basic app fee information table
-     *
-     * Shows current settings and subscription statistics
-     *
-     * @return string HTML content for the basic fee information table
-     */
-    private static function get_app_fee_basic_info()
-    {
-        global $wpdb;
-
-        $content = '<table class="widefat striped">';
-
-        // Add basic settings.
-        $content .= self::get_app_fee_settings();
-
-        // Check for fee history before showing subscription stats.
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $has_fee_history = $wpdb->get_var(
-            "SELECT EXISTS (
-                SELECT 1
-                FROM {$wpdb->options}
-                WHERE option_name LIKE 'mepr_drm_app_fee_%_data_%'
-                LIMIT 1
-            )"
-        );
-
-        // Only show subscription stats if fee history exists.
-        if ($has_fee_history) {
-            $content .= self::get_app_fee_subscription_stats();
-        }
-
-        $content .= '</table>';
-
-        return $content;
-    }
-
-    /**
-     * Gets the current application fee settings
-     *
-     * @return string HTML content showing current fee settings
-     */
-    private static function get_app_fee_settings()
-    {
-        $content = '';
-        $content .= sprintf(
-            '<tr><th>%s</th><td>%s</td></tr>',
-            esc_html__('App Fee Enabled', 'memberpress'),
-            MeprDrmHelper::is_app_fee_enabled() ? esc_html__('Yes', 'memberpress') : esc_html__('No', 'memberpress')
-        );
-        $content .= sprintf(
-            '<tr><th>%s</th><td>%s%%</td></tr>',
-            esc_html__('Current Fee Percentage', 'memberpress'),
-            esc_html(MeprDrmHelper::get_application_fee_percentage())
-        );
-        $content .= sprintf(
-            '<tr><th>%s</th><td>%s</td></tr>',
-            esc_html__('Fee API Version', 'memberpress'),
-            esc_html(MeprDrmHelper::get_drm_app_fee_version())
-        );
-
-        return $content;
-    }
-
-    /**
-     * Gets the subscription statistics for application fees
-     *
-     * Includes counts of active subscriptions with fees applied/revoked and historical totals
-     *
-     * @return string HTML content showing subscription statistics with SQL copy buttons
-     */
-    private static function get_app_fee_subscription_stats()
-    {
-        $counts = self::get_app_fee_subscription_counts();
-        $content = '';
-
-        $content .= sprintf(
-            '<tr><td colspan="2"><h4>%s</h4></td></tr>',
-            esc_html__('Active Subscriptions', 'memberpress')
-        );
-
-        $content .= sprintf(
-            '<tr><th>%s</th><td>%s <button class="button button-small copy-sql" data-sql="%s" onclick="meprcopySql(this)">%s</button></td></tr>',
-            esc_html__('With Fee Applied', 'memberpress'),
-            esc_html($counts['applied']['count']),
-            esc_attr($counts['applied']['copy_sql']),
-            esc_html__('Copy SQL', 'memberpress')
-        );
-
-        $content .= sprintf(
-            '<tr><th>%s</th><td>%s <button class="button button-small copy-sql" data-sql="%s" onclick="meprcopySql(this)">%s</button></td></tr>',
-            esc_html__('With Fee Revoked', 'memberpress'),
-            esc_html($counts['revoked']['count']),
-            esc_attr($counts['revoked']['copy_sql']),
-            esc_html__('Copy SQL', 'memberpress')
-        );
-
-        $content .= sprintf(
-            '<tr><td colspan="2"><h4>%s</h4></td></tr>',
-            esc_html__('Historical Totals', 'memberpress')
-        );
-
-        $content .= sprintf(
-            '<tr><th>%s</th><td>%s</td></tr>',
-            esc_html__('Total Ever Fee Applied', 'memberpress'),
-            esc_html($counts['all_applied']['count'])
-        );
-
-        $content .= sprintf(
-            '<tr><th>%s</th><td>%s</td></tr>',
-            esc_html__('Total Ever Fee Revoked', 'memberpress'),
-            esc_html($counts['all_revoked']['count'])
-        );
-
-        $content .= '
-        <script>
-        function meprcopySql(button) {
-            const sql = button.getAttribute("data-sql");
-            navigator.clipboard.writeText(sql).then(function() {
-                const originalText = button.textContent;
-                button.textContent = "' . esc_js(__('Copied!', 'memberpress')) . '";
-                setTimeout(function() {
-                    button.textContent = originalText;
-                }, 2000);
-            });
-        }
-        </script>
-        <style>
-        .copy-sql {
-            margin-left: 10px !important;
-        }
-        </style>';
-
-        return $content;
-    }
-
-    /**
-     * Gets the history of application fee enable/disable events
-     *
-     * @return string HTML content showing the fee enable/disable history
-     */
-    private static function get_app_fee_history()
-    {
-        global $wpdb;
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $fee_history_data = $wpdb->get_results(
-            'SELECT option_name, option_value ' .
-            "FROM {$wpdb->options} " .
-            'WHERE option_name LIKE "mepr_drm_app_fee_%_data_%" ' .
-            'ORDER BY option_id ASC'
-        );
-
-        if (empty($fee_history_data)) {
-            return '';
-        }
-
-        $content = sprintf('<h3>%s</h3>', esc_html__('Fee Enable/Disable History', 'memberpress'));
-        $content .= '<table class="widefat striped">';
-        $content .= sprintf(
-            '<tr><th>%s</th><th>%s</th><th>%s</th><th>%s</th></tr>',
-            esc_html__('Action', 'memberpress'),
-            esc_html__('Date', 'memberpress'),
-            esc_html__('User', 'memberpress'),
-            esc_html__('Domain', 'memberpress')
-        );
-
-        foreach ($fee_history_data as $data) {
-            $content .= self::format_fee_history_row($data);
-        }
-
-        $content .= '</table>';
-
-        return $content;
-    }
-
-    /**
-     * Gets counts of subscriptions with application fee applied and revoked
-     *
-     * @return array {
-     * Array containing subscription counts and their SQL queries
-     *
-     * @type array $applied {
-     * Active subscriptions with fee applied
-     * @type string $count     Number of subscriptions with fee applied
-     * @type string $copy_sql  SQL query for copying subscription IDs
-     * }
-     * @type array $revoked {
-     * Active subscriptions with fee revoked
-     * @type string $count     Number of subscriptions with fee revoked
-     * @type string $copy_sql  SQL query for copying subscription IDs
-     * }
-     * @type array $all_applied {
-     * All subscriptions that ever had fee applied
-     * @type string $count     Total number of subscriptions
-     * @type string $copy_sql  Empty string, no SQL available
-     * }
-     * @type array $all_revoked {
-     * All subscriptions that ever had fee revoked
-     * @type string $count     Total number of subscriptions
-     * @type string $copy_sql  Empty string, no SQL available
-     * }
-     * }
-     */
-    private static function get_app_fee_subscription_counts()
-    {
-        global $wpdb;
-
-        $all_applied_sql = $wpdb->prepare(
-            'SELECT COUNT(DISTINCT s.id) ' .
-            "FROM {$wpdb->mepr_subscriptions} s " .
-            "JOIN {$wpdb->mepr_subscription_meta} sm ON s.id = sm.subscription_id " .
-            'WHERE sm.meta_key = \'application_fee_percent\' ' .
-            'AND sm.meta_value > 0'
-        );
-
-        $all_revoked_sql = $wpdb->prepare(
-            'SELECT COUNT(DISTINCT s.id) ' .
-            "FROM {$wpdb->mepr_subscriptions} s " .
-            "JOIN {$wpdb->mepr_subscription_meta} sm ON s.id = sm.subscription_id " .
-            'WHERE sm.meta_key = \'application_fee_revoked\''
-        );
-
-        $active_applied_sql = $wpdb->prepare(
-            'SELECT COUNT(DISTINCT s.id) as count ' .
-            "FROM {$wpdb->mepr_subscriptions} s " .
-            "JOIN {$wpdb->mepr_transactions} t ON s.id = t.subscription_id " .
-            "JOIN {$wpdb->mepr_subscription_meta} sm ON s.id = sm.subscription_id " .
-            'WHERE t.status IN (%s, %s) ' .
-            'AND s.status = %s ' .
-            'AND t.expires_at > %s ' .
-            'AND t.expires_at != \'0000-00-00 00:00:00\' ' .
-            'AND sm.meta_key = \'application_fee_percent\' ' .
-            'AND sm.meta_value > 0',
-            MeprTransaction::$complete_str,
-            MeprTransaction::$confirmed_str,
-            MeprSubscription::$active_str,
-            MeprUtils::db_now()
-        );
-
-        $active_revoked_sql = $wpdb->prepare(
-            'SELECT COUNT(DISTINCT s.id) as count ' .
-            "FROM {$wpdb->mepr_subscriptions} s " .
-            "JOIN {$wpdb->mepr_transactions} t ON s.id = t.subscription_id " .
-            "JOIN {$wpdb->mepr_subscription_meta} sm ON s.id = sm.subscription_id " .
-            'WHERE t.status IN (%s, %s) ' .
-            'AND s.status = %s ' .
-            'AND t.expires_at > %s ' .
-            'AND t.expires_at != \'0000-00-00 00:00:00\' ' .
-            'AND sm.meta_key = \'application_fee_revoked\'',
-            MeprTransaction::$complete_str,
-            MeprTransaction::$confirmed_str,
-            MeprSubscription::$active_str,
-            MeprUtils::db_now()
-        );
-
-        $copy_applied_sql = str_replace('COUNT(DISTINCT s.id) as count', 'DISTINCT s.id', $active_applied_sql);
-        $copy_revoked_sql = str_replace('COUNT(DISTINCT s.id) as count', 'DISTINCT s.id', $active_revoked_sql);
-
-        return [
-            'applied' => [
-                'count' => number_format((int) $wpdb->get_var($active_applied_sql)), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
-                'copy_sql' => $copy_applied_sql,
-            ],
-            'revoked' => [
-                'count' => number_format((int) $wpdb->get_var($active_revoked_sql)), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
-                'copy_sql' => $copy_revoked_sql,
-            ],
-            'all_applied' => [
-                'count' => number_format((int) $wpdb->get_var($all_applied_sql)), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
-                'copy_sql' => '',
-            ],
-            'all_revoked' => [
-                'count' => number_format((int) $wpdb->get_var($all_revoked_sql)), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
-                'copy_sql' => '',
-            ],
-        ];
-    }
-
-    /**
-     * Formats a single row of fee history data for display
-     *
-     * @param object $data The history data object containing option name and value.
-     *
-     * @return string HTML for a single history row
-     */
-    private static function format_fee_history_row($data)
-    {
-        $value = maybe_unserialize($data->option_value);
-
-        if (!is_array($value) || !isset($value['time']) || !isset($value['user_id']) || !isset($value['domain'])) {
-            return '';
-        }
-
-        $action = (strpos($data->option_name, 'enabled_data_') !== false) ? esc_html__('Enabled', 'memberpress') : esc_html__('Disabled', 'memberpress');
-
-        $user = null;
-        if ($value['user_id']) {
-            $user = get_user_by('id', (int) $value['user_id']);
-        }
-
-        $user_info = esc_html__('Unknown User', 'memberpress');
-        if ($user) {
-            $user_info = sprintf(
-                '<a href="%s" target="_blank">%s</a><br/>(ID: %d, Username: %s)',
-                esc_url(admin_url('user-edit.php?user_id=' . $user->ID)),
-                esc_html($user->display_name),
-                $user->ID,
-                esc_html($user->user_login)
-            );
-        }
-
-        return sprintf(
-            '<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>',
-            esc_html($action),
-            esc_html($value['time']),
-            wp_kses_post($user_info),
-            esc_html($value['domain'])
-        );
     }
 
     /**
@@ -828,7 +491,7 @@ class MeprDrmDebugHelper
      */
     private static function format_event_row($event)
     {
-        $args_data = json_decode($event->args, true);
+        $args_data      = json_decode($event->args, true);
         $formatted_args = '';
 
         if (is_array($args_data)) {
@@ -863,11 +526,19 @@ class MeprDrmDebugHelper
      */
     private static function get_debug_styles()
     {
-        return '<style>
+        $css = '
             .mepr-drm-debug table { margin-bottom: 20px; }
             .mepr-drm-debug h3 { margin: 20px 0 10px; }
             .mepr-drm-debug th { width: 250px; }
-        </style>';
+        ';
+
+        wp_register_style('mepr-drm-debug-styles', false, [], MEPR_VERSION);
+        wp_add_inline_style('mepr-drm-debug-styles', $css);
+        $styles = MeprView::capture(static function () {
+            wp_print_styles(['mepr-drm-debug-styles']);
+        });
+
+        return $styles;
     }
 
     /**
@@ -884,7 +555,7 @@ class MeprDrmDebugHelper
     private static function get_current_drm_event_data()
     {
         // Check DRM license status flags.
-        $drm_no_license = get_option('mepr_drm_no_license', false);
+        $drm_no_license      = get_option('mepr_drm_no_license', false);
         $drm_invalid_license = get_option('mepr_drm_invalid_license', false);
 
         $drm_event_type = '';
@@ -898,8 +569,8 @@ class MeprDrmDebugHelper
         if (!empty($drm_event_type)) {
             $event = MeprEvent::latest($drm_event_type);
             if ($event) {
-                $data['type'] = $drm_event_type;
-                $data['event'] = $event;
+                $data['type']         = $drm_event_type;
+                $data['event']        = $event;
                 $data['days_elapsed'] = MeprDrmHelper::days_elapsed($event->created_at);
             }
         }

@@ -17,7 +17,7 @@ if (!empty($subscriptions)) {
       <caption class="screen-reader-text"><?php echo esc_html_x('Subscriptions', 'ui', 'memberpress'); ?></caption>
       <thead>
         <tr>
-          <th scope="col"><?php echo esc_html_x('Membership', 'ui', 'memberpress'); ?></th>
+          <th scope="col"><?php echo esc_html_x('Product', 'ui', 'memberpress'); ?></th>
           <th scope="col"><?php echo esc_html_x('Terms', 'ui', 'memberpress'); ?></th>
           <th scope="col"><?php echo esc_html_x('Status', 'ui', 'memberpress'); ?></th>
           <th scope="col"><?php echo esc_html_x('Dates', 'ui', 'memberpress'); ?></th>
@@ -63,65 +63,71 @@ if (!empty($subscriptions)) {
 
 
             // Get row actions.
-            ob_start();
-
-            if ($txn instanceof MeprTransaction && $txn->is_sub_account()) {
-                echo '--';
-            } else {
-                if (
-                    $is_sub && $pm instanceof MeprBaseRealGateway &&
-                    ($s->status === MeprSubscription::$active_str ||
-                    $s->status === MeprSubscription::$suspended_str ||
-                    strpos($s->active, 'mepr-active') !== false)
-                ) {
-                    $subscription = new MeprSubscription($s->id);
-
-                    if (!$subscription->in_grace_period()) { // Don't let people change shiz until a payment has come through yo.
-                        $pm->print_user_account_subscription_row_actions($subscription);
-                    }
-                } elseif (!$is_sub && !empty($prd->ID)) {
-                    $show_renew = $prd->is_one_time_payment() && $prd->is_renewable() && $prd->is_renewal();
-
-                    if ($show_renew) {
-                        ?>
-                <a href="<?php echo esc_url($prd->url()); ?>" class="mepr-account-row-action mepr-account-renew"><?php echo esc_html_x('Renew', 'ui', 'memberpress'); ?></a>
-                        <?php
-                    }
-
-                    if ($txn instanceof MeprTransaction && $group !== false && strpos($s->active, 'mepr-inactive') === false) {
-                        MeprAccountHelper::group_link($txn);
-                    } elseif (
-                        !$show_renew &&
-                        strpos($s->active, 'mepr-inactive') !== false
-                    ) {
-                        if ($prd->can_you_buy_me()) {
-                            MeprAccountHelper::purchase_link($prd);
-                        }
-                    }
+            $row_actions = MeprView::capture(static function () use (
+                $txn,
+                $is_sub,
+                $pm,
+                $s,
+                $prd,
+                $group,
+                $mepr_current_user
+            ) {
+                if ($txn instanceof MeprTransaction && $txn->is_sub_account()) {
+                    echo '--';
                 } else {
-                    if ($prd->can_you_buy_me()) {
-                        if ($group !== false && $txn !== false && $txn instanceof MeprTransaction) {
-                            $sub_in_group  = $mepr_current_user->subscription_in_group($group);
-                            $life_in_group = $mepr_current_user->lifetime_subscription_in_group($group);
+                    if (
+                        $is_sub && $pm instanceof MeprBaseRealGateway &&
+                        ($s->status === MeprSubscription::$active_str ||
+                        $s->status === MeprSubscription::$suspended_str ||
+                        strpos($s->active, 'mepr-active') !== false)
+                    ) {
+                        $subscription = new MeprSubscription($s->id);
 
-                            if (!$sub_in_group && !$life_in_group) { // $prd is in group, but user has no other active subs in this group, so let's show the change plan option
-                                MeprAccountHelper::purchase_link($prd, _x('Re-Subscribe', 'ui', 'memberpress'));
-                                MeprAccountHelper::group_link($txn);
+                        if (!$subscription->in_grace_period()) { // Don't let people change shiz until a payment has come through yo.
+                            $pm->print_user_account_subscription_row_actions($subscription);
+                        }
+                    } elseif (!$is_sub && !empty($prd->ID)) {
+                        $show_renew = $prd->is_one_time_payment() && $prd->is_renewable() && $prd->is_renewal();
+
+                        if ($show_renew) {
+                            ?>
+                <a href="<?php echo esc_url($prd->url()); ?>" class="mepr-account-row-action mepr-account-renew"><?php echo esc_html_x('Renew', 'ui', 'memberpress'); ?></a>
+                            <?php
+                        }
+
+                        if ($txn instanceof MeprTransaction && $group !== false && strpos($s->active, 'mepr-inactive') === false) {
+                            MeprAccountHelper::group_link($txn);
+                        } elseif (
+                            !$show_renew &&
+                            strpos($s->active, 'mepr-inactive') !== false
+                        ) {
+                            if ($prd->can_you_buy_me()) {
+                                MeprAccountHelper::purchase_link($prd);
                             }
-                        } else {
-                            MeprAccountHelper::purchase_link($prd);
+                        }
+                    } else {
+                        if ($prd->can_you_buy_me()) {
+                            if ($group !== false && $txn !== false && $txn instanceof MeprTransaction) {
+                                $sub_in_group  = $mepr_current_user->subscription_in_group($group);
+                                $life_in_group = $mepr_current_user->lifetime_subscription_in_group($group);
+
+                                if (!$sub_in_group && !$life_in_group) { // $prd is in group, but user has no other active subs in this group, so let's show the change plan option
+                                    MeprAccountHelper::purchase_link($prd, _x('Re-Subscribe', 'ui', 'memberpress'));
+                                    MeprAccountHelper::group_link($txn);
+                                }
+                            } else {
+                                MeprAccountHelper::purchase_link($prd);
+                            }
                         }
                     }
+
+                    MeprHooks::do_action('mepr_account_subscriptions_actions', $mepr_current_user, $s, $txn, $is_sub);
                 }
-
-                MeprHooks::do_action('mepr_account_subscriptions_actions', $mepr_current_user, $s, $txn, $is_sub);
-            }
-
-            $row_actions = ob_get_clean();
+            });
             ?>
 
           <tr x-data="{open:false}">
-            <td data-label="<?php echo esc_attr_x('Membership', 'ui', 'memberpress'); ?>">
+            <td data-label="<?php echo esc_attr_x('Product', 'ui', 'memberpress'); ?>">
               <div class="mepr-pro-account-table__product">
                 <?php if (isset($prd->access_url) && !empty($prd->access_url)) : ?>
                   <a href="<?php echo esc_url(stripslashes($prd->access_url)); ?>"><?php echo esc_html(MeprHooks::apply_filters('mepr_account_subscr_product_name', $prd->post_title, $txn)); ?></a>
@@ -148,11 +154,9 @@ if (!empty($subscriptions)) {
                             if ($is_sub) {
                                 $subscr = new MeprSubscription($s->id);
 
-                                if ($subscr->coupon_id) {
-                                    $coupon = new MeprCoupon($subscr->coupon_id);
-                                    if (isset($coupon->ID) && $coupon->ID) {
-                                        $coupon_str = ' ' . _x('with coupon', 'ui', 'memberpress') . ' ' . $coupon->post_title;
-                                    }
+                                $coupon = $subscr->coupon();
+                                if ($coupon !== false) {
+                                    $coupon_str = ' ' . _x('with coupon', 'ui', 'memberpress') . ' ' . $coupon->post_title;
                                 }
                             }
                             echo esc_html(stripslashes($prd->register_price) . $coupon_str);
@@ -256,7 +260,7 @@ if (!empty($subscriptions)) {
                   aria-labelledby="mepr-action-<?php echo esc_attr($s->id); ?>"
                   role="menu"
                 >
-                    <?php echo $row_actions; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                    <?php echo wp_kses($row_actions, MeprAppHelper::kses_form_tags()); ?>
                 </div>
               <?php } ?>
             </td>

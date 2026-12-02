@@ -15,7 +15,7 @@ if (!empty($records)) {
         foreach ($columns as $column_name => $column_display_name) {
             // Style attributes for each col.
             $class_value = $column_name . ' column-' . $column_name;
-            $is_hidden = in_array($column_name, $hidden, true);
+            $is_hidden   = in_array($column_name, $hidden, true);
 
             // $editlink = admin_url('user-edit.php?user_id='.(int)$rec->ID);
             // $deletelink = admin_url('user-edit.php?user_id='.(int)$rec->ID);

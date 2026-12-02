@@ -181,13 +181,13 @@
   border-radius: 16px;
 }
 
-.mepr-switch-pm-mfp.mfp-close-btn-in .mfp-close {
+.mepr-switch-pm-dialog .mepr-dialog-close {
   color: #bdbdbd;
   font-weight: normal;
 }
 
-.mepr-switch-pm-mfp.mfp-close-btn-in .mfp-close:hover,
-.mepr-switch-pm-mfp.mfp-close-btn-in .mfp-close:focus {
+.mepr-switch-pm-dialog .mepr-dialog-close:hover,
+.mepr-switch-pm-dialog .mepr-dialog-close:focus {
   background: transparent;
 }
 
@@ -248,6 +248,48 @@
 
 .mepr-switch-pm-popup .mepr-btn-secondary:active {
   background: #F3F6FA;
+}
+
+/* Cart-only product notice — shown when registration page is disabled */
+.mepr-cart-only-product {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 48px 24px;
+  text-align: center;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #f9fafb;
+  max-width: 420px;
+  margin: 32px auto;
+}
+
+.mepr-cart-only-product__icon {
+  color: #6b7280;
+}
+
+.mepr-cart-only-product__message {
+  margin: 0;
+  font-size: 16px;
+  color: #374151;
+}
+
+.mepr-cart-only-product__btn {
+  display: inline-block;
+  padding: 10px 24px;
+  background: var(--mepr-rl-accent-color, #4b7bec);
+  color: var(--mepr-rl-accent-text-color, #fff) !important;
+  text-decoration: none !important;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  transition: opacity 0.15s;
+}
+
+.mepr-cart-only-product__btn:hover {
+  opacity: 0.9;
 }
 
 .mepr-tax-invoice small { font-weight: normal !important; text-transform:none !important; }

@@ -4,6 +4,9 @@ if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
+use MemberPress\GroundLevel\Mothership\Credentials;
+use MemberPress\GroundLevel\Mothership\Transients\ActivationTransient;
+
 class MeprDrmHelper
 {
     const NO_LICENSE_EVENT      = 'no-license';
@@ -56,12 +59,7 @@ class MeprDrmHelper
      */
     public static function has_key()
     {
-        $mepr_options = MeprOptions::fetch();
-        $key          = '';
-        if (isset($mepr_options->mothership_license)) {
-            $key = $mepr_options->mothership_license;
-        }
-        return !empty($key);
+        return !empty(memberpress()->container()->get(Credentials::class)->getLicenseKey());
     }
 
     /**
@@ -71,12 +69,7 @@ class MeprDrmHelper
      */
     public static function get_key()
     {
-        $mepr_options = MeprOptions::fetch();
-        $key          = '';
-        if (isset($mepr_options->mothership_license)) {
-            $key = $mepr_options->mothership_license;
-        }
-        return $key;
+        return memberpress()->container()->get(Credentials::class)->getLicenseKey();
     }
 
     /**
@@ -107,39 +100,39 @@ class MeprDrmHelper
             return true; // Valid license.
         }
 
+        // Bypass DRM for non-production sites as per wp_get_environment_type().
+        if (function_exists('wp_get_environment_type') && wp_get_environment_type() !== 'production') {
+            return true; // Valid license for non-production sites.
+        }
+
         // Bypass DRM for development/staging sites.
         if (MeprUtils::is_dev_url()) {
             return true; // Valid license for dev environments.
-        }
-
-        // Bypass DRM for non-production sites as per wp_get_environment_type().
-        if (function_exists('wp_get_environment_type') && wp_get_environment_type() !== 'production') {
-            return true; // Valid license for non-producction sites.
         }
 
         if (!self::has_key()) {
             return false;
         }
 
-        $license = get_site_transient('mepr_license_info');
+        $activation = memberpress()->container()->get(ActivationTransient::class);
 
-        if (!isset($license['license_key'])) {
+        if (empty($activation->licenseKey)) {
             return false;  // Invalid license.
         }
 
-        if ('enabled' !== $license['license_key']['status']) {
+        if ('enabled' !== $activation->licenseStatus) {
             return false; // Invalid license.
         }
 
         // Expiry is not set. It is unlimited.
-        if (is_null($license['license_key']['expires_at'])) {
+        if (empty($activation->licenseExpiresAt)) {
             return true; // Valid license.
         }
 
-        $expiry_stamp = strtotime($license['license_key']['expires_at']);
+        $expiry_stamp = strtotime($activation->licenseExpiresAt);
 
         // License has a valid expiry date and it is in future?
-        if ($expiry_stamp && $expiry_stamp >= strtotime('Y-m-d')) {
+        if ($expiry_stamp && $expiry_stamp >= time()) {
             return true; // Valid license.
         }
 
@@ -389,6 +382,66 @@ class MeprDrmHelper
     }
 
     /**
+     * Get the unlicensed-fee disclosure sentence shown on every DRM surface.
+     *
+     * The sentence states the rate charged on each transaction while the
+     * license is inactive. Returns an empty string when the brand does not
+     * define a disclosure percentage (or it rounds to zero).
+     *
+     * @param float|null $percent Optional percentage; null resolves it from the brand config.
+     *
+     * @return string The fee disclosure sentence, or an empty string when the brand opted out.
+     */
+    public static function get_fee_disclosure(?float $percent = null): string
+    {
+        $display = self::format_fee_disclosure_percent($percent);
+
+        if ('' === $display) {
+            return '';
+        }
+
+        return sprintf(
+            // Translators: %s: fee percentage, a number that may include decimals.
+            __('Note: without an active license, a %s%% fee applies to each transaction.', 'memberpress'),
+            $display
+        );
+    }
+
+    /**
+     * Format the fee-disclosure percentage for user-facing copy.
+     *
+     * The single formatter for every DRM surface that prints the percentage,
+     * so the number cannot drift between the notices, emails, and the locked
+     * modal. Bounds the value to two decimal places (the service-side
+     * precision) and trims trailing zeros, so a config value like 3.3333
+     * reads as "3.33" and 3.0 as "3". A percentage that is not positive after
+     * rounding formats as an empty string — callers must render no disclosure
+     * rather than copy with a blank number in it.
+     *
+     * The default resolves from the `drm_fee_disclosure_percent` brand-config
+     * key. It is display-only (the fee actually charged is decided
+     * server-side) and a brand-level opt-in: brands that participate in the
+     * unlicensed application-fee program define the key in
+     * brand/data/config.php in sync with the server-side rate; brands without
+     * the key (or with 0) show no fee disclosure.
+     *
+     * @param float|null $percent Optional percentage; null resolves it from the brand config.
+     *
+     * @return string The display percentage, or an empty string when there is nothing to disclose.
+     */
+    public static function format_fee_disclosure_percent(?float $percent = null): string
+    {
+        $percent ??= (float) MeprUtils::get_brand_config_value('drm_fee_disclosure_percent', 0.0);
+        $percent   = round($percent, 2);
+
+        if ($percent <= 0) {
+            return '';
+        }
+
+        return rtrim(rtrim(number_format($percent, 2, '.', ''), '0'), '.');
+    }
+
+    /**
      * Get DRM information for no license event.
      *
      * @param string $drm_status The DRM status.
@@ -498,7 +551,12 @@ class MeprDrmHelper
                 $additional_instructions = '';
         }
 
-        return compact('heading', 'color', 'message', 'simple_message', 'help_message', 'label', 'activation_link', 'account_link', 'support_link', 'pricing_link', 'admin_notice_view', 'additional_instructions');
+        $fee_disclosure = self::get_fee_disclosure();
+        if ('' !== $message && '' !== $fee_disclosure) {
+            $message .= '<p>' . $fee_disclosure . '</p>';
+        }
+
+        return compact('heading', 'color', 'message', 'simple_message', 'help_message', 'label', 'activation_link', 'account_link', 'support_link', 'pricing_link', 'admin_notice_view', 'additional_instructions', 'fee_disclosure');
     }
 
     /**
@@ -587,7 +645,12 @@ class MeprDrmHelper
                 $additional_instructions = '';
         }
 
-        return compact('heading', 'color', 'message', 'simple_message', 'help_message', 'label', 'activation_link', 'account_link', 'support_link', 'admin_notice_view', 'pricing_link', 'additional_instructions');
+        $fee_disclosure = self::get_fee_disclosure();
+        if ('' !== $message && '' !== $fee_disclosure) {
+            $message .= '<p>' . $fee_disclosure . '</p>';
+        }
+
+        return compact('heading', 'color', 'message', 'simple_message', 'help_message', 'label', 'activation_link', 'account_link', 'support_link', 'admin_notice_view', 'pricing_link', 'additional_instructions', 'fee_disclosure');
     }
 
     /**
@@ -636,270 +699,53 @@ class MeprDrmHelper
     }
 
     /**
-     * Get DRM transient fee data.
+     * Register the admin menu shown while the license lock is in force.
      *
-     * @return array|false The DRM transient fee data or false if not available.
+     * Owned by the DRM module rather than by MeprAppCtrl so that a build
+     * which strips this module ships no locked-state menu at all. MeprAppCtrl
+     * only ever names this class behind a class_exists() guard, so the whole
+     * surface disappears with the file.
+     *
+     * @return void
      */
-    public static function get_drm_transient_fee_data()
+    public static function menu()
     {
-        $transient      = get_transient('mepr_drm_app_fee');
-        $transient_data = false;
-        if (!empty($transient) && strstr($transient, '|')) {
-            $data           = explode('|', $transient);
-            $transient_data = [
-                'v'       => $data[0],
-                'a99_f33' => $data[1],
-            ];
-        }
+        $capability = MeprUtils::get_mepr_admin_capability();
+        $mbr_ctrl   = new MeprMembersCtrl();
+        $icon_url   = file_exists(MEPR_BRAND_PATH . '/images/menu-icon.svg') ? MEPR_BRAND_URL . '/images/menu-icon.svg' : '';
 
-        return $transient_data;
+        add_menu_page('MemberPress', 'MemberPress', $capability, 'memberpress-drm', 'MeprDrmHelper::menu_route', $icon_url, 775677);
+        add_action('load-toplevel_page_memberpress-drm', 'MeprDrmHelper::redirect_toplevel_menu');
+
+        add_submenu_page('memberpress-drm', __('Members', 'memberpress'), __('Members', 'memberpress'), $capability, 'memberpress-members', [$mbr_ctrl, 'display_list']);
+
+        MeprHooks::do_action('mepr_drm_menu');
     }
 
     /**
-     * Get the DRM application fee version.
+     * Render callback for the locked top-level menu page.
      *
-     * @return integer The DRM application fee version.
+     * The load-toplevel_page_memberpress-drm hook always redirects away
+     * before this would run; add_menu_page() still requires a callable here.
+     *
+     * @return void
      */
-    public static function get_drm_app_fee_version()
+    public static function menu_route()
     {
-        $transient = self::get_drm_transient_fee_data();
-        if (!empty($transient) && is_array($transient)) {
-            return $transient['v'];
-        }
-
-        return get_option('mepr_drm_application_fee_version', 0);
     }
 
     /**
-     * Get the DRM transient application fee.
+     * Redirect the locked top-level menu to the MemberPress members page.
      *
-     * @return string|false The DRM transient application fee or false if not available.
+     * Runs on the load-toplevel_page_memberpress-drm hook, before any admin
+     * chrome or page output has been sent, so the redirect happens
+     * server-side instead of after a full page render.
+     *
+     * @return void
      */
-    private static function get_drm_transient_app_fee()
+    public static function redirect_toplevel_menu()
     {
-        $transient = self::get_drm_transient_fee_data();
-        if (!empty($transient) && is_array($transient)) {
-            return $transient['a99_f33'];
-        }
-        return false;
-    }
-
-    /**
-     * Get the application fee percentage.
-     *
-     * @param boolean $bypass Whether to bypass the transient check.
-     *
-     * @return float The application fee percentage.
-     */
-    public static function get_application_fee_percentage($bypass = false)
-    {
-        $app_fee = self::get_drm_transient_app_fee();
-        if (false !== $app_fee && false === $bypass) {
-            return $app_fee;
-        }
-
-        $url = rtrim(MeprUtils::get_link_url('home'), '/') . '/wp-json/caseproof/d7m/v1/f33';
-        if (defined('MEPR_STAGING_MP_URL') && (defined('MPSTAGE') && MPSTAGE)) {
-            $url = MEPR_STAGING_MP_URL . '/wp-json/caseproof/d7m/v1/f33';
-        }
-
-        $args = [
-            'sslverify' => false,
-        ];
-
-        $url = add_query_arg([
-            'MEMBERPRESS-DR7-KEY' => 'BAY074X4F4C8UUARHZMV',
-        ], $url);
-
-        $api_response    = wp_remote_get($url, $args);
-        $fee_percentage  = MeprHooks::apply_filters('mepr_drm_application_fee_percentage', 3.0);
-        $current_version = get_option('mepr_drm_application_fee_version', 0);
-        $transient_data  = $current_version . '|' . $fee_percentage;
-
-        if (!is_wp_error($api_response)) {
-            $data = json_decode($api_response['body'], true);
-            if (null !== $data) {
-                if (isset($data['v'])) {
-                    $fee_percentage = floatval(base64_decode($data['a99_f33']));
-                    $transient_data = $data['v'] . '|' . MeprHooks::apply_filters('mepr_drm_application_fee_percentage', $fee_percentage);
-                    update_option('mepr_drm_application_fee_version', $data['v']);
-                }
-            }
-        }
-
-        set_transient('mepr_drm_app_fee', $transient_data, WEEK_IN_SECONDS);
-
-        return $fee_percentage;
-    }
-
-    /**
-     * Get the total application fee percentage (DRM base + edition fee from brand config).
-     *
-     * @param string|null $edition Optional edition slug. If null, resolved from transient or MEPR_EDITION.
-     *
-     * @return float Total percentage (DRM + application_fee_editions for effective edition).
-     */
-    public static function get_total_application_fee_percentage(?string $edition = null)
-    {
-        $base = 0.0;
-        if (self::is_app_fee_enabled()) {
-            $base = (float) self::get_application_fee_percentage();
-        }
-
-        $fee_editions = MeprUtils::get_brand_config_value('application_fee_editions', []);
-
-        if (null === $edition) {
-            $license      = get_site_transient('mepr_license_info');
-            $license_slug = ! empty($license['product_slug']) ? $license['product_slug'] : '';
-            $edition      = '' !== $license_slug ? $license_slug : (defined('MEPR_EDITION') ? MEPR_EDITION : '');
-        }
-
-        $edition_fee = (float) ($fee_editions[$edition] ?? 0.0);
-
-        return round($base + $edition_fee, 2);
-    }
-
-    /**
-     * Check if the application fee is enabled.
-     *
-     * @return boolean True if the application fee is enabled, false otherwise.
-     */
-    public static function is_app_fee_enabled()
-    {
-        return get_option('mepr_drm_app_fee_enabled', false);
-    }
-
-    /**
-     * Enable the application fee.
-     *
-     * @return boolean True on success, false on failure.
-     */
-    public static function enable_app_fee()
-    {
-        // Safety check: Prevent fee enablement if fee unlock is not available.
-        if (! MeprDrmHelper::is_fee_unlock_available()) {
-            return false; // Do not enable if fee unlock is not available.
-        }
-
-        $r = update_option('mepr_drm_app_fee_enabled', time(), false);
-        if ($r) {
-            $time = time();
-            update_option('mepr_drm_app_fee_enabled_data_' . $time, [
-                'time'    => MeprUtils::ts_to_mysql_date($time),
-                'user_id' => MeprUtils::get_current_user_id(),
-                'domain'  => MeprUtils::site_domain(),
-            ], false);
-
-            $user    = MeprUtils::get_currentuserinfo();
-            $license = get_site_transient('mepr_license_info');
-
-            $notification_email = MeprUtils::get_brand_config_value(
-                'drm_app_fee_notification_email',
-                'support@memberpress.com'
-            );
-
-            MeprUtils::wp_mail(
-                $notification_email,
-                'Stripe Application Fee Enabled on ' . MeprUtils::site_domain(),
-                sprintf(
-                    '<ul><li>Date: %s</li><li>Domain: %s</li><li>License Info: %s</li><li>User Email: %s</li><li>User ID: %d</li><li>Application Fee: %s%%</li></ul>',
-                    MeprUtils::ts_to_mysql_date($time),
-                    MeprUtils::site_domain(),
-                    $license ? wp_json_encode($license) : 'None',
-                    $user->user_email,
-                    $user->ID,
-                    self::get_application_fee_percentage()
-                ),
-                'Content-Type: text/html; charset=UTF-8'
-            );
-        }
-
-        return $r;
-    }
-
-    /**
-     * Disable the application fee.
-     *
-     * @return boolean True on success, false on failure.
-     */
-    public static function disable_app_fee()
-    {
-        $r = delete_option('mepr_drm_app_fee_enabled');
-        if ($r) {
-            $time = time();
-            update_option('mepr_drm_app_fee_disabled_data_' . $time, [
-                'time'    => MeprUtils::ts_to_mysql_date($time),
-                'user_id' => MeprUtils::get_current_user_id(),
-                'domain'  => MeprUtils::site_domain(),
-            ], false);
-        }
-
-        return $r;
-    }
-
-    /**
-     * Check if the application fee notice is dismissed.
-     *
-     * @return boolean True if the notice is dismissed, false otherwise.
-     */
-    public static function is_app_fee_notice_dismissed()
-    {
-        $dimissed_time = get_option('mepr_drm_app_fee_notice_dimissed', false);
-
-        if ($dimissed_time) {
-            $diff = (int) abs(time() - $dimissed_time);
-            if ($diff <= (DAY_IN_SECONDS * 30)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * Dismiss the application fee notice.
-     *
-     * @return boolean True on success, false on failure.
-     */
-    public static function dismiss_app_fee_notice()
-    {
-        return update_option('mepr_drm_app_fee_notice_dimissed', time(), false);
-    }
-
-    /**
-     * Check if the application fee is allowed for a country.
-     *
-     * @param string $country The country code.
-     *
-     * @return boolean
-     */
-    public static function is_country_unlockable_by_fee($country)
-    {
-        if (empty($country)) {
-            return false; // No country provided, disallow by default.
-        }
-
-        $country              = strtoupper($country);
-        $disallowed_countries = [
-            'BR', // Brazil.
-            'IN', // India.
-            'MX', // Mexico.
-            'MY', // Malaysia.
-            'SG', // Singapore.
-            'TH', // Thailand.
-        ];
-
-        return !in_array($country, $disallowed_countries, true);
-    }
-
-    /**
-     * Check if fee-based unlock is available
-     *
-     * @return boolean False - fee unlock is not available.
-     */
-    public static function is_fee_unlock_available()
-    {
-        // DRM unlock is completely disabled - no new users can unlock.
-        return false;
+        wp_safe_redirect(admin_url('admin.php?page=memberpress-members'));
+        exit;
     }
 }

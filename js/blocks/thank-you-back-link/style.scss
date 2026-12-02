@@ -1,0 +1,11 @@
+.wp-block-memberpress-thank-you-back-link {
+    a {
+        color: var(--wp--preset--color--readylaunch-primary, #15429e);
+        font-size: 14px;
+        text-decoration: none;
+        
+        &:hover {
+            text-decoration: underline;
+        }
+    }
+}

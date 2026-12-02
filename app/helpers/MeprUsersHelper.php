@@ -107,31 +107,32 @@ class MeprUsersHelper
      */
     public static function render_custom_field($line, $value = '', $classes = [], $unique_suffix = '')
     {
-        $required_attr = $line->required ? 'required' : '';
+        $is_required   = !empty($line->required);
+        $control_attrs = [
+            'placeholder' => isset($line->placeholder) ? $line->placeholder . ($is_required ? '*' : '') : null,
+            'required'    => $is_required,
+        ];
         $array_types   = ['multiselect', 'checkboxes']; // If we update this, we need make sure it doesn't break the {$usermeta:slug} stuff in MeprTransactionsHelper.
         $bool_types    = ['checkbox'];
         $classes       = MeprHooks::apply_filters('mepr_custom_field_classes', $classes, $line);
-        if (isset($line->placeholder)) {
-            $placeholder_attr = (isset($line->required) && $line->required) ? 'placeholder="' . $line->placeholder . '*"' : 'placeholder="' . $line->placeholder . '"';
-        } else {
-            $placeholder_attr = '';
-        }
-
-        $required_attr = $placeholder_attr . ' ' . $required_attr;
 
         // Figure out what type we have here.
         $is_array  = in_array($line->field_type, $array_types, true);
         $is_bool   = in_array($line->field_type, $bool_types, true);
         $is_string = ( !$is_array && !$is_bool );
 
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only prefill of the form field.
         if (isset($_REQUEST[$line->field_key])) {
             if ($is_array) {
                 $value = map_deep(wp_unslash($_REQUEST[$line->field_key]), 'sanitize_text_field');
             } elseif ($is_bool) {
                 $value = true;
+            } elseif ($line->field_type === 'textarea') {
+                $value = wp_kses_post(wp_unslash($_REQUEST[$line->field_key]));
             } else {
                 $value = sanitize_text_field(wp_unslash($_REQUEST[$line->field_key]));
             }
+            // phpcs:enable WordPress.Security.NonceVerification.Recommended
         } elseif ($value === '') {
             if ($is_array && $line->field_type === 'multiselect') {
                 $value = explode(',', preg_replace('/\s*,\s*/', ',', trim($line->default_value)));
@@ -166,117 +167,130 @@ class MeprUsersHelper
 
         $class = isset($classes[$line->field_type]) ? $classes[$line->field_type] : '';
 
-        ob_start();
-        switch ($line->field_type) {
-            case 'text':
-            case 'email':
-                ?><input type="<?php echo esc_attr($line->field_type); ?>" name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-form-input <?php echo esc_attr($class); ?>" value="<?php echo esc_attr($value); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php echo $required_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?> /><?php
-                break;
+        $html = MeprView::capture(static function () use ($line, $unique_suffix, $class, &$value, $control_attrs) {
+            switch ($line->field_type) {
+                case 'text':
+                case 'email':
+                    ?><input type="<?php echo esc_attr($line->field_type); ?>" name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-form-input <?php echo esc_attr($class); ?>" value="<?php echo esc_attr($value); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php MeprAppHelper::render_attributes($control_attrs); ?> /><?php
+                    break;
 
-            case 'url':
-                ?><input type="<?php echo esc_attr($line->field_type); ?>" name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-form-input <?php echo esc_attr($class); ?>" value="<?php echo esc_attr($value); ?>" title="<?php esc_attr_e('A URL must be prefixed with a protocol (eg. https://)', 'memberpress'); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php echo $required_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?> /><?php
-                break;
+                case 'url':
+                    ?><input type="<?php echo esc_attr($line->field_type); ?>" name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-form-input <?php echo esc_attr($class); ?>" value="<?php echo esc_attr($value); ?>" title="<?php esc_attr_e('A URL must be prefixed with a protocol (eg. https://)', 'memberpress'); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php MeprAppHelper::render_attributes($control_attrs); ?> /><?php
+                    break;
 
-            case 'textarea':
-                ?><textarea name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-form-textarea mepr-form-input <?php echo esc_attr($class); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php echo $required_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>><?php echo esc_textarea($value); ?></textarea><?php
-                break;
+                case 'textarea':
+                    ?><textarea name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-form-textarea mepr-form-input <?php echo esc_attr($class); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php MeprAppHelper::render_attributes($control_attrs); ?>><?php echo esc_textarea($value); ?></textarea><?php
+                    break;
 
-            case 'checkbox':
-                $required = $line->required ? '*' : '';
-                ?>
-        <label for="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-checkbox-field mepr-form-input <?php echo esc_attr($class); ?>" <?php echo $required_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
+                case 'checkbox':
+                    $required = $line->required ? '*' : '';
+                    ?>
+        <label for="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-checkbox-field mepr-form-input <?php echo esc_attr($class); ?>" <?php MeprAppHelper::render_attributes($control_attrs); ?>>
           <input type="checkbox" name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php checked($value); ?> />
-                <?php echo wp_kses(sprintf('%1$s%2$s', stripslashes($line->field_name), $required), MeprAppHelper::kses_allowed_tags()); ?>
+                    <?php echo wp_kses(sprintf('%1$s%2$s', stripslashes($line->field_name), $required), MeprAppHelper::kses_allowed_tags()); ?>
         </label>
-                <?php
-                break;
+                    <?php
+                    break;
 
-            case 'date':
-                ?><input type="text" name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" value="<?php echo esc_attr(stripslashes($value)); ?>" class="mepr-date-picker mepr-form-input <?php echo esc_attr($class); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php echo $required_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?> /><?php
-                break;
+                case 'date':
+                    ?><input type="text" name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" value="<?php echo esc_attr(stripslashes($value)); ?>" class="mepr-date-picker mepr-form-input <?php echo esc_attr($class); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php MeprAppHelper::render_attributes($control_attrs); ?> /><?php
+                    break;
 
-            case 'file':
-                if (self::uploaded_file_exists($value)) {
-                    if (MeprUtils::is_logged_in_and_an_admin()) {
-                        printf('<a href="%s" class="mepr-view-file" target="_blank">%s | </a>', esc_url($value), esc_html__('View', 'memberpress'));
+                case 'file':
+                    if (self::uploaded_file_exists($value)) {
+                        if (MeprUtils::is_logged_in_and_an_admin()) {
+                            printf('<a href="%s" class="mepr-view-file" target="_blank">%s | </a>', esc_url($value), esc_html__('View', 'memberpress'));
+                        }
+                        printf('<a href="#0" id="%s" class="mepr-replace-file">%s</a>', esc_attr($line->field_key), esc_html__('Replace', 'memberpress'));
                     }
-                    printf('<a href="#0" id="%s" class="mepr-replace-file">%s</a>', esc_attr($line->field_key), esc_html__('Replace', 'memberpress'));
-                }
-                ?><input type="file" name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" value="" class="mepr-file-uploader mepr-form-input <?php echo esc_attr($class); ?>" <?php echo $required_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?> /><?php
-                break;
+                    ?><input type="file" name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" value="" class="mepr-file-uploader mepr-form-input <?php echo esc_attr($class); ?>" <?php MeprAppHelper::render_attributes($control_attrs); ?> /><?php
+                    break;
 
-            case 'tel':
-                ?><input type="tel" name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" value="<?php echo esc_attr(stripslashes($value)); ?>" class="mepr-tel-input mepr-form-input <?php echo esc_attr($class); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php echo $required_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?> /><?php
-                break;
+                case 'tel':
+                    ?><input type="tel" name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" value="<?php echo esc_attr(stripslashes($value)); ?>" class="mepr-tel-input mepr-form-input <?php echo esc_attr($class); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php MeprAppHelper::render_attributes($control_attrs); ?> /><?php
+                    break;
 
-            case 'dropdown':
-            case 'multiselect':
-                $is_multi    = $line->field_type === 'multiselect';
-                $multiselect = $is_multi ? 'multiple="true"' : '';
-                $ms_class    = $is_multi ? 'mepr-multi-select-field' : '';
-                $select_name = $is_multi ? "{$line->field_key}[]" : $line->field_key;
+                case 'dropdown':
+                case 'multiselect':
+                    $is_multi    = $line->field_type === 'multiselect';
+                    $ms_class    = $is_multi ? 'mepr-multi-select-field' : '';
+                    $select_name = $is_multi ? "{$line->field_key}[]" : $line->field_key;
 
-                ?>
-        <select name="<?php echo esc_attr($select_name); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-form-input mepr-select-field <?php echo esc_attr($ms_class); ?> <?php echo esc_attr($class); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php echo $multiselect; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?> <?php echo $required_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
-                <?php
-                foreach ($line->options as $o) {
-                    if ($is_multi) {
-                        ?><option value="<?php echo esc_attr($o->option_value); ?>" <?php selected(in_array($o->option_value, $value, true), true); ?>><?php echo esc_html(stripslashes($o->option_name)); ?></option><?php
-                    } else {
-                        ?><option value="<?php echo esc_attr($o->option_value); ?>" <?php selected($o->option_value, $value); ?>><?php echo esc_html(stripslashes($o->option_name)); ?></option><?php
+                    if ($is_multi && !is_array($value)) {
+                        if ($value === '' || $value === false || $value === null) {
+                            $value = [];
+                        } elseif (is_string($value)) {
+                            $value = explode(',', preg_replace('/\s*,\s*/', ',', trim($value)));
+                            $value = array_values(array_filter($value, static function ($part) {
+                                return $part !== '';
+                            }));
+                        } else {
+                            $value = [$value];
+                        }
                     }
-                }
-                ?>
+
+                    ?>
+        <select name="<?php echo esc_attr($select_name); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-form-input mepr-select-field <?php echo esc_attr($ms_class); ?> <?php echo esc_attr($class); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php echo $is_multi ? 'multiple="true"' : ''; ?> <?php MeprAppHelper::render_attributes($control_attrs); ?>>
+                    <?php
+                    foreach ($line->options as $o) {
+                        if ($is_multi) {
+                            ?><option value="<?php echo esc_attr($o->option_value); ?>" <?php selected(in_array($o->option_value, $value, true), true); ?>><?php echo esc_html(stripslashes($o->option_name)); ?></option><?php
+                        } else {
+                            ?><option value="<?php echo esc_attr($o->option_value); ?>" <?php selected($o->option_value, $value); ?>><?php echo esc_html(stripslashes($o->option_name)); ?></option><?php
+                        }
+                    }
+                    ?>
         </select>
-                <?php
-                break;
+                    <?php
+                    break;
 
-            case 'radios':
-            case 'checkboxes':
-                ?>
-        <div id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-<?php echo esc_attr($line->field_type); ?>-field mepr-form-input" <?php echo $required_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
-                <?php
-                foreach ($line->options as $o) {
-                    $field_id = "{$line->field_key}-{$unique_suffix}-{$o->option_value}";
-                    if ($line->field_type === 'radios') {
-                        ?>
+                case 'radios':
+                case 'checkboxes':
+                    ?>
+        <div id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-<?php echo esc_attr($line->field_type); ?>-field mepr-form-input" <?php MeprAppHelper::render_attributes($control_attrs); ?>>
+                    <?php
+                    foreach ($line->options as $o) {
+                        $field_id = "{$line->field_key}-{$unique_suffix}-{$o->option_value}";
+                        if ($line->field_type === 'radios') {
+                            ?>
               <span class="mepr-radios-field-row">
                 <input type="radio" name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($field_id); ?>" value="<?php echo esc_attr($o->option_value); ?>" class="mepr-form-radios-input <?php echo esc_attr($class); ?>" <?php checked(esc_attr($o->option_value), esc_attr($value)); ?>>
                 <label for="<?php echo esc_attr($field_id); ?>" class="mepr-form-radios-label"><?php
                     echo wp_kses(stripslashes($o->option_name), MeprAppHelper::kses_allowed_tags())
                 ?></label>
               </span>
-                        <?php
-                    } else {
-                        if (!is_array($value)) { // Suppress some errors here.
-                            $value = [];
-                        }
+                            <?php
+                        } else {
+                            if (!is_array($value)) { // Suppress some errors here.
+                                $value = [];
+                            }
 
-                        $value[$o->option_value] = isset($value[$o->option_value]) ? true : false;
+                            $value[$o->option_value] = isset($value[$o->option_value]) ? true : false;
 
-                        ?>
+                            ?>
               <span class="mepr-checkboxes-field-row">
                 <input type="checkbox" name="<?php echo esc_attr($line->field_key); ?>[<?php echo esc_attr($o->option_value); ?>]" id="<?php echo esc_attr($field_id); ?>" class="mepr-form-checkboxes-input <?php echo esc_attr($class); ?>" <?php checked($value[$o->option_value]); ?>>
                 <label for="<?php echo esc_attr($field_id); ?>" class="mepr-form-checkboxes-label"><?php
                     echo wp_kses(stripslashes($o->option_name), MeprAppHelper::kses_allowed_tags());
                 ?></label>
               </span>
-                        <?php
+                            <?php
+                        }
                     }
-                }
-                ?>
+                    ?>
         </div>
-                <?php
-                break;
-            case 'countries': // For now, only geolocate if the user isn't logged in.
-                echo MeprAppHelper::countries_dropdown($line->field_key, $value, $class, $required_attr, !MeprUtils::is_user_logged_in(), $unique_suffix); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-                break;
-            case 'states': // For now, only geolocate if the user isn't logged in.
-                echo MeprAppHelper::states_dropdown($line->field_key, $value, $class, $required_attr, !MeprUtils::is_user_logged_in(), $unique_suffix); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-                break;
-        }
+                    <?php
+                    break;
+                case 'countries': // For now, only geolocate if the user isn't logged in.
+                    echo wp_kses(MeprAppHelper::countries_dropdown($line->field_key, $value, $class, $control_attrs, !MeprUtils::is_user_logged_in(), $unique_suffix), MeprAppHelper::kses_form_tags());
+                    break;
+                case 'states': // For now, only geolocate if the user isn't logged in.
+                    echo wp_kses(MeprAppHelper::states_dropdown($line->field_key, $value, $class, $control_attrs, !MeprUtils::is_user_logged_in(), $unique_suffix), MeprAppHelper::kses_form_tags());
+                    break;
+            }
+        });
 
-        return MeprHooks::apply_filters('mepr_custom_field_html', ob_get_clean(), $line, $value);
+        return MeprHooks::apply_filters('mepr_custom_field_html', $html, $line, $value);
     }
 
     /**
@@ -308,6 +322,35 @@ class MeprUsersHelper
             $value    = $logged_in ? get_user_meta($user->ID, $line->field_key, true) : '';
             MeprView::render('checkout/signup_row', get_defined_vars());
         }
+    }
+
+    /**
+     * Whether a custom field should appear on signup.
+     *
+     * Global "Show at Signup" decides this. A membership's Active Fields list has already
+     * been applied upstream by MeprProduct::custom_profile_fields(), so it scopes which
+     * fields reach this point without overriding the global setting.
+     *
+     * Filter mepr_is_signup_custom_field_visible to force a field onto a specific
+     * membership's registration form while it stays hidden at signup globally.
+     *
+     * For cart checkout eligibility, see
+     * MeprCheckoutStepsHelper::is_checkout_custom_field_visible().
+     *
+     * @param  object            $line    The field definition.
+     * @param  MeprProduct|false $product The product, if any.
+     * @return boolean
+     */
+    public static function is_signup_custom_field_visible($line, $product = false)
+    {
+        $visible = !empty($line->show_on_signup);
+
+        return (bool) MeprHooks::apply_filters(
+            'mepr_is_signup_custom_field_visible',
+            $visible,
+            $line,
+            $product
+        );
     }
 
     /**
@@ -358,9 +401,13 @@ class MeprUsersHelper
         $custom_fields = MeprHooks::apply_filters('mepr_render_custom_fields', $custom_fields);
 
         foreach ($custom_fields as $line) {
-            if ('signup' === $from_page && !$line->show_on_signup) {
+            if ('signup' === $from_page && !self::is_signup_custom_field_visible($line, $product)) {
                 continue;
             }
+            if ('checkout' === $from_page && !MeprCheckoutStepsHelper::is_checkout_custom_field_visible($line)) {
+                continue;
+            }
+
             if ('account' === $from_page && isset($line->show_in_account) && !$line->show_in_account) {
                 continue;
             }
@@ -412,7 +459,7 @@ class MeprUsersHelper
                 $value = join(', ', $values);
                 break;
             case 'file':
-                $value = !empty($value) ? '<a href="' . esc_url_raw($value) . '" target="_blank">' . esc_html__('View', 'memberpress') . '</a>' : '';
+                $value = !empty($value) ? '<a href="' . esc_url($value) . '" target="_blank">' . esc_html__('View', 'memberpress') . '</a>' : '';
                 break;
         }
 
@@ -477,7 +524,7 @@ class MeprUsersHelper
 
         // Get the right custom fields.
         if ($logged_in && is_admin() && MeprUtils::is_mepr_admin()) {
-            // An admin is view the user's profile, so let's view all fields.
+            // WP-admin member profile: show all global fields (including hidden from account).
             $custom_fields = $mepr_options->custom_fields;
         } elseif (!is_null($product) && $product instanceof MeprProduct) {
             if ($product->customize_profile_fields) {
@@ -486,7 +533,7 @@ class MeprUsersHelper
                 $custom_fields = $mepr_options->custom_fields;
             }
         } elseif ($logged_in) {
-            $custom_fields = $user->custom_profile_fields();
+            $custom_fields = $user->account_custom_profile_fields();
         } else {
             $custom_fields = [];
         }
@@ -508,7 +555,11 @@ class MeprUsersHelper
         if (MeprUtils::is_mepr_admin()) { // Let admins see all fields.
             $custom_fields = $mepr_options->custom_fields;
         } elseif (!is_null($user)) {
-            $custom_fields = $user->custom_profile_fields();
+            // Only non-MemberPress-admins reach this branch (e.g. a member on their own
+            // profile.php), so the account field set applies. Must stay in sync with
+            // MeprUsersCtrl::save_extra_profile_fields()/validate_extra_profile_fields().
+            $mepr_user     = new MeprUser($user->ID);
+            $custom_fields = $mepr_user->account_custom_profile_fields();
         } else {
             return; // If we aren't an admin and don't have a user, we have no business being here.
         }
@@ -539,20 +590,21 @@ class MeprUsersHelper
                     </th>
                     <td>
                         <?php
-                            // phpcs:disable WordPress.Security.EscapeOutput.OutputNotEscaped
-                            echo self::render_custom_field(
-                                $line,
-                                $value,
-                                [
-                                    'text'     => 'regular-text',
-                                    'email'    => 'regular-text',
-                                    'url'      => 'regular-text',
-                                    'textarea' => 'regular-text',
-                                    'date'     => 'regular-text',
-                                    'states'   => 'regular-text',
-                                ]
+                            echo wp_kses(
+                                self::render_custom_field(
+                                    $line,
+                                    $value,
+                                    [
+                                        'text'     => 'regular-text',
+                                        'email'    => 'regular-text',
+                                        'url'      => 'regular-text',
+                                        'textarea' => 'regular-text',
+                                        'date'     => 'regular-text',
+                                        'states'   => 'regular-text',
+                                    ]
+                                ),
+                                MeprAppHelper::kses_form_tags()
                             );
-                            // phpcs:enable WordPress.Security.EscapeOutput.OutputNotEscaped
                         ?>
                     </td>
                 </tr>
@@ -593,6 +645,20 @@ class MeprUsersHelper
 
 
     /**
+     * The upload directory for file custom fields, relative to the uploads directory.
+     *
+     * @var string
+     */
+    const USER_FILES_SUBDIR = 'mepr/userfiles';
+
+    /**
+     * Cached listing of the user files directory, or null when not yet read.
+     *
+     * @var array|null
+     */
+    private static $user_file_names_on_disk = null;
+
+    /**
      * Returns user file upload directory
      *
      * @param  mixed $dir The directory.
@@ -600,9 +666,229 @@ class MeprUsersHelper
      */
     public static function get_upload_dir($dir)
     {
-        $dir['path'] = $dir['basedir'] . '/mepr/userfiles';
-        $dir['url']  = $dir['baseurl'] . '/mepr/userfiles';
+        $dir['path'] = $dir['basedir'] . '/' . self::USER_FILES_SUBDIR;
+        $dir['url']  = $dir['baseurl'] . '/' . self::USER_FILES_SUBDIR;
         return $dir;
+    }
+
+    /**
+     * Returns the fragment every user file URL contains, whatever the site's address.
+     *
+     * Matching on this rather than the whole upload URL is what still recognises a stored
+     * value after the site has moved.
+     *
+     * @return string
+     */
+    public static function get_user_files_path_fragment()
+    {
+        return '/' . self::USER_FILES_SUBDIR . '/';
+    }
+
+    /**
+     * Returns the names of the files currently in the user files directory.
+     *
+     * Read once per request, since the reference scans below consult it repeatedly.
+     *
+     * @return array
+     */
+    public static function get_user_file_names_on_disk()
+    {
+        if (self::$user_file_names_on_disk !== null) {
+            return self::$user_file_names_on_disk;
+        }
+
+        $names = [];
+
+        foreach ((array) glob(self::get_user_files_dir() . '/*') as $path) {
+            if (is_file($path)) {
+                $names[] = wp_basename($path);
+            }
+        }
+
+        self::$user_file_names_on_disk = $names;
+
+        return $names;
+    }
+
+    /**
+     * Forgets the cached directory listing.
+     *
+     * Deleting a file mid-request invalidates it, so delete_user_file() clears it. Tests that
+     * write files between assertions need it for the same reason.
+     *
+     * @return void
+     */
+    public static function forget_user_file_names_on_disk()
+    {
+        self::$user_file_names_on_disk = null;
+    }
+
+    /**
+     * Returns the names of the user files a stored meta value points at.
+     *
+     * Compares against the files on disk instead of parsing URLs out of the value, so the match
+     * holds whatever surrounds them. A deleted file therefore yields nothing, which suits
+     * deciding a file's fate but not a row's -- use is_user_file_url() for that.
+     *
+     * @param  mixed $value The stored meta value.
+     * @return array The file names the value refers to.
+     */
+    public static function extract_user_file_names($value)
+    {
+        if (!is_string($value) || trim($value) === '') {
+            return [];
+        }
+
+        $fragment = self::get_user_files_path_fragment();
+
+        if (strpos($value, $fragment) === false) {
+            return [];
+        }
+
+        $names = [];
+
+        foreach (self::get_user_file_names_on_disk() as $name) {
+            if (strpos($value, $fragment . $name) !== false) {
+                $names[] = $name;
+            }
+        }
+
+        return $names;
+    }
+
+    /**
+     * Checks whether a stored value is a user file URL and nothing else.
+     *
+     * Decides whether a meta row is ours to remove: one holding just the URL, not one embedding
+     * it in other data. Judged from the string, never the directory, so a row whose file has
+     * already gone is still cleared.
+     *
+     * @param  mixed $value The stored meta value.
+     * @return boolean
+     */
+    public static function is_user_file_url($value)
+    {
+        if (!is_string($value)) {
+            return false;
+        }
+
+        $value = trim($value);
+
+        // Surrounding prose, or the separators a serialized value puts around its strings,
+        // both mean the URL is not the whole of this row.
+        if ($value === '' || preg_match('#\s#', $value) === 1) {
+            return false;
+        }
+
+        $fragment = self::get_user_files_path_fragment();
+        $position = strrpos($value, $fragment);
+
+        if ($position === false) {
+            return false;
+        }
+
+        $after = substr($value, $position + strlen($fragment));
+
+        if ($after === '' || strpos($after, '/') !== false) {
+            return false;
+        }
+
+        return strpbrk($after, '"\'\\<>') === false;
+    }
+
+    /**
+     * Returns the absolute path of the directory holding files uploaded through file custom fields.
+     *
+     * Derived from get_upload_dir() so the location is only ever declared in one place.
+     *
+     * @return string
+     */
+    public static function get_user_files_dir()
+    {
+        $dir = self::get_upload_dir(wp_get_upload_dir());
+
+        return untrailingslashit($dir['path']);
+    }
+
+    /**
+     * Returns the URL of the directory holding files uploaded through file custom fields.
+     *
+     * @return string
+     */
+    public static function get_user_files_url()
+    {
+        $dir = self::get_upload_dir(wp_get_upload_dir());
+
+        return untrailingslashit($dir['url']);
+    }
+
+    /**
+     * Derives the file name a stored URL points at.
+     *
+     * Taking only the name keeps a tampered value inside the directory, and makes the name a
+     * file's whole identity: two URLs sharing it mean the same file.
+     *
+     * @param  mixed $url The stored file URL.
+     * @return string|false The file name, or false when the URL doesn't name one.
+     */
+    private static function get_user_file_name($url)
+    {
+        if (!is_string($url) || trim($url) === '') {
+            return false;
+        }
+
+        $path = wp_parse_url(trim($url), PHP_URL_PATH);
+
+        if (empty($path)) {
+            return false;
+        }
+
+        $filename = wp_basename(rawurldecode($path));
+
+        if ($filename === '' || $filename === '.' || $filename === '..') {
+            return false;
+        }
+
+        return $filename;
+    }
+
+    /**
+     * Resolves an uploaded file URL to its absolute path on disk.
+     *
+     * Only files that really live inside the user files directory resolve, so the return value
+     * is always safe to hand to wp_delete_file().
+     *
+     * @param  mixed $url The stored file URL.
+     * @return string|false The absolute path, or false when the URL doesn't resolve to a file there.
+     */
+    public static function get_user_file_path($url)
+    {
+        $filename = self::get_user_file_name($url);
+
+        if ($filename === false) {
+            return false;
+        }
+
+        $dir       = self::get_user_files_dir();
+        $file_path = $dir . '/' . $filename;
+
+        if (!file_exists($file_path) || !is_file($file_path)) {
+            return false;
+        }
+
+        // Guard against a symlink resolving out of the directory.
+        $real_dir  = realpath($dir);
+        $real_file = realpath($file_path);
+
+        if ($real_dir === false || $real_file === false) {
+            return false;
+        }
+
+        if (strpos($real_file, untrailingslashit($real_dir) . DIRECTORY_SEPARATOR) !== 0) {
+            return false;
+        }
+
+        return $real_file;
     }
 
     /**
@@ -613,17 +899,135 @@ class MeprUsersHelper
      */
     public static function uploaded_file_exists($url)
     {
-        if (empty(trim($url)) || false === wp_http_validate_url($url)) {
+        if (!is_string($url) || trim($url) === '' || false === wp_http_validate_url($url)) {
             return false;
         }
 
-        $path      = wp_parse_url($url, PHP_URL_PATH);
-        $filename  = pathinfo($path, PATHINFO_FILENAME);
-        $extension = pathinfo($path, PATHINFO_EXTENSION);
+        return false !== self::get_user_file_path($url);
+    }
 
-        $upload_dir = wp_get_upload_dir();
-        $file_path  = $upload_dir['basedir'] . '/mepr/userfiles/' . $filename . '.' . $extension;
+    /**
+     * Checks whether a file is still pointed at by user meta outside of the given slot.
+     *
+     * Matches on file name and directory fragment, not the whole URL, so a row left with a
+     * different host or prefix still counts. An import can point several users at one file.
+     *
+     * @param  string  $url        The file URL.
+     * @param  integer $user_id    The user whose meta is being cleared.
+     * @param  string  $meta_key   The custom field key being cleared.
+     * @param  boolean $whole_user Whether all of this user's rows are going, in which case none
+     *                             of them should keep the file alive.
+     * @return boolean
+     */
+    public static function user_file_has_other_references($url, $user_id = 0, $meta_key = '', $whole_user = false)
+    {
+        global $wpdb;
 
-        return file_exists($file_path) && is_file($file_path);
+        $filename = self::get_user_file_name($url);
+
+        if ($filename === false) {
+            return false;
+        }
+
+        // Unindexed, so this is a scan. LIMIT 1 would be wrong: the first row the pattern hits
+        // may be a similar name, and stopping there would miss a real reference further down.
+        $pattern = '%' . $wpdb->esc_like($filename) . '%';
+
+        if ($whole_user) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $candidates = $wpdb->get_col(
+                $wpdb->prepare(
+                    "SELECT meta_value FROM {$wpdb->usermeta} WHERE meta_value LIKE %s AND user_id <> %d",
+                    $pattern,
+                    (int) $user_id
+                )
+            );
+        } else {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $candidates = $wpdb->get_col(
+                $wpdb->prepare(
+                    "SELECT meta_value FROM {$wpdb->usermeta} WHERE meta_value LIKE %s AND NOT (user_id = %d AND meta_key = %s)",
+                    $pattern,
+                    (int) $user_id,
+                    $meta_key
+                )
+            );
+        }
+
+        $embedded = self::get_user_files_path_fragment() . $filename;
+
+        foreach ((array) $candidates as $candidate) {
+            if (self::get_user_file_name($candidate) === $filename) {
+                return true;
+            }
+
+            if (strpos((string) $candidate, $embedded) !== false) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Returns the meta rows of a single user that point into the user files directory.
+     *
+     * Scans every row, not just the fields configured now, so a file left by a removed field is
+     * still found; the lookup uses the indexed user_id. Rows come back whether or not their
+     * files survive.
+     *
+     * @param  integer $user_id The user.
+     * @return array Row objects carrying meta_key and meta_value.
+     */
+    public static function get_user_file_meta_rows($user_id)
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT meta_key, meta_value FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_value LIKE %s",
+                (int) $user_id,
+                '%' . $wpdb->esc_like(self::get_user_files_path_fragment()) . '%'
+            )
+        );
+
+        return (array) $rows;
+    }
+
+    /**
+     * Deletes a file uploaded through a file custom field.
+     *
+     * Return false from the mepr_delete_user_file filter to keep the file on disk instead.
+     *
+     * @param  mixed   $url        The stored file URL.
+     * @param  integer $user_id    The user the file belonged to.
+     * @param  string  $meta_key   The custom field key the file was stored in.
+     * @param  boolean $whole_user True when everything this user holds is going; see
+     *                             user_file_has_other_references().
+     * @return boolean True when the file was removed from disk.
+     */
+    public static function delete_user_file($url, $user_id = 0, $meta_key = '', $whole_user = false)
+    {
+        if (!MeprHooks::apply_filters('mepr_delete_user_file', true, $url, $user_id, $meta_key)) {
+            return false;
+        }
+
+        $file_path = self::get_user_file_path($url);
+
+        if ($file_path === false) {
+            return false;
+        }
+
+        if (self::user_file_has_other_references($url, $user_id, $meta_key, $whole_user)) {
+            return false;
+        }
+
+        wp_delete_file($file_path);
+
+        // The listing the reference scans read is now out of date.
+        self::forget_user_file_names_on_disk();
+
+        return !file_exists($file_path);
     }
 }

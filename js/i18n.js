@@ -147,34 +147,6 @@ var mepr_ssl_geoip_services = {
     used:   false,
     type:   'jsonp',
   },
-  //telize: { //TELIZE SHUT DOWN IN 2015
-  //  url:    'https://www.telize.com/geoip',
-  //  cindex: 'country_code',
-  //  sindex: 'region_code',
-  //  used: false,
-  //  type: 'json',
-  //},
-  //geoplugin: {
-  //  url:    'http://www.geoplugin.net/json.gp?jsoncallback=?',
-  //  cindex: 'geoplugin_countryCode',
-  //  sindex: 'geoplugin_regionCode',
-  //  used: false,
-  //  type: 'jsonp',
-  //},
-  //'ip-api': {
-  //  url:    'http://ip-api.com/json/?callback=?',
-  //  cindex: 'countryCode',
-  //  sindex: 'region',
-  //  used: false,
-  //  type: 'jsonp',
-  //},
-  //freegeoip: { //Dead - needs to use https://ipstack.com/ now
-  //  url:    'https://freegeoip.net/json/',
-  //  cindex: 'country_code',
-  //  sindex: 'region_code',
-  //  used: false,
-  //  type: 'json',
-  //}
 };
 
 var mepr_locate = function(source_key) { (function($) {
@@ -182,7 +154,7 @@ var mepr_locate = function(source_key) { (function($) {
     source_key = 'caseproof'; // default
   }
 
-  source = mepr_ssl_geoip_services[source_key];
+  var source = mepr_ssl_geoip_services[source_key];
 
   // If we've already used this source then assume we're out of choices
   if(source.used===true) {

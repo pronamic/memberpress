@@ -1,14 +1,32 @@
 <?php
 
+use MemberPress\GroundLevel\Container\Concerns\InjectsDependencies;
+
 if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
 /**
  * Generate a website "snapshot" to send to the MemberPress telemetry server.
+ *
+ * @property MemberPress\GroundLevel\Mothership\Credentials              $credentials
+ * @property MemberPress\GroundLevel\Mothership\AbstractPluginConnection $plugin
  */
 class MeprUsage
 {
+    use InjectsDependencies;
+
+    /**
+     * Defines the dependencies to be injected.
+     */
+    protected function inject(): array
+    {
+        return [
+            'credentials' => MemberPress\GroundLevel\Mothership\Credentials::class,
+            'plugin'      => MemberPress\GroundLevel\Mothership\AbstractPluginConnection::class,
+        ];
+    }
+
     /**
      * Generates a unique site ID.
      *
@@ -69,8 +87,8 @@ class MeprUsage
             'db_provider'      => $this->get_database_provider(),
             'os'               => (function_exists('php_uname')) ? php_uname('s') : '',
             'webserver'        => isset($_SERVER['SERVER_SOFTWARE']) ? sanitize_text_field(wp_unslash($_SERVER['SERVER_SOFTWARE'])) : '',
-            'active_license'   => class_exists('MeprUpdateCtrl') && MeprUpdateCtrl::is_activated(),
-            'license_key'      => $mepr_options->mothership_license,
+            'active_license'   => $this->plugin->getLicenseActivationStatus(),
+            'license_key'      => $this->credentials->getLicenseKey(),
             'site_domain'      => MeprUtils::site_domain(),
             'edition'          => MEPR_EDITION,
             'all_users'        => MeprReports::get_total_wp_users_count(),
@@ -90,6 +108,10 @@ class MeprUsage
             'currency'         => $mepr_options->currency_code,
             'is_multisite'     => is_multisite(),
         ];
+
+        if (MeprOptions::cart_enabled()) {
+            $snap['product_types'] = $this->product_types();
+        }
 
         if (!empty($weekly_txn_stats)) {
             $snap['week_revenue']      = $weekly_txn_stats->complete_sum_total;
@@ -215,11 +237,54 @@ class MeprUsage
                 'custom_login_urls_enabled'  => (bool) $obj->custom_login_urls_enabled,
                 'custom_login_urls_default'  => !empty($obj->custom_login_urls_default),
                 'custom_login_urls'          => is_array($obj->custom_login_urls) && count($obj->custom_login_urls),
+                'product_type'               => $obj->stored_type(),
             // 'weekly_transactions' => $wpdb->get_var($mq),
             ];
         }
 
         return $memberships;
+    }
+
+    /**
+     * Published product counts keyed by currently offered type.
+     *
+     * Missing or blank type meta counts as membership. Types not in
+     * available_types() are omitted.
+     *
+     * @return array
+     */
+    private function product_types()
+    {
+        global $wpdb;
+
+        $counts = array_fill_keys(MeprProduct::available_types(), 0);
+
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT COALESCE(NULLIF(pm.meta_value, ''), %s) AS product_type, COUNT(*) AS total
+                 FROM %i AS p
+                 LEFT JOIN %i AS pm
+                   ON pm.post_id = p.ID AND pm.meta_key = %s
+                 WHERE p.post_type = %s AND p.post_status = %s
+                 GROUP BY COALESCE(NULLIF(pm.meta_value, ''), %s)",
+                MeprProduct::TYPE_MEMBERSHIP,
+                $wpdb->posts,
+                $wpdb->postmeta,
+                MeprProduct::$type_str,
+                MeprProduct::$cpt,
+                'publish',
+                MeprProduct::TYPE_MEMBERSHIP
+            )
+        );
+
+        foreach ((array) $rows as $row) {
+            $type = $row->product_type;
+            if (isset($counts[$type])) {
+                $counts[$type] += (int) $row->total;
+            }
+        }
+
+        return $counts;
     }
 
     /**
@@ -372,7 +437,7 @@ class MeprUsage
             'disable_mod_rewrite'                => $mepr_options->disable_mod_rewrite,
             'hide_admin_bar_menu'                => $mepr_options->hide_admin_bar_menu,
             'enable_wp_rest_api_protection'      => $mepr_options->enable_wp_rest_api_protection,
-            'asynchronous_emails'                => (bool) get_option('mp-bkg-email-jobs-enabled'),
+            'asynchronous_emails'                => (bool) get_option('mepr-bkg-email-jobs-enabled'),
             'calculate_taxes'                    => (bool) get_option('mepr_calculate_taxes'),
             'tax_calc_type'                      => (string) get_option('mepr_tax_calc_type'),
             'tax_calc_location'                  => (string) get_option('mepr_tax_calc_location'),
@@ -383,16 +448,19 @@ class MeprUsage
             'vat_enabled'                        => (bool) get_option('mepr_vat_enabled'),
             'vat_country'                        => (string) get_option('mepr_vat_country'),
             'vat_tax_businesses'                 => (bool) get_option('mepr_vat_tax_businesses'),
+            'cart_enabled'                       => (bool) MeprOptions::cart_enabled(),
+            'cart_orders_count'                  => (int) MeprOptions::cart_orders_count(),
+            'cart_default_on'                    => (string) get_option($mepr_options->cart_default_on_str, ''),
         ];
 
         $custom_fields = $mepr_options->custom_fields;
 
         if (is_array($custom_fields)) {
             foreach ($custom_fields as $custom_field) {
-                $options['custom_field_count']++;
+                ++$options['custom_field_count'];
 
                 if (isset($custom_field->field_type, $options["custom_field_{$custom_field->field_type}_count"])) {
-                    $options["custom_field_{$custom_field->field_type}_count"]++;
+                    ++$options["custom_field_{$custom_field->field_type}_count"];
                 }
             }
         }

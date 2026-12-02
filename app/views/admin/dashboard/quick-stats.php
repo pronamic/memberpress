@@ -4,8 +4,8 @@ if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
-$mepr_options   = MeprOptions::fetch();
-$images_url     = MEPR_IMAGES_URL . '/dashboard';
+$mepr_options = MeprOptions::fetch();
+$images_url   = MEPR_IMAGES_URL . '/dashboard';
 
 // Get stats from the dashboard helper.
 $mrr            = MeprDashboardHelper::get_mrr();
@@ -14,9 +14,9 @@ $churn_rate     = MeprDashboardHelper::get_churn_rate();
 $ltv            = MeprDashboardHelper::get_ltv();
 
 // Get trend indicators.
-$revenue_trend  = MeprDashboardHelper::get_trend('revenue');
-$members_trend  = MeprDashboardHelper::get_trend('members');
-$churn_trend    = MeprDashboardHelper::get_trend('churn');
+$revenue_trend = MeprDashboardHelper::get_trend('revenue');
+$members_trend = MeprDashboardHelper::get_trend('members');
+$churn_trend   = MeprDashboardHelper::get_trend('churn');
 
 // Inline SVG for trend icons (currentColor requires inline SVG).
 // phpcs:disable Generic.Files.LineLength.TooLong
@@ -41,7 +41,7 @@ $trend_down_svg = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" x
                 <span class="mepr-stat-value"><?php echo esc_html(MeprAppHelper::format_currency($mrr, true, false)); ?></span>
                 <?php if ($revenue_trend) : ?>
                     <span class="mepr-stat-trend trend-<?php echo esc_attr($revenue_trend['direction']); ?>">
-                        <?php echo $revenue_trend['direction'] === 'up' ? $trend_up_svg : $trend_down_svg; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                        <?php echo wp_kses($revenue_trend['direction'] === 'up' ? $trend_up_svg : $trend_down_svg, MeprAppHelper::kses_form_tags()); ?>
                         <?php echo esc_html($revenue_trend['percentage'] . '%'); ?>
                     </span>
                 <?php endif; ?>
@@ -58,7 +58,7 @@ $trend_down_svg = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" x
                 <span class="mepr-stat-value"><?php echo esc_html(number_format_i18n($active_members)); ?></span>
                 <?php if ($members_trend) : ?>
                     <span class="mepr-stat-trend trend-<?php echo esc_attr($members_trend['direction']); ?>">
-                        <?php echo $members_trend['direction'] === 'up' ? $trend_up_svg : $trend_down_svg; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                        <?php echo wp_kses($members_trend['direction'] === 'up' ? $trend_up_svg : $trend_down_svg, MeprAppHelper::kses_form_tags()); ?>
                         <?php echo esc_html($members_trend['value']); ?>
                     </span>
                 <?php endif; ?>
@@ -76,7 +76,7 @@ $trend_down_svg = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" x
                     <span class="mepr-stat-value"><?php echo esc_html(number_format_i18n($churn_rate, 1) . '%'); ?></span>
                     <?php if ($churn_trend) : ?>
                         <span class="mepr-stat-trend sentiment-<?php echo esc_attr($churn_trend['sentiment']); ?>">
-                            <?php echo $churn_trend['direction'] === 'up' ? $trend_up_svg : $trend_down_svg; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                            <?php echo wp_kses($churn_trend['direction'] === 'up' ? $trend_up_svg : $trend_down_svg, MeprAppHelper::kses_form_tags()); ?>
                             <?php echo esc_html($churn_trend['percentage'] . '%'); ?>
                         </span>
                     <?php endif; ?>

@@ -106,17 +106,17 @@ class MeprActiveInactiveHooksCtrl extends MeprBaseCtrl
             $wpdb->flush();
         }
 
-        $query = $wpdb->prepare(
-            "SELECT count(*) FROM {$wpdb->prefix}mepr_transactions WHERE user_id = %d AND product_id = %d AND status IN (%s, %s) AND (expires_at >= %s OR expires_at = %s)",
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $active_on_membership = $wpdb->get_var($wpdb->prepare(
+            'SELECT count(*) FROM %i WHERE user_id = %d AND product_id = %d AND status IN (%s, %s) AND (expires_at >= %s OR expires_at = %s)',
+            MeprDb::fetch()->transactions,
             $txn->user_id,
             $txn->product_id,
             MeprTransaction::$complete_str,
             MeprTransaction::$confirmed_str,
             MeprUtils::db_now(),
             MeprUtils::db_lifetime()
-        );
-
-        $active_on_membership = $wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
+        ));
 
         if ($active_on_membership) {
             MeprHooks::do_action('mepr_account_is_active', $txn);

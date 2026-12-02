@@ -18,14 +18,15 @@
         'membership-stripe-tax-code',
         __('Stripe Tax Category', 'memberpress'),
         sprintf(
-        // Translators: %1$s: br tag, %2$s: open strong tag, %3$s: close strong tag, %4$s: open link tag, %5$s: close link tag.
-            __('Set the Stripe tax category for this membership.%1$s%1$sThe %2$sDefault tax category%3$s will use the default tax category from the %4$sStripe tax settings%5$s.%1$s%1$sSelect %2$sCustom%3$s to be able to enter a %6$scustom tax category%5$s.', 'memberpress'),
+        // Translators: %1$s: br tag, %2$s: open strong tag, %3$s: close strong tag, %4$s: open link tag, %5$s: close link tag, %6$s: open link tag, %7$s: product noun (lowercase).
+            __('Set the Stripe tax category for this %7$s.%1$s%1$sThe %2$sDefault tax category%3$s will use the default tax category from the %4$sStripe tax settings%5$s.%1$s%1$sSelect %2$sCustom%3$s to be able to enter a %6$scustom tax category%5$s.', 'memberpress'),
             '<br>',
             '<strong>',
             '</strong>',
             '<a href="https://dashboard.stripe.com/settings/tax" target="_blank">',
             '</a>',
-            '<a href="https://stripe.com/docs/tax/tax-categories" target="_blank">'
+            '<a href="https://stripe.com/docs/tax/tax-categories" target="_blank">',
+            strtolower(MeprProduct::singular_label())
         )
     );
     ?>

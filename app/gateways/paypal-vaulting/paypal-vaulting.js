@@ -26,6 +26,22 @@ class MeprPayPalVaultingForm {
     static googlePaySDKPromise = null;
 
     /**
+     * Get the payment source an order should be created with for a button's funding source.
+     *
+     * A Buttons click is a PayPal-hosted flow whatever the button is labelled. PayPal collects
+     * the payment details itself, wraps a guest card in a PayPal account, and returns a `paypal`
+     * payment source, so Card, Pay Later and Credit all order as `paypal`. A `card` payment source
+     * belongs to the card fields integration, where the details are collected on the site. Venmo,
+     * Apple Pay and Google Pay have payment sources of their own.
+     *
+     * @param {string} fundingSource The funding source of the button that was clicked.
+     * @return {string} The payment source to create the order with.
+     */
+    static paymentSourceFor(fundingSource) {
+        return ['card', 'paylater', 'credit'].includes(fundingSource) ? 'paypal' : fundingSource;
+    }
+
+    /**
      * Check if the current browser supports Apple Pay.
      *
      * @return {boolean} True if browser supports Apple Pay.
@@ -45,6 +61,23 @@ class MeprPayPalVaultingForm {
      */
     static isGooglePaySupported() {
         return typeof google !== 'undefined' && google.payments && typeof google.payments.api !== 'undefined';
+    }
+
+    /**
+     * Build the result that shows an error in the Google Pay sheet and keeps it open.
+     *
+     * @param {string} message The error message shown in the sheet.
+     * @return {Object} The Google Pay payment authorization result.
+     */
+    static googlePayError(message) {
+        return {
+            transactionState: 'ERROR',
+            error: {
+                reason: 'OTHER_ERROR',
+                message: message,
+                intent: 'PAYMENT_AUTHORIZATION',
+            },
+        };
     }
 
     /**
@@ -91,6 +124,8 @@ class MeprPayPalVaultingForm {
         this.type = form.classList.contains('mepr-signup-form') ? 'signup' : form.dataset.type;
         this.paymentMethods = [];
         this.submitting = false;
+        this.checkoutTokens = {};
+        this.cardFieldsError = null;
         this.initPaymentMethods();
     }
 
@@ -147,6 +182,7 @@ class MeprPayPalVaultingForm {
                     element,
                     paypal,
                     baseConfig, // Store base config for rebuilding.
+                    sdkOptions, // The exact server options this form mounted.
                     intent,
                     vault,
                     amount,
@@ -174,6 +210,7 @@ class MeprPayPalVaultingForm {
                 }
             } catch (e) {
                 console.error('Failed to initialize PayPal payment method.', e);
+                this.setPayPalError(element, MeprPayPalVaultingGateway.payment_methods_failed);
             }
         });
     }
@@ -208,6 +245,96 @@ class MeprPayPalVaultingForm {
     }
 
     /**
+     * Get the funding sources to render buttons for, in display order.
+     *
+     * The buttons the merchant has switched on come from the container's data attribute, since
+     * those settings hold for the life of the page. Whether the order needs a vaulted payment
+     * method does not: an order bump can add a subscription after the page has rendered, so the
+     * card button is filtered here, where the current value lives. That button hands the buyer to
+     * a PayPal-hosted flow which saves a PayPal account rather than the card they typed, so it has
+     * no place on a checkout that needs a payment method saved for future billing.
+     *
+     * A checkout needs one in either of two states: there is nothing to capture and the method is
+     * saved through a setup token, which the absent intent selects, or the order vaults as it
+     * captures, which the vault option marks.
+     *
+     * Each source is still gated on isEligible() when its button is built, which accounts for the
+     * buyer's locale and the merchant's own eligibility.
+     *
+     * @param {Object} paymentMethod The payment method object.
+     * @param {HTMLElement} buttonsElement The container the buttons render into.
+     * @return {Array<string>} The funding sources to render, in order.
+     * @throws {Error} If the container does not carry a usable list.
+     */
+    fundingSourcesFor(paymentMethod, buttonsElement) {
+        const attribute = buttonsElement.dataset.fundingSources;
+
+        if (!attribute) {
+            throw new Error('PayPal funding sources are missing from the checkout.');
+        }
+
+        const fundingSources = JSON.parse(attribute);
+
+        if (!Array.isArray(fundingSources)) {
+            throw new Error('PayPal funding sources are not a list.');
+        }
+
+        const savesPaymentMethod = paymentMethod.intent !== 'capture' || paymentMethod.vault === true;
+
+        return fundingSources.filter(
+            fundingSource => !(savesPaymentMethod && fundingSource === paymentMethod.paypal.FUNDING.CARD)
+        );
+    }
+
+    /**
+     * Build the Buttons configuration for a single funding source.
+     *
+     * @param {Object} paymentMethod The payment method object.
+     * @param {string} fundingSource The funding source this instance renders.
+     * @return {Object} The configuration for paypal.Buttons().
+     */
+    buttonsConfigFor(paymentMethod, fundingSource) {
+        const config = {
+            fundingSource,
+            style: {
+                height: MeprPayPalVaultingGateway.button_height,
+            },
+            onClick: (data, actions) => {
+                // Returning nothing lets the SDK proceed, so a click arriving while another
+                // button's flow is open has to be rejected explicitly.
+                if (this.submitting) {
+                    return actions.reject();
+                }
+
+                this.submitting = true;
+                this.showLoadingState();
+
+                return actions.resolve();
+            },
+            onError: err => this.onError(err),
+            onCancel: () => this.onCancel()
+        };
+
+        // App Switch hands off to the PayPal app, so it belongs to the PayPal button alone.
+        if (fundingSource === paymentMethod.paypal.FUNDING.PAYPAL) {
+            config.appSwitchWhenAvailable = true;
+        }
+
+        const paymentSource = MeprPayPalVaultingForm.paymentSourceFor(fundingSource);
+
+        // Choose the callback based on intent.
+        if (paymentMethod.intent === 'capture') {
+            config.createOrder = () => this.processPaymentForm(paymentSource);
+            config.onApprove = data => this.completePayPalTransaction(data.orderID, 'payment', paymentMethod, paymentSource);
+        } else {
+            config.createVaultSetupToken = () => this.processPaymentForm(paymentSource);
+            config.onApprove = data => this.completePayPalTransaction(data.vaultSetupToken, 'setup', paymentMethod, paymentSource);
+        }
+
+        return config;
+    }
+
+    /**
      * Render buttons and card fields for a payment method.
      *
      * @param {Object} paymentMethod The payment method object.
@@ -220,41 +347,25 @@ class MeprPayPalVaultingForm {
         const buttonsElement = element.querySelector('.mepr-paypal-vaulting-buttons');
 
         if (buttonsElement && paypal.Buttons) {
-            const buttonsConfig = {
-                style: {
-                    height: MeprPayPalVaultingGateway.button_height,
-                },
-                appSwitchWhenAvailable: true,  // Enable App Switch for eligible transactions.
-                onClick: data => {
-                    if (this.submitting) {
-                        return;
-                    }
-                    paymentMethod.fundingSource = data.fundingSource;
-                    this.submitting = true;
-                    this.showLoadingState();
-                },
-                onError: err => this.onError(err),
-                onCancel: data => this.onCancel(data)
-            };
+            const rendered = [];
 
-            // Choose the callback based on intent.
-            if (paymentMethod.intent === 'capture') {
-                buttonsConfig.createOrder = () => this.processPaymentForm();
-                buttonsConfig.onApprove = data => this.completePayPalTransaction(data.orderID, 'payment', paymentMethod);
-            } else {
-                buttonsConfig.createVaultSetupToken = () => this.processPaymentForm();
-                buttonsConfig.onApprove = data => this.completePayPalTransaction(data.vaultSetupToken, 'setup', paymentMethod);
-            }
+            // One instance per funding source, so the checkout offers what this integration
+            // supports rather than whatever PayPal decides is eligible.
+            for (const fundingSource of this.fundingSourcesFor(paymentMethod, buttonsElement)) {
+                const buttons = paypal.Buttons(this.buttonsConfigFor(paymentMethod, fundingSource));
 
-            const buttons = paypal.Buttons(buttonsConfig);
+                if (!buttons.isEligible()) {
+                    continue;
+                }
 
-            if (buttons.isEligible()) {
-                // Check if we're returning from App Switch.
-                // PayPal's hasReturned() automatically detects this.
-                if (paymentMethod.intent === 'capture' && buttons.hasReturned && buttons.hasReturned()) {
-                    // App Switch always uses PayPal funding source.
-                    paymentMethod.fundingSource = 'paypal';
+                // Check if we're returning from App Switch, which only ever hands back through
+                // the PayPal button. PayPal's hasReturned() automatically detects this.
+                const isAppSwitchReturn = fundingSource === paypal.FUNDING.PAYPAL &&
+                                          paymentMethod.intent === 'capture' &&
+                                          buttons.hasReturned &&
+                                          buttons.hasReturned();
 
+                if (isAppSwitchReturn) {
                     // For signup forms, ensure this payment method is selected before resuming.
                     if (this.type === 'signup') {
                         const radioButton = this.form.querySelector(`input[name="mepr_payment_method"][value="${paymentMethod.id}"]`);
@@ -280,7 +391,11 @@ class MeprPayPalVaultingForm {
                     await buttons.render(buttonsElement);
                 }
 
-                paymentMethod.buttons = buttons;  // Store for cleanup.
+                rendered.push(buttons);
+            }
+
+            if (rendered.length > 0) {
+                paymentMethod.buttons = rendered;  // Store for cleanup.
 
                 // Render Apple Pay button (into same container) if enabled and browser supports it.
                 // Note: Apple Pay only supports payments (intent=capture), not free trials (setup tokens only).
@@ -311,17 +426,17 @@ class MeprPayPalVaultingForm {
         if (cardFieldsContainer && paypal.CardFields) {
             const cardFieldsConfig = {
                 onError: err => this.onError(err),
-                onCancel: () => this.onCancel(),
+                onCancel: () => this.showVerificationIncomplete(paymentMethod),
                 style: MeprPayPalVaultingGateway.card_field_style,
             };
 
             // Choose the callback based on intent.
             if (paymentMethod.intent === 'capture') {
-                cardFieldsConfig.createOrder = () => this.processPaymentForm();
-                cardFieldsConfig.onApprove = data => this.completePayPalTransaction(data.orderID, 'payment', paymentMethod);
+                cardFieldsConfig.createOrder = () => this.processCardFieldsForm();
+                cardFieldsConfig.onApprove = data => this.completeCardFieldsTransaction(data.orderID, 'payment', paymentMethod, data.liabilityShift);
             } else {
-                cardFieldsConfig.createVaultSetupToken = () => this.processPaymentForm();
-                cardFieldsConfig.onApprove = data => this.completePayPalTransaction(data.vaultSetupToken, 'setup', paymentMethod);
+                cardFieldsConfig.createVaultSetupToken = () => this.processCardFieldsForm();
+                cardFieldsConfig.onApprove = data => this.completeCardFieldsTransaction(data.vaultSetupToken, 'setup', paymentMethod, data.liabilityShift);
             }
 
             const cardFields = paypal.CardFields(cardFieldsConfig);
@@ -349,8 +464,32 @@ class MeprPayPalVaultingForm {
                 paymentMethod.numberField = numberField;
                 paymentMethod.expiryField = expiryField;
                 paymentMethod.cvvField = cvvField;
+
+                this.toggleCardFields(paymentMethod, false);
+            } else {
+                // PayPal reports the merchant ineligible for card fields, which needs an approval
+                // separate from the rest of the integration, so nothing can mount in them. Hide
+                // the empty form and its separator instead of leaving a gap on the checkout.
+                this.toggleCardFields(paymentMethod, true);
             }
         }
+    }
+
+    /**
+     * Show or hide the card field section and the separator above it.
+     *
+     * @param {Object} paymentMethod The payment method object.
+     * @param {boolean} hidden Whether the section is hidden.
+     * @return {void}
+     */
+    toggleCardFields(paymentMethod, hidden) {
+        ['.mepr-paypal-vaulting-or', '.mepr-paypal-vaulting-card-fields'].forEach(selector => {
+            const section = paymentMethod.element.querySelector(selector);
+
+            if (section) {
+                section.style.display = hidden ? 'none' : '';
+            }
+        });
     }
 
     /**
@@ -407,7 +546,7 @@ class MeprPayPalVaultingForm {
                 await this.handleApplePaySession(paymentMethod, applePay, applePayConfig);
             } catch (error) {
                 console.error('[Apple Pay] Payment error:', error);
-                this.setPayPalError(element, error.message || 'An error occurred with Apple Pay.');
+                this.setPayPalError(element, error?.message || MeprPayPalVaultingGateway.payment_failed);
                 this.allowResubmission();
             }
         });
@@ -427,7 +566,6 @@ class MeprPayPalVaultingForm {
      * @return {Promise<void>}
      */
     async handleApplePaySession(paymentMethod, applePay, applePayConfig) {
-        paymentMethod.fundingSource = 'apple_pay';
         this.submitting = true;
         this.showLoadingState();
 
@@ -491,11 +629,16 @@ class MeprPayPalVaultingForm {
             }
         };
 
+        let authorized = false;
+
         // Handle payment authorization.
         session.onpaymentauthorized = async (event) => {
+            authorized = true;
+            let status = ApplePaySession.STATUS_FAILURE;
+
             try {
                 // Create an order.
-                const orderId = await this.processPaymentForm();
+                const orderId = await this.processPaymentForm('apple_pay');
 
                 // Confirm the order with PayPal.
                 await applePay.confirmOrder({
@@ -505,20 +648,32 @@ class MeprPayPalVaultingForm {
                 });
 
                 // Complete transaction (Apple Pay only supports capture intent).
-                await this.completePayPalTransaction(orderId, 'payment', paymentMethod);
+                const completionError = await this.completePayPalTransaction(orderId, 'payment', paymentMethod, 'apple_pay');
 
-                session.completePayment(ApplePaySession.STATUS_SUCCESS);
+                if (!completionError) {
+                    status = ApplePaySession.STATUS_SUCCESS;
+                }
             } catch (error) {
                 console.error('[Apple Pay] Payment failed:', error);
-                session.completePayment(ApplePaySession.STATUS_FAILURE);
+                // An empty message means the page already shows the validation errors.
+                this.setPayPalError(paymentMethod.element, error?.message ?? MeprPayPalVaultingGateway.payment_failed);
                 this.allowResubmission();
-                throw error;
+            }
+
+            // Either status closes the sheet. Apple closes it by itself after its 30-second limit, and this call then throws.
+            try {
+                session.completePayment(status);
+            } catch (error) {
+                console.warn('[Apple Pay] The payment sheet had already closed:', error);
             }
         };
 
-        // Handle cancellation.
+        // Handle cancellation. Apple also cancels the session when its 30-second limit passes while an
+        // authorized payment is still being completed; that payment's handler then releases the form or redirects.
         session.oncancel = () => {
-            this.allowResubmission();
+            if (!authorized) {
+                this.allowResubmission();
+            }
         };
 
         // Start the session immediately (synchronously in user gesture handler).
@@ -633,7 +788,6 @@ class MeprPayPalVaultingForm {
             return;
         }
 
-        paymentMethod.fundingSource = 'google_pay';
         this.submitting = true;
         this.showLoadingState();
 
@@ -660,9 +814,9 @@ class MeprPayPalVaultingForm {
             await googlePaymentsClient.loadPaymentData(paymentDataRequest);
         } catch (error) {
             // Only show an error if the user didn't cancel.
-            if (error.statusCode !== 'CANCELED') {
+            if (error?.statusCode !== 'CANCELED') {
                 console.error('[Google Pay] Payment failed:', error);
-                this.setPayPalError(element, error.message || 'An error occurred with Google Pay.');
+                this.setPayPalError(element, error?.message || MeprPayPalVaultingGateway.payment_failed);
             }
 
             this.allowResubmission();
@@ -680,9 +834,13 @@ class MeprPayPalVaultingForm {
     async onGooglePaymentAuthorized(paymentMethod, paymentData) {
         const { element, googlePay } = paymentMethod;
 
+        // The sheet stays open after an error and can authorize again, so lock the form for each attempt.
+        this.submitting = true;
+        this.showLoadingState();
+
         try {
             // Create an order on the backend.
-            const orderId = await this.processPaymentForm();
+            const orderId = await this.processPaymentForm('google_pay');
 
             // Confirm the order with PayPal using Google Pay payment method data.
             const confirmResult = await googlePay.confirmOrder({
@@ -690,36 +848,71 @@ class MeprPayPalVaultingForm {
                 paymentMethodData: paymentData.paymentMethodData,
             });
 
-            // Check if 3D Secure authentication is required.
-            if (confirmResult.status === 'PAYER_ACTION_REQUIRED') {
-                await googlePay.initiatePayerAction({ orderId: orderId });
+            // The 3D Secure challenge can only open once the Google Pay sheet has
+            // closed, and the sheet stays open until this callback resolves. Close
+            // the sheet and run the challenge and completion on the page.
+            if (confirmResult?.status === 'PAYER_ACTION_REQUIRED') {
+                void this.completeGooglePayThreeDSecure(paymentMethod, orderId);
+                return { transactionState: 'SUCCESS' };
             }
 
-            // Complete the transaction.
-            await this.completePayPalTransaction(orderId, 'payment', paymentMethod);
+            // Complete the transaction, showing the page's error in the sheet if it fails.
+            const completionError = await this.completePayPalTransaction(orderId, 'payment', paymentMethod, 'google_pay');
+
+            if (completionError) {
+                return MeprPayPalVaultingForm.googlePayError(completionError);
+            }
 
             return { transactionState: 'SUCCESS' };
         } catch (error) {
+            // An empty message means the page already shows the validation errors; the sheet still needs one.
             console.error('[Google Pay] Payment authorization failed:', error);
-            this.setPayPalError(element, error.message || 'An error occurred with Google Pay.');
+            this.setPayPalError(element, error?.message ?? MeprPayPalVaultingGateway.payment_failed);
             this.allowResubmission();
-            return {
-                transactionState: 'ERROR',
-                error: {
-                    intent: 'PAYMENT_AUTHORIZATION',
-                    message: error.message || 'An error occurred with Google Pay.',
-                },
-            };
+            return MeprPayPalVaultingForm.googlePayError(error?.message || MeprPayPalVaultingGateway.payment_failed);
         }
+    }
+
+    /**
+     * Run the Google Pay 3D Secure challenge on the page, then complete the transaction.
+     * The Google Pay sheet is closed by then, so the page reports the outcome.
+     *
+     * The challenge resolves with a liability shift of 'UNKNOWN' when the buyer
+     * closes or cancels it or it errors, and 'NO' when the enrolled card failed
+     * or was refused authentication. Any other result, including none,
+     * completes the payment.
+     *
+     * @param {Object} paymentMethod The payment method object.
+     * @param {string} orderId The PayPal order ID.
+     * @return {Promise<void>}
+     */
+    async completeGooglePayThreeDSecure(paymentMethod, orderId) {
+        let canComplete;
+
+        try {
+            const result = await paymentMethod.googlePay.initiatePayerAction({ orderId: orderId });
+            canComplete = !['UNKNOWN', 'NO'].includes(result?.liabilityShift);
+        } catch (error) {
+            console.error('[Google Pay] 3D Secure authentication failed:', error);
+            canComplete = false;
+        }
+
+        if (!canComplete) {
+            this.showVerificationIncomplete(paymentMethod);
+            return;
+        }
+
+        await this.completePayPalTransaction(orderId, 'payment', paymentMethod, 'google_pay');
     }
 
     /**
      * Process the payment form submission.
      * The backend determines whether to create an order or setup token based on payment amount.
      *
+     * @param {string} paymentSource The payment source the order is created with.
      * @return {Promise<string>} A promise that resolves to the order ID or setup token ID.
      */
-    async processPaymentForm() {
+    async processPaymentForm(paymentSource) {
         const selectedPaymentMethod = this.getSelectedPaymentMethod();
 
         if (!selectedPaymentMethod) {
@@ -734,7 +927,16 @@ class MeprPayPalVaultingForm {
         // Add action based on the form type.
         formData.append('action', 'mepr_process_' + this.type + '_form');
         formData.append('mepr_current_url', document.location.href);
-        formData.append('mepr_paypal_payment_method', selectedPaymentMethod.fundingSource);
+        formData.append('mepr_paypal_payment_method', paymentSource);
+
+        // Report the SDK options this form mounted (minus the wallet-sheet
+        // config), so the server can reject a submission whose checkout
+        // state has changed.
+        if (selectedPaymentMethod.sdkOptions) {
+            const sdkContext = { ...selectedPaymentMethod.sdkOptions };
+            delete sdkContext.recurringPaymentRequest;
+            formData.append('mepr_paypal_sdk_context', JSON.stringify(sdkContext));
+        }
 
         // We don't want to hit our non-Ajax routes for processing the signup or payment forms.
         formData.delete('mepr_process_signup_form');
@@ -753,6 +955,8 @@ class MeprPayPalVaultingForm {
             throw new Error(MeprPayPalVaultingGateway.request_failed);
         }
 
+        jQuery(document).trigger('meprNonceHeaders', [response.headers]);
+
         let data;
         try {
             data = await response.json();
@@ -761,12 +965,23 @@ class MeprPayPalVaultingForm {
         }
 
         if (data.success) {
-            return data.data;
+            // Keep the checkout token for the completion request, keyed by the
+            // order ID/setup token ID so concurrent payment flows on the same
+            // form can't clobber each other's tokens, and hand the PayPal SDK
+            // the bare ID string it expects.
+            this.checkoutTokens[data.data.id] = data.data.checkout_token;
+            return data.data.id;
         }
 
         // Handle errors.
         if (data.data) {
-            if (data.data.errors) {
+            if (data.data.checkout_state_changed) {
+                // Force a checkout-state refresh, which updates the invoice,
+                // the price string, and the PayPal buttons together, so the
+                // user can re-confirm the payment with the correct terms.
+                jQuery(this.form).trigger('meprUpdateCheckoutState', [true]);
+                throw new Error(MeprPayPalVaultingGateway.checkout_state_changed);
+            } else if (data.data.errors) {
                 this.handleValidationErrors(data.data.errors);
                 // Throw with an empty message because errors are already displayed by handleValidationErrors().
                 // The onError callback will skip showing a duplicate error when the message is empty.
@@ -780,20 +995,62 @@ class MeprPayPalVaultingForm {
     }
 
     /**
+     * Process the payment form for a card fields submission.
+     * Keeps the error so handleSubmit() can show it, since the card fields reject
+     * submit() with an error of their own that does not carry it.
+     *
+     * @return {Promise<string>} A promise that resolves to the order ID or setup token ID.
+     */
+    async processCardFieldsForm() {
+        try {
+            return await this.processPaymentForm('card');
+        } catch (error) {
+            this.cardFieldsError = error;
+            throw error;
+        }
+    }
+
+    /**
+     * Get the checkout token that authorizes completing the given transaction.
+     *
+     * The token is normally captured from the create-order response, keyed by
+     * the order ID/setup token ID. After a PayPal App Switch round trip the
+     * page reloads and those in-memory values are lost, so fall back to the
+     * token on the return URL, then to the hidden field of the two-page
+     * checkout payment form.
+     *
+     * @param {string} id The PayPal order ID or setup token ID being completed.
+     * @return {string} The checkout token, or an empty string if unavailable.
+     */
+    getCheckoutToken(id) {
+        // The URL and form-field fallbacks are intentionally not scoped to the
+        // order/setup-token ID: after an App Switch reload the return URL carries
+        // only the token for the resumed order, and a token that doesn't match the
+        // transaction being completed is rejected by server-side verification.
+        return this.checkoutTokens[id] ||
+            new URLSearchParams(window.location.search).get('mepr_checkout_token') ||
+            this.form.querySelector('[name="mepr_checkout_token"]')?.value ||
+            '';
+    }
+
+    /**
      * Completes a PayPal transaction (either capture payment or confirm setup token).
      *
      * @param {string} id The PayPal order ID or setup token ID.
      * @param {string} type The transaction type: 'payment' or 'setup'.
      * @param {Object} paymentMethod The payment method object.
-     * @return {Promise<void>}
+     * @param {string} paymentSource The payment source the transaction was created with.
+     * @return {Promise<string>} An empty string when the transaction completed and the page is redirecting,
+     *                           otherwise the error message shown on the page.
      */
-    async completePayPalTransaction(id, type, paymentMethod) {
+    async completePayPalTransaction(id, type, paymentMethod, paymentSource) {
         // Ensure the loading state is shown (should already be shown from onClick/handleSubmit).
         this.showLoadingState();
 
         const isPayment = type === 'payment';
         const idParam = isPayment ? 'mepr_paypal_order_id' : 'mepr_paypal_setup_token_id';
         const errorContext = isPayment ? 'Payment capture' : 'Setup token confirmation';
+        let errorMessage;
 
         try {
             const formData = new FormData();
@@ -807,10 +1064,11 @@ class MeprPayPalVaultingForm {
                 formData.append('action', 'mepr_paypal_vaulting_complete_transaction');
                 formData.append('mepr_paypal_payment_method_id', paymentMethod.id);
                 formData.append('mepr_paypal_transaction_type', type);
+                formData.append('mepr_checkout_token', this.getCheckoutToken(id));
             }
 
             formData.append(idParam, id);
-            formData.append('mepr_paypal_payment_method', paymentMethod.fundingSource);
+            formData.append('mepr_paypal_payment_method', paymentSource);
             formData.append('mepr_current_url', document.location.href);
 
             const response = await fetch(
@@ -823,24 +1081,65 @@ class MeprPayPalVaultingForm {
 
             const data = await response.json();
 
-            if (data.success) {
+            if (response.ok && data?.success === true) {
                 // Redirect to the 'Thank You' page.
                 window.location.href = data.data;
-            } else {
-                const errorMessage = data.data || `${errorContext} failed`;
-                // Show error at form level.
-                const hasErrors = this.form.querySelector('.mepr-form-has-errors');
-                if (hasErrors) {
-                    hasErrors.textContent = errorMessage;
-                    hasErrors.style.display = 'inline';
-                }
-                this.allowResubmission();
+                return '';
+            }
+
+            // The site's own failure answer carries the message to show. Any other answer, such as an error page
+            // from a proxy in front of the site, can arrive after the payment was taken or the subscription created.
+            if (response.ok && data?.success === false) {
+                errorMessage = data.data || this.completionFailedMessage(isPayment);
                 console.error(`${errorContext} failed:`, errorMessage);
+            } else {
+                errorMessage = this.completionUnconfirmedMessage(isPayment);
+                console.error(`Unexpected answer during ${errorContext.toLowerCase()} (HTTP ${response.status}):`, data);
             }
         } catch (e) {
-            this.allowResubmission();
+            // The request failed or the response was unreadable, so the outcome is unknown.
+            errorMessage = this.completionUnconfirmedMessage(isPayment);
             console.error(`Error during ${errorContext.toLowerCase()}:`, e);
         }
+
+        // Show error at form level.
+        const hasErrors = this.form.querySelector('.mepr-form-has-errors');
+        if (hasErrors) {
+            hasErrors.textContent = errorMessage;
+            hasErrors.style.display = 'inline';
+        }
+
+        this.allowResubmission();
+        return errorMessage;
+    }
+
+    /**
+     * The message shown when completing a transaction failed and the server sent no message of its own.
+     *
+     * @param {boolean} isPayment Whether the transaction is a payment.
+     * @return {string} The localized message.
+     */
+    completionFailedMessage(isPayment) {
+        if (this.type === 'update_account') {
+            return MeprPayPalVaultingGateway.update_failed;
+        }
+
+        return isPayment ? MeprPayPalVaultingGateway.payment_failed : MeprPayPalVaultingGateway.subscription_failed;
+    }
+
+    /**
+     * The message shown when the outcome of completing a transaction is unknown.
+     * Replacing the card on an account creates no subscription, so that form asks for another try.
+     *
+     * @param {boolean} isPayment Whether the transaction is a payment.
+     * @return {string} The localized message.
+     */
+    completionUnconfirmedMessage(isPayment) {
+        if (this.type === 'update_account') {
+            return MeprPayPalVaultingGateway.update_failed;
+        }
+
+        return isPayment ? MeprPayPalVaultingGateway.payment_unconfirmed : MeprPayPalVaultingGateway.subscription_unconfirmed;
     }
 
     /**
@@ -850,14 +1149,20 @@ class MeprPayPalVaultingForm {
      * @return {void}
      */
     destroyPaymentMethod(paymentMethod) {
-        // Close buttons if they exist.
-        if (paymentMethod.buttons && typeof paymentMethod.buttons.close === 'function') {
+        // Close buttons if they exist. There is one instance per rendered funding source.
+        const buttonInstances = Array.isArray(paymentMethod.buttons) ? paymentMethod.buttons : [];
+
+        buttonInstances.forEach(buttons => {
+            if (typeof buttons.close !== 'function') {
+                return;
+            }
+
             try {
-                paymentMethod.buttons.close();
+                buttons.close();
             } catch (e) {
                 console.warn('Error closing PayPal buttons:', e);
             }
-        }
+        });
 
         // Remove the Apple Pay button if it exists.
         if (paymentMethod.applePayButton) {
@@ -1073,6 +1378,38 @@ class MeprPayPalVaultingForm {
     }
 
     /**
+     * Shows that the 3D Secure check did not complete and lets the buyer try again.
+     *
+     * @param {Object} paymentMethod The payment method object.
+     * @return {void}
+     */
+    showVerificationIncomplete(paymentMethod) {
+        this.setPayPalError(paymentMethod.element, MeprPayPalVaultingGateway.verification_incomplete);
+        this.allowResubmission();
+    }
+
+    /**
+     * Complete a card fields transaction unless its 3D Secure check did not complete.
+     * A liability shift of 'UNKNOWN' means authentication was unavailable or errored.
+     * 'NO' completes the transaction: for card fields it can mean a card that is not
+     * enrolled for 3D Secure, which PayPal says to accept.
+     *
+     * @param {string} id The PayPal order ID or setup token ID.
+     * @param {string} type The transaction type: 'payment' or 'setup'.
+     * @param {Object} paymentMethod The payment method object.
+     * @param {string|undefined} liabilityShift The liability shift PayPal reported, if 3D Secure ran.
+     * @return {Promise<void>}
+     */
+    async completeCardFieldsTransaction(id, type, paymentMethod, liabilityShift) {
+        if (liabilityShift === 'UNKNOWN') {
+            this.showVerificationIncomplete(paymentMethod);
+            return;
+        }
+
+        await this.completePayPalTransaction(id, type, paymentMethod, 'card');
+    }
+
+    /**
      * Handles form submission for PayPal Vaulting payments.
      *
      * Note: PayPal buttons are rendered in iframes and cannot be clicked programmatically.
@@ -1108,12 +1445,13 @@ class MeprPayPalVaultingForm {
 
             // If card fields are available and eligible, submit the card fields.
             if (selectedPaymentMethod.cardFields) {
+                this.cardFieldsError = null;
+
                 try {
                     const state = await selectedPaymentMethod.cardFields.getState();
 
                     // Submit only if the current state of the form is valid.
                     if (state.isFormValid) {
-                        selectedPaymentMethod.fundingSource = 'card';
                         const billingAddress = this.getBillingAddress();
 
                         if (Object.keys(billingAddress).length > 0) {
@@ -1129,10 +1467,16 @@ class MeprPayPalVaultingForm {
                         this.allowResubmission();
                     }
                 } catch (error) {
-                    // Extract user-friendly error message from PayPal error response.
-                    const errorMessage = error?.data?.body?.details?.[0]?.description ||
+                    // Extract user-friendly error message from PayPal error response. Saving a card charges
+                    // nothing, so its fallback names the subscription or the payment method instead.
+                    const paypalMessage = error?.data?.body?.details?.[0]?.description ||
                                         error?.data?.body?.message ||
-                                        MeprPayPalVaultingGateway.card_payment_failed;
+                                        (selectedPaymentMethod.intent === 'capture'
+                                            ? MeprPayPalVaultingGateway.card_payment_failed
+                                            : this.completionFailedMessage(false));
+
+                    // Prefer the error from processing the form, which is empty when validation errors are already shown.
+                    const errorMessage = this.cardFieldsError?.message ?? paypalMessage;
 
                     this.setPayPalError(selectedPaymentMethod.element, errorMessage);
                     this.allowResubmission();
@@ -1275,7 +1619,7 @@ class MeprPayPalVaultingForm {
             } else {
                 const errorSpan = document.createElement('span');
                 errorSpan.className = 'mepr-validation-error';
-                errorSpan.innerHTML = error;
+                MeprSafeMessage.render(errorSpan, error);
                 label.appendChild(errorSpan);
             }
         }
@@ -1288,7 +1632,7 @@ class MeprPayPalVaultingForm {
 
             for (const error of topErrors) {
                 const listItem = document.createElement('li');
-                listItem.innerHTML = MeprPayPalVaultingGateway.top_error.replace('%s', error);
+                MeprSafeMessage.render(listItem, MeprPayPalVaultingGateway.top_error.replace('%s', error));
                 list.appendChild(listItem);
             }
 
@@ -1342,6 +1686,7 @@ class MeprPayPalVaultingForm {
                 }
 
                 // Always update properties from new options.
+                paymentMethod.sdkOptions = newOptions;
                 paymentMethod.intent = newOptions.intent;
                 paymentMethod.vault = newOptions.vault;
                 paymentMethod.amount = newOptions.amount;

@@ -27,15 +27,30 @@ class MeprTwoFactorIntegration
      */
     public function two_factor_totp_delete()
     {
-        if (isset($_GET['two_factor_action']) && $_GET['two_factor_action'] === 'totp-delete') {
-            $mepr_options = MeprOptions::fetch();
-            $account_url  = $mepr_options->account_page_url();
-            $delim        = MeprAppCtrl::get_param_delimiter_char($account_url);
-
-            // Delete the usermeta for the secret key, then redirect to the account page page.
-            delete_user_meta(get_current_user_id(), Two_Factor_Totp::SECRET_META_KEY);
-            MeprUtils::wp_redirect($account_url . $delim . 'action=2fa');
+        if (!isset($_GET['two_factor_action']) || $_GET['two_factor_action'] !== 'totp-delete') {
+            return;
         }
+
+        if (!class_exists('Two_Factor_Totp')) {
+            return;
+        }
+
+        $user_id = get_current_user_id();
+
+        // Two Factor builds this link with the _two_factor_action_nonce field and the {user_id}-totp-delete action.
+        $nonce = sanitize_text_field(wp_unslash($_GET['_two_factor_action_nonce'] ?? ''));
+
+        if (!$user_id || !wp_verify_nonce($nonce, $user_id . '-totp-delete')) {
+            return;
+        }
+
+        $mepr_options = MeprOptions::fetch();
+        $account_url  = $mepr_options->account_page_url();
+        $delim        = MeprAppCtrl::get_param_delimiter_char($account_url);
+
+        // Delete the usermeta for the secret key, then redirect to the account page page.
+        delete_user_meta($user_id, Two_Factor_Totp::SECRET_META_KEY);
+        MeprUtils::wp_redirect($account_url . $delim . 'action=2fa');
     }
 
     /**
@@ -48,6 +63,7 @@ class MeprTwoFactorIntegration
         global $post;
 
         if (MeprUser::is_account_page($post)) {
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only navigation parameter.
             if (isset($_GET['action']) && $_GET['action'] === '2fa' && class_exists('Two_Factor_FIDO_U2F_Admin')) {
                 wp_enqueue_script('wp-api');
                 Two_Factor_FIDO_U2F_Admin::enqueue_assets('profile.php');

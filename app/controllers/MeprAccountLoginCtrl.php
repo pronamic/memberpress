@@ -44,8 +44,8 @@ class MeprAccountLoginCtrl extends MeprBaseCtrl
      */
     public static function route()
     {
+        $is_connected  = MeprAuthenticatorCtrl::is_connected();
         $account_email = get_option('mepr_authenticator_account_email');
-        $secret        = get_option('mepr_authenticator_secret_token');
         $site_uuid     = get_option('mepr_authenticator_site_uuid');
 
         MeprView::render('/admin/account-login/ui', get_defined_vars());

@@ -19,6 +19,16 @@ abstract class MeprCptModel extends MeprBaseModel
     public static $cpt = '';
 
     /**
+     * The days an auto-draft is kept before cleanup, so a post still being created is spared.
+     */
+    protected const AUTO_DRAFT_MIN_AGE_DAYS = 1;
+
+    /**
+     * The number of auto-drafts deleted per query.
+     */
+    protected const AUTO_DRAFT_BATCH_SIZE = 500;
+
+    /**
      * This should only be used if the model is using a custom post type
      **/
     protected function initialize_new_cpt()
@@ -57,6 +67,52 @@ abstract class MeprCptModel extends MeprBaseModel
         $this->rec = (object)$r;
 
         return $this->rec;
+    }
+
+    /**
+     * Core {@see WP_Post} fields merged into CPT models (must match keys in {@see initialize_new_cpt()}).
+     *
+     * @return array<int, string>
+     */
+    protected static function cpt_core_post_field_keys(): array
+    {
+        return [
+            'ID',
+            'post_content',
+            'post_title',
+            'post_excerpt',
+            'post_name',
+            'post_date',
+            'post_status',
+            'post_parent',
+            'menu_order',
+            'post_type',
+        ];
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * CPT models store `$this->attrs` as an associative defaults map (meta + settings). The base
+     * implementation passes that map into {@see MeprUtils::filter_array_keys()}, which uses
+     * `in_array()` and therefore compares record keys to default *values* instead of attribute
+     * names, yielding an empty array. We merge core post field keys with meta attribute keys.
+     *
+     * @return array<string, mixed>
+     */
+    public function get_values()
+    {
+        $attrs = (array) $this->attrs;
+
+        if (MeprUtils::is_associative_array($attrs)) {
+            $meta_keys = array_keys($attrs);
+        } else {
+            $meta_keys = $attrs;
+        }
+
+        $allowed = array_unique(array_merge(static::cpt_core_post_field_keys(), $meta_keys));
+
+        return MeprUtils::filter_array_keys((array) $this->rec, $allowed);
     }
 
     /**
@@ -100,18 +156,23 @@ abstract class MeprCptModel extends MeprBaseModel
             // as the attribute key with "_str" appended.
             $rkey = $rclass->getStaticPropertyValue("{$akey}_str");
             if (isset($metas[$rkey])) {
-                if (count($metas[$rkey]) > 1) {
-                    $rec[$akey] = [];
-                    foreach ($metas[$rkey] as $skey => $sval) {
-                        $rec[$akey][$skey] = maybe_unserialize($sval);
-                    }
+                // Always treat the meta as a single value. CPT models store
+                // one row per meta key (store_meta uses update_post_meta and
+                // every add_post_meta call against these keys passes
+                // unique=true), so any count > 1 is corruption — never intent.
+                // Hydrating multi-row state as an array here would let
+                // store_meta serialize that array back into every duplicate
+                // row, doubling the payload on each store() cycle and
+                // amplifying a single accidental duplicate into megabytes of
+                // nested data. Picking the first row keeps the property
+                // shape consistent with its declared scalar default and
+                // breaks the amplifier — duplicate rows in the DB stay
+                // harmless until cleanup.
+                $mval = $metas[$rkey][0];
+                if ($mval === '' and is_bool($this->attrs[$akey])) {
+                    $rec[$akey] = false;
                 } else {
-                    $mval = $metas[$rkey][0];
-                    if ($mval === '' and is_bool($this->attrs[$akey])) {
-                        $rec[$akey] = false;
-                    } else {
-                        $rec[$akey] = maybe_unserialize($mval);
-                    }
+                    $rec[$akey] = maybe_unserialize($mval);
                 }
             }
         }
@@ -309,28 +370,34 @@ abstract class MeprCptModel extends MeprBaseModel
             if ($fill_selects) {
                 $selects[] = "pm_{$meta_key}.meta_value AS {$meta_key}";
             }
-            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
             $joins[] = $wpdb->prepare(
-                "LEFT JOIN {$wpdb->postmeta} AS pm_{$meta_key} " .
-                "ON pm_{$meta_key}.post_id=p.ID " .
-                "AND pm_{$meta_key}.meta_key=%s",
+                'LEFT JOIN %i AS %i ON %i.post_id=p.ID AND %i.meta_key=%s',
+                $wpdb->postmeta,
+                "pm_{$meta_key}",
+                "pm_{$meta_key}",
+                "pm_{$meta_key}",
                 $meta_key_str
             );
-            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         }
 
         $selects_str = join(', ', $selects);
         $joins_str   = join(' ', $joins);
         $wheres_str  = join(' AND ', $wheres);
 
-        $q = "SELECT {$selects_str} " .
-           "FROM {$wpdb->posts} AS p {$joins_str} " .
-          "WHERE {$wheres_str} " .
-          "ORDER BY {$orderby} {$order} " .
-          "LIMIT {$limit} " .
-         "OFFSET {$offset}";
+        // The ORDER BY keywords cannot be placeholders, so only a plain column and a direction are allowed.
+        if (!preg_match('/^[\w.`]+$/', (string) $orderby)) {
+            $orderby = 'ID';
+        }
+        $order = 'DESC' === strtoupper((string) $order) ? 'DESC' : 'ASC';
 
-        $res = $wpdb->get_results($q, $type); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $from_str  = $wpdb->prepare('FROM %i AS p', $wpdb->posts);
+        $limit_str = $wpdb->prepare('LIMIT %d OFFSET %d', $limit, $offset);
+
+        $q = "SELECT {$selects_str} {$from_str} {$joins_str} WHERE {$wheres_str} " .
+            "ORDER BY {$orderby} {$order} {$limit_str}";
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- The joins, wheres, limit and offset are prepared, the selects are supplied by the caller.
+        $res = $wpdb->get_results($q, $type);
 
         // Two layer maybe_unserialize.
         for ($i = 0; $i < count($res); $i++) {
@@ -340,5 +407,128 @@ abstract class MeprCptModel extends MeprBaseModel
         }
 
         return $res;
+    }
+
+    /**
+     * Claim the cleanup run tracked by $option, if more than $interval seconds have passed since the last one.
+     *
+     * The lock and a fresh read of the timestamp stop concurrent admin requests from all starting a cleanup that falls due.
+     * $option also names the MeprLock, and a failed read or write skips the run, as MeprLock fails closed.
+     *
+     * @param  string  $option   The option that holds the last run's timestamp.
+     * @param  integer $interval The minimum number of seconds between runs.
+     * @return boolean Whether this request should run the cleanup.
+     */
+    protected static function claim_cleanup_run(string $option, int $interval): bool
+    {
+        global $wpdb;
+
+        if ((time() - (int) get_option($option, 0)) <= $interval) {
+            return false;
+        }
+
+        $token = MeprLock::acquire($option, MeprUtils::minutes(1));
+
+        if ($token === null) {
+            return false;
+        }
+
+        try {
+            // The cached value can predate a run another request has just claimed.
+            $last_run = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+                $wpdb->prepare('SELECT option_value FROM %i WHERE option_name = %s', $wpdb->options, $option)
+            );
+
+            if (!empty($wpdb->last_error)) {
+                MeprUtils::debug_log("Could not read {$option}, skipping the cleanup: {$wpdb->last_error}");
+                return false;
+            }
+
+            if ((time() - $last_run) <= $interval) {
+                return false;
+            }
+
+            if (!update_option($option, time())) {
+                MeprUtils::debug_log("Could not save {$option}, skipping the cleanup.");
+                return false;
+            }
+
+            return true;
+        } finally {
+            MeprLock::release($option, $token);
+        }
+    }
+
+    /**
+     * Delete this post type's auto-drafts older than a day, along with their meta.
+     *
+     * The IDs are selected first so the DELETEs use indexes: a DELETE with an IN (subquery)
+     * scans all of postmeta on MariaDB < 11.1 and MySQL < 8.0.21. A post published between the
+     * SELECT and the meta DELETE loses its meta; that window is milliseconds and accepted.
+     *
+     * @return boolean False when a query failed and the cleanup stopped.
+     */
+    protected static function delete_auto_drafts(): bool
+    {
+        global $wpdb;
+
+        $last_id = 0;
+        $cutoff  = wp_date('Y-m-d H:i:s', time() - MeprUtils::days(static::AUTO_DRAFT_MIN_AGE_DAYS));
+
+        do {
+            // The ID cursor ends the loop even if a DELETE leaves its rows in place.
+            $ids = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+                $wpdb->prepare(
+                    "SELECT ID FROM %i
+                     WHERE post_type = %s AND post_status = 'auto-draft' AND post_date < %s AND ID > %d
+                     ORDER BY ID ASC
+                     LIMIT %d",
+                    $wpdb->posts,
+                    static::$cpt,
+                    $cutoff,
+                    $last_id,
+                    static::AUTO_DRAFT_BATCH_SIZE
+                )
+            );
+
+            if (!empty($wpdb->last_error)) {
+                MeprUtils::debug_log('Could not select ' . static::$cpt . " auto-drafts: {$wpdb->last_error}");
+                return false;
+            }
+
+            if (empty($ids)) {
+                return true;
+            }
+
+            $ids = array_map('intval', $ids);
+
+            // Deleting the posts only after their meta is gone leaves no orphaned meta behind.
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery
+            $deleted = $wpdb->query(
+                $wpdb->prepare(
+                    'DELETE FROM %i WHERE post_id IN (' . implode(',', array_fill(0, count($ids), '%d')) . ')',
+                    array_merge([$wpdb->postmeta], $ids)
+                )
+            );
+            if ($deleted !== false) {
+                $deleted = $wpdb->query(
+                    $wpdb->prepare(
+                        'DELETE FROM %i WHERE ID IN (' . implode(',', array_fill(0, count($ids), '%d')) . ')'
+                        . " AND post_status = 'auto-draft'",
+                        array_merge([$wpdb->posts], $ids)
+                    )
+                );
+            }
+            // phpcs:enable WordPress.DB.DirectDatabaseQuery
+
+            if ($deleted === false) {
+                MeprUtils::debug_log('Could not delete ' . static::$cpt . " auto-drafts: {$wpdb->last_error}");
+                return false;
+            }
+
+            $last_id = (int) end($ids);
+        } while (count($ids) === static::AUTO_DRAFT_BATCH_SIZE);
+
+        return true;
     }
 }

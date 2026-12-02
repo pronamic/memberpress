@@ -41,11 +41,7 @@ class MeprTaxesCtrl extends MeprBaseCtrl
     {
         $mepr_options = MeprOptions::fetch();
 
-        if (isset($_POST['mepr_calculate_taxes']) and !empty($_POST['mepr_calculate_taxes'])) {
-            $calculate_taxes = isset($_POST['mepr_calculate_taxes']);
-        } else {
-            $calculate_taxes = get_option('mepr_calculate_taxes');
-        }
+        $calculate_taxes = !empty($_POST['mepr_calculate_taxes']) ? true : get_option('mepr_calculate_taxes'); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- re-displays a value submitted through the nonce-verified options form.
 
         $tax_rates = MeprTaxRate::get_all(', ');
 
@@ -59,6 +55,8 @@ class MeprTaxesCtrl extends MeprBaseCtrl
      */
     public function store_option_fields()
     {
+        check_admin_referer('mepr_update_options', 'mepr_options_nonce');
+
         update_option('mepr_calculate_taxes', isset($_POST['mepr_calculate_taxes']));
 
         if (
@@ -115,7 +113,7 @@ class MeprTaxesCtrl extends MeprBaseCtrl
                 // 'tax_class' => array('required')
             ];
 
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- PHP-generated temp path.
             $tax_rates = MeprUtils::parse_csv_file($_FILES['mepr_tax_rates_csv']['tmp_name'], $validations, $mapping);
             MeprTaxRate::import($tax_rates);
         }
@@ -159,17 +157,17 @@ class MeprTaxesCtrl extends MeprBaseCtrl
 
         if (!isset($_POST['id'])) {
             header('HTTP/1.0 404 Not Found');
-            exit(json_encode(['error' => __('A valid tax rate id must be set', 'memberpress')]));
+            exit(wp_json_encode(['error' => __('A valid tax rate id must be set', 'memberpress')]));
         }
 
         $tax_rate = new MeprTaxRate(intval(wp_unslash($_POST['id'])));
         if (empty($tax_rate->id)) {
             header('HTTP/1.0 404 Not Found');
-            exit(json_encode(['error' => __('A valid tax rate id must be set', 'memberpress')]));
+            exit(wp_json_encode(['error' => __('A valid tax rate id must be set', 'memberpress')]));
         }
 
         $tax_rate->destroy();
 
-        exit(json_encode(['message' => __('This tax rate was successfully deleted', 'memberpress')]));
+        exit(wp_json_encode(['message' => __('This tax rate was successfully deleted', 'memberpress')]));
     }
 }

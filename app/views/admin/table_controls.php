@@ -2,9 +2,9 @@
 if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
-$search_term  = (isset($_REQUEST['search']) && !empty($_REQUEST['search'])) ? sanitize_text_field(wp_unslash($_REQUEST['search'])) : '';
-$perpage      = (isset($_REQUEST['perpage']) && !empty($_REQUEST['perpage'])) ? (int)$_REQUEST['perpage'] : 10;
-$search_field = (isset($_REQUEST['search-field']) && !empty($_REQUEST['search-field'])) ? sanitize_text_field(wp_unslash($_REQUEST['search-field'])) : '';
+$search_term  = MeprAppCtrl::get_param('search');
+$perpage      = ((int) MeprAppCtrl::get_param('perpage')) ?: 10;
+$search_field = MeprAppCtrl::get_param('search-field');
 ?>
 
 <p class="mepr-search-box">
@@ -21,7 +21,7 @@ $search_field = (isset($_REQUEST['search-field']) && !empty($_REQUEST['search-fi
     </select>
     <input id="cspf-table-search-submit" class="button" type="submit" value="<?php esc_attr_e('Go', 'memberpress'); ?>" />
     <?php
-    if (isset($_REQUEST['search']) || isset($_REQUEST['search-filter'])) {
+    if (MeprAppCtrl::get_param('search', null) !== null || MeprAppCtrl::get_param('search-filter', null) !== null) {
         $uri = esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'] ?? ''));
         $uri = preg_replace('/[\?&]search=[^&]*/', '', $uri);
         $uri = preg_replace('/[\?&]search-field=[^&]*/', '', $uri);

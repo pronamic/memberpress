@@ -46,7 +46,7 @@ $display_keys = isset($_GET['display-keys']);
                 }
               }"
               type="button"
-              data-verify-url="<?php echo esc_url_raw(admin_url('admin.php?mepr-paypal-commerce-confirm-email=1&sandbox=1&method-id=' . $payment_id . '&page=memberpress-options#mepr-integration')); ?>"
+              data-verify-url="<?php echo esc_url(admin_url('admin.php?mepr-paypal-commerce-confirm-email=1&sandbox=1&method-id=' . $payment_id . '&page=memberpress-options#mepr-integration')); ?>"
               x-on:click="verifyEmail"><?php esc_html_e('My email is verified', 'memberpress'); ?></button>
         </p>
             <?php } ?>
@@ -76,7 +76,7 @@ $display_keys = isset($_GET['display-keys']);
               }"
               x-on:click="verifyEmail"
               type="button"
-              data-verify-url="<?php echo esc_url_raw(admin_url('admin.php?mepr-paypal-commerce-confirm-email=1&method-id=' . $payment_id . '&page=memberpress-options#mepr-integration')); ?>"
+              data-verify-url="<?php echo esc_url(admin_url('admin.php?mepr-paypal-commerce-confirm-email=1&method-id=' . $payment_id . '&page=memberpress-options#mepr-integration')); ?>"
           ><?php esc_html_e('My email is verified', 'memberpress'); ?></button>
         </p>
             <?php } ?>
@@ -132,7 +132,7 @@ $display_keys = isset($_GET['display-keys']);
       <button
           x-data="{
             confirmRollBack() {
-              window.location.href = ajaxurl + '?action=mepr_paypal_connect_disconnect&retry=1&method-id=' + $el.getAttribute('data-method-id');
+              window.location.href = ajaxurl + '?action=mepr_paypal_connect_disconnect&retry=1&_wpnonce=<?php echo esc_js(wp_create_nonce('mepr_paypal_connect_action')); ?>&method-id=' + $el.getAttribute('data-method-id');
             }
           }"
           x-on:click="confirmRollBack"
@@ -156,9 +156,10 @@ $display_keys = isset($_GET['display-keys']);
     <?php endif; ?>
   <?php if (empty($settings->test_auth_code) && empty($settings->live_auth_code)) { ?>
   <div>
-    <script>
-        function onboardedCallback<?php echo esc_js(md5($payment_id)); ?>(authCode, sharedId) {
-            fetch('<?php echo esc_url_raw($base_return_url); ?>', {
+        <?php
+        $mepr_paypal_onboarded_callback_js = <<<'JS'
+        function onboardedCallback__MEPR_PAYMENT_ID_HASH__(authCode, sharedId) {
+            fetch('__MEPR_BASE_RETURN_URL__', {
                 method: 'POST',
                 headers: {
                     'content-type': 'application/json'
@@ -166,7 +167,7 @@ $display_keys = isset($_GET['display-keys']);
                 body: JSON.stringify({
                     authCode: authCode,
                     sharedId: sharedId,
-                    payment_method_id: '<?php echo esc_attr($payment_id); ?>'
+                    payment_method_id: '__MEPR_PAYMENT_ID__'
                 })
             }).then(function (res) {
                 if (!res.ok) {
@@ -175,8 +176,8 @@ $display_keys = isset($_GET['display-keys']);
             });
         }
 
-        function onboardedCallbackSandbox<?php echo esc_js(md5($payment_id)); ?>(authCode, sharedId) {
-            fetch('<?php echo esc_url_raw($base_return_url_sandbox); ?>', {
+        function onboardedCallbackSandbox__MEPR_PAYMENT_ID_HASH__(authCode, sharedId) {
+            fetch('__MEPR_BASE_RETURN_URL_SANDBOX__', {
                 method: 'POST',
                 headers: {
                     'content-type': 'application/json'
@@ -184,7 +185,7 @@ $display_keys = isset($_GET['display-keys']);
                 body: JSON.stringify({
                     authCode: authCode,
                     sharedId: sharedId,
-                    payment_method_id: '<?php echo esc_attr($payment_id); ?>'
+                    payment_method_id: '__MEPR_PAYMENT_ID__'
                 })
             }).then(function (res) {
                 if (!res.ok) {
@@ -192,7 +193,20 @@ $display_keys = isset($_GET['display-keys']);
                 }
             });
         }
-    </script>
+        JS;
+
+        $mepr_paypal_onboarded_callback_js = strtr($mepr_paypal_onboarded_callback_js, [
+            '__MEPR_PAYMENT_ID_HASH__'        => esc_js(md5($payment_id)),
+            '__MEPR_BASE_RETURN_URL__'        => esc_url_raw($base_return_url),
+            '__MEPR_BASE_RETURN_URL_SANDBOX__' => esc_url_raw($base_return_url_sandbox),
+            '__MEPR_PAYMENT_ID__'             => esc_attr($payment_id),
+        ]);
+
+        $mepr_paypal_onboarded_callback_handle = 'mepr-paypal-connect-onboarded-callback-' . md5($payment_id);
+        wp_register_script($mepr_paypal_onboarded_callback_handle, false, [], MEPR_VERSION);
+        wp_add_inline_script($mepr_paypal_onboarded_callback_handle, $mepr_paypal_onboarded_callback_js);
+        wp_print_scripts([$mepr_paypal_onboarded_callback_handle]);
+        ?>
         <?php if (! $pm->is_paypal_connected_live() && ! $pm->is_paypal_connected() && isset($memberpress_connect_url)) { ?>
       <a class="button button-primary"
          href="<?php echo esc_url($memberpress_connect_url); ?>"
@@ -226,7 +240,7 @@ $display_keys = isset($_GET['display-keys']);
             data-paypal-onboard-complete="onboardedCallback<?php echo esc_js(md5($payment_id)); ?>"
             title="<?php echo esc_attr($connect_confirm_msg); ?>"
             data-paypal-connect-live="true"
-            data-save-url="<?php echo esc_url_raw(admin_url('admin.php?page=memberpress-options&paypal=1&method-id=' . $payment_id . '#mepr-integration')); ?>"
+            data-save-url="<?php echo esc_url(admin_url('admin.php?page=memberpress-options&paypal=1&method-id=' . $payment_id . '&_wpnonce=' . wp_create_nonce('mepr_paypal_connect_save') . '#mepr-integration')); ?>"
             data-connect-confirm-msg="<?php echo esc_attr($connect_confirm_msg); ?>"
             href="<?php echo esc_url($paypal_connect_url); ?>&displayMode=embedded"
             data-paypal-button="true">
@@ -260,7 +274,7 @@ $display_keys = isset($_GET['display-keys']);
           x-show="loaded"
           target="_blank" class="mepr-paypal-onboarding-button"
           data-paypal-sandbox="true"
-          data-save-url="<?php echo esc_url_raw(admin_url('admin.php?page=memberpress-options&sandbox=1&paypal=1&method-id=' . $payment_id . '#mepr-integration')); ?>"
+          data-save-url="<?php echo esc_url(admin_url('admin.php?page=memberpress-options&sandbox=1&paypal=1&method-id=' . $payment_id . '&_wpnonce=' . wp_create_nonce('mepr_paypal_connect_save') . '#mepr-integration')); ?>"
           data-paypal-onboard-complete="onboardedCallbackSandbox<?php echo esc_js(md5($payment_id)); ?>"
           href="<?php echo esc_url($paypal_connect_url_sandbox); ?>&displayMode=embedded"
           data-paypal-button="true">
@@ -281,7 +295,7 @@ $display_keys = isset($_GET['display-keys']);
           confirmMessage: '<?php esc_html_e('Are you sure?', 'memberpress'); ?>',
           confirmRollBack() {
               if (window.confirm(this.confirmMessage)) {
-                window.location.href = ajaxurl + '?action=mepr_paypal_connect_rollback&method-id=' + $el.getAttribute('data-method-id');
+                window.location.href = ajaxurl + '?action=mepr_paypal_connect_rollback&_wpnonce=<?php echo esc_js(wp_create_nonce('mepr_paypal_connect_action')); ?>&method-id=' + $el.getAttribute('data-method-id');
               }
           }
         }"
@@ -300,7 +314,7 @@ $display_keys = isset($_GET['display-keys']);
     }, 2500);
     }
   }">
-    <button data-save-url="<?php echo  esc_url_raw(admin_url('admin.php?page=memberpress-options&paypal=1&method-id=' . $payment_id . '#mepr-integration')); ?>"  class="button button-primary" x-show="!loading" type="button" @click="confirmation($event.target.getAttribute('data-save-url'))"><?php esc_html_e('Save settings & Connect', 'memberpress'); ?></button>
+    <button data-save-url="<?php echo  esc_url(admin_url('admin.php?page=memberpress-options&paypal=1&method-id=' . $payment_id . '&_wpnonce=' . wp_create_nonce('mepr_paypal_connect_save') . '#mepr-integration')); ?>"  class="button button-primary" x-show="!loading" type="button" @click="confirmation($event.target.getAttribute('data-save-url'))"><?php esc_html_e('Save settings & Connect', 'memberpress'); ?></button>
     <i x-show="loading" class="mp-icon-spinner"></i><span x-show="loading" style="color: red"><?php esc_html_e('Processing', 'memberpress'); ?></span>
   </div>
 </div>

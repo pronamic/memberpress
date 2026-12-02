@@ -20,12 +20,15 @@ if (!defined('ABSPATH')) {
         'mepr-group-coupons',
         esc_html__('Group Coupons', 'memberpress'),
         esc_html__( // phpcs:ignore Generic.Files.LineLength.TooLong
-            'Automatically apply coupons to memberships in this group. Coupons can be applied on schedule and unapplied on schedule.',
+            'Automatically apply coupons to membership products in this group. Coupons can be applied on schedule and unapplied on schedule.',
             'memberpress'
         )
     );
     ?>
   </h4>
+
+  <?php // Marker: the save handler only processes coupon fields when this section rendered. ?>
+  <input type="hidden" name="mepr_present[group_coupons]" value="1" />
 
   <input type="checkbox"
     id="<?php echo esc_attr(MeprGroup::$auto_apply_coupons_str); ?>"
@@ -35,7 +38,7 @@ if (!defined('ABSPATH')) {
     <?php checked($group->auto_apply_coupons); ?>
   />
   <label for="<?php echo esc_attr(MeprGroup::$auto_apply_coupons_str); ?>">
-    <?php esc_html_e('Automatically apply coupons to group\'s memberships', 'memberpress'); ?>
+    <?php esc_html_e('Automatically apply coupons to group\'s membership products', 'memberpress'); ?>
   </label>
 
   <div id="mepr_auto_apply_coupons_box"
@@ -44,7 +47,7 @@ if (!defined('ABSPATH')) {
   >
     <div class="mepr-arrow mepr-gray mepr-up mepr-sub-box-arrow"> </div>
     <ol id="sortable-coupons" class="mepr-sortable">
-      <?php MeprGroupsHelper::get_existing_coupons_list($group); ?>
+      <?php MeprCouponsHelper::get_existing_coupons_list($group); ?>
     </ol>
     <a href="" id="add-new-coupon"
       title="<?php esc_attr_e('Add Coupon', 'memberpress'); ?>">
@@ -52,7 +55,7 @@ if (!defined('ABSPATH')) {
     </a>
     <div id="hidden-coupon-line-item">
       <li class="coupon-item">
-        <?php MeprGroupsHelper::get_coupons_dropdown(null, 'TEMPLATE_INDEX'); ?>
+        <?php MeprCouponsHelper::get_coupons_dropdown(null, 'TEMPLATE_INDEX'); ?>
         <div class="coupon-schedule-options">
         <?php
         $field_prefix = MeprGroup::$group_coupons_str;
@@ -130,7 +133,7 @@ if (!defined('ABSPATH')) {
         'mepr-coupon-discount-note',
         __('Pricing Table Discount Label', 'memberpress'),
         __( // phpcs:ignore Generic.Files.LineLength.TooLong
-            'Text shown below the discounted price on the pricing table when a coupon is applied to a recurring membership. Leave blank to hide. Defaults to "first payment".',
+            'Text shown below the discounted price on the pricing table when a coupon is applied to a recurring membership product. Leave blank to hide. Defaults to "first payment".',
             'memberpress'
         )
     );

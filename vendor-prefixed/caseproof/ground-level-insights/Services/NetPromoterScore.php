@@ -4,17 +4,15 @@ declare(strict_types=1);
 
 namespace MemberPress\GroundLevel\Insights\Services;
 
-use MemberPress\GroundLevel\Container\Container;
-use MemberPress\GroundLevel\Container\Contracts\LoadableDependency;
 use MemberPress\GroundLevel\InProductNotifications\Models\Button;
 use MemberPress\GroundLevel\InProductNotifications\Services\Store as IPNStore;
 use MemberPress\GroundLevel\Support\Concerns\Hookable;
 use MemberPress\GroundLevel\Support\Models\Hook;
 use MemberPress\GroundLevel\Support\Time;
 use MemberPress\GroundLevel\Support\Str;
-use MemberPress\GroundLevel\Support\StyleUtil;
+use MemberPress\GroundLevel\Support\Html;
 
-class NetPromoterScore implements LoadableDependency
+class NetPromoterScore
 {
     use Hookable;
 
@@ -36,7 +34,8 @@ class NetPromoterScore implements LoadableDependency
     /**
      * The grace period in days after installation to show the NPS notification.
      *
-     * @var integer
+     * @inject \MemberPress\GroundLevel\Insights\InsightsServiceProvider::PARAM_GRACE_PERIOD_DAYS
+     * @var    integer
      */
     protected int $gracePeriodDays;
 
@@ -57,21 +56,24 @@ class NetPromoterScore implements LoadableDependency
     /**
      * The name of the product.
      *
-     * @var string
+     * @inject \MemberPress\GroundLevel\Insights\InsightsServiceProvider::PARAM_PRODUCT_NAME
+     * @var    string
      */
     protected string $productName;
 
     /**
      * The insights service prefix.
      *
-     * @var string
+     * @inject \MemberPress\GroundLevel\Insights\InsightsServiceProvider::PARAM_PREFIX
+     * @var    string
      */
     protected string $prefix;
 
     /**
      * The recurrence interval in days for the NPS notification.
      *
-     * @var integer
+     * @inject \MemberPress\GroundLevel\Insights\InsightsServiceProvider::PARAM_RECURRENCE_DAYS
+     * @var    integer
      */
     protected int $recurrenceDays;
 
@@ -99,16 +101,6 @@ class NetPromoterScore implements LoadableDependency
         $this->prefix        = $prefix;
         $this->eventHookName = Str::toSnakeCase($this->prefix . 'nps_check');
         $this->optionKey     = Str::toSnakeCase($this->prefix . 'nps_data');
-    }
-
-    /**
-     * Load service dependencies.
-     *
-     * @param \MemberPress\GroundLevel\Container\Container $container The container.
-     */
-    public function load(Container $container): void
-    {
-        $this->addHooks();
     }
 
     /**
@@ -179,15 +171,16 @@ class NetPromoterScore implements LoadableDependency
             return false;
         }
 
+        $now              = Time::now();
         $notificationData = [
             'id'           => self::NOTIFICATION_ID,
             'subject'      => __('How are we doing?', 'memberpress'),
             'icon'         => $this->getIconHtml(),
             'content'      => $this->getContentHtml(),
-            'publishes_at' => Time::now('mysql'),
+            'publishes_at' => date(Time::FORMAT_MYSQL, $now),
             'expires_at'   => date(
                 Time::FORMAT_MYSQL,
-                Time::now() + Time::days((int) ($this->recurrenceDays / 2))
+                $now + Time::days((int) ($this->recurrenceDays / 2))
             ),
             'buttons'      => [
                 [
@@ -195,12 +188,12 @@ class NetPromoterScore implements LoadableDependency
                     'url'   => '#nps-submit',
                 ],
                 [
-                    'label'  => __('Remind me later', 'memberpress'),
                     'preset' => Button::PRESET_DISMISS,
                 ],
             ],
         ];
 
+        $this->recordLastEventTime($now);
         $store->add($notificationData)->persist();
         return true;
     }
@@ -228,6 +221,21 @@ class NetPromoterScore implements LoadableDependency
     }
 
     /**
+     * Records the last NPS event time.
+     *
+     * Called when the notification is shown or when a score is submitted so the
+     * recurrence interval applies even if the survey is dismissed or ignored.
+     *
+     * @param integer|null $timestamp Optional event timestamp. Defaults to now.
+     */
+    protected function recordLastEventTime(?int $timestamp = null): void
+    {
+        $data                                = $this->getData();
+        $data[self::OPT_KEY_LAST_EVENT_TIME] = $timestamp ?? Time::now();
+        update_option($this->optionKey, $data);
+    }
+
+    /**
      * Records completion of an NPS submission.
      *
      * Stores the last event time and deletes the existing notification.
@@ -243,15 +251,13 @@ class NetPromoterScore implements LoadableDependency
             $store->delete(self::NOTIFICATION_ID);
         } else {
             // Step 1 completion: record event time and reduce the expiration to 7 days from now.
-            $now                                 = Time::now();
-            $data                                = $this->getData();
-            $data[self::OPT_KEY_LAST_EVENT_TIME] = $now;
-            update_option($this->optionKey, $data);
+            $now = Time::now();
+            $this->recordLastEventTime($now);
 
             $store->update(
                 self::NOTIFICATION_ID,
                 [
-                    'expiresAt' => date(Time::FORMAT_MYSQL, $now + Time::days(7)),
+                    'expires_at' => date(Time::FORMAT_MYSQL, $now + Time::days(7)),
                 ]
             );
         }
@@ -276,6 +282,7 @@ class NetPromoterScore implements LoadableDependency
     protected function getContentHtml(): string
     {
         $question = sprintf(
+            // Translators: %s product name.
             __(
                 'On a scale of 0 to 10, how likely are you to recommend %s to a friend or colleague?',
                 'memberpress'
@@ -290,8 +297,8 @@ class NetPromoterScore implements LoadableDependency
         }
         $html .= '</div>';
         $html .= '<div style="display: flex; justify-content: space-between; font-size: 70%; margin-bottom: 1rem">';
-        $html .= '<span>' . esc_html__('Not likely') . '</span>';
-        $html .= '<span>' . esc_html__('Extremely likely') . '</span>';
+        $html .= '<span>' . esc_html__('Not likely', 'memberpress') . '</span>';
+        $html .= '<span>' . esc_html__('Extremely likely', 'memberpress') . '</span>';
         $html .= '</div>';
 
         return $html;
@@ -323,9 +330,9 @@ class NetPromoterScore implements LoadableDependency
         }
 
         return sprintf(
-            '<button type="button" class="nps-score-btn" data-score="%1$d" %2$s>%1$d</button>',
+            '<button type="button" class="nps-score-btn" data-score="%1$d" style="%2$s">%1$d</button>',
             $score,
-            StyleUtil::arrToAttr($styles)
+            esc_attr(Html::styles($styles))
         );
     }
 }

@@ -6,9 +6,7 @@ defined('ABSPATH') || exit;
  * Brand helper for post-setup checklist optional steps (Courses, ClubDirectory™,
  * ClubCircles™, Digital Downloads).
  *
- * Provides MemberPress-specific detection and URLs for these addon steps.
- * Generic addon logic (is_addon_installable, get_addon_download_url) remains
- * in MeprPostSetupChecklistHelper.
+ * Provides MemberPress-specific detection for these addon steps.
  */
 class MeprPostSetupChecklistBrandHelper
 {

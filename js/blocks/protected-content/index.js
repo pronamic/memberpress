@@ -4,11 +4,13 @@ const { InspectorControls, InnerBlocks } = wp.blockEditor;
 const { PanelBody, PanelRow, RadioControl, SelectControl, TextareaControl } = wp.components;
 const { rules, disabled_blocks } = memberpressBlocks;
 
+import { useBlockProps } from "@wordpress/block-editor";
 import Placeholder from "../_global/components/placeholder";
 import "./editor.scss";
 
 if (!disabled_blocks.includes("protected-content")) {
   registerBlockType("memberpress/protected-content", {
+    apiVersion: 3,
     title: __("Protected", "memberpress"),
     description: __(
       "Layout blocks and content protected by MemberPress.",
@@ -35,7 +37,8 @@ if (!disabled_blocks.includes("protected-content")) {
         type: "string"
       }
     },
-    edit({ attributes, setAttributes, className }) {
+    edit({ attributes, setAttributes }) {
+      const blockProps = useBlockProps();
       const { rule, ifallowed, unauth, unauth_message } = attributes;
       const ruleInfo = rules.filter(r => r.value === parseInt(rule)).pop();
 
@@ -147,7 +150,7 @@ if (!disabled_blocks.includes("protected-content")) {
             </PanelBody>
           </InspectorControls>
 
-          <div className={className}>
+          <div {...blockProps}>
             <Placeholder
               icon="lock"
               label={__("MemberPress Protected Content", "memberpress")}
@@ -163,7 +166,7 @@ if (!disabled_blocks.includes("protected-content")) {
     },
     save() {
       return (
-        <div>
+        <div {...useBlockProps.save()}>
           <InnerBlocks.Content />
         </div>
       );

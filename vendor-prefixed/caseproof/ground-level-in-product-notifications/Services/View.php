@@ -4,17 +4,103 @@ declare(strict_types=1);
 
 namespace MemberPress\GroundLevel\InProductNotifications\Services;
 
-use MemberPress\GroundLevel\Container\Container;
-use MemberPress\GroundLevel\Container\Contracts\LoadableDependency;
-use MemberPress\GroundLevel\Container\Service;
-use MemberPress\GroundLevel\InProductNotifications\Service as IPNService;
+use MemberPress\GroundLevel\InProductNotifications\Util as IPNUtil;
 use MemberPress\GroundLevel\Support\Concerns\Hookable;
 use MemberPress\GroundLevel\Support\Models\Hook;
 use MemberPress\GroundLevel\Support\Str;
 
-class View extends Service implements LoadableDependency
+/**
+ * View service for rendering the IPN inbox.
+ */
+class View
 {
     use Hookable;
+
+    /**
+     * The IPN utility service.
+     *
+     * @var IPNUtil
+     */
+    protected IPNUtil $util;
+
+    /**
+     * The store service.
+     *
+     * @var Store
+     */
+    protected Store $store;
+
+    /**
+     * The ajax service.
+     *
+     * @var Ajax
+     */
+    protected Ajax $ajax;
+
+    /**
+     * The menu slug for the main admin menu item.
+     *
+     * @inject \MemberPress\GroundLevel\InProductNotifications\IPNServiceProvider::PARAM_MENU_SLUG
+     * @var    string
+     */
+    protected string $menuSlug;
+
+    /**
+     * The hook name for rendering the inbox.
+     *
+     * @inject \MemberPress\GroundLevel\InProductNotifications\IPNServiceProvider::PARAM_RENDER_HOOK
+     * @var    string
+     */
+    protected string $renderHook;
+
+    /**
+     * The file path for assets.
+     *
+     * @inject \MemberPress\GroundLevel\InProductNotifications\IPNServiceProvider::PARAM_FILE
+     * @var    string
+     */
+    protected string $file;
+
+    /**
+     * The theme configuration array.
+     *
+     * @inject \MemberPress\GroundLevel\InProductNotifications\IPNServiceProvider::PARAM_THEME
+     * @var    array
+     */
+    protected array $theme;
+
+    /**
+     * Constructor.
+     *
+     * @param IPNUtil $util       The IPN utility service.
+     * @param Store   $store      The store service.
+     * @param Ajax    $ajax       The ajax service.
+     * @param string  $menuSlug   The menu slug for the main admin menu item.
+     * @param string  $renderHook The hook name for rendering the inbox.
+     * @param string  $file       The file path for assets.
+     * @param array   $theme      The theme configuration array.
+     */
+    public function __construct(
+        IPNUtil $util,
+        Store $store,
+        Ajax $ajax,
+        string $menuSlug,
+        string $renderHook,
+        string $file,
+        array $theme
+    ) {
+        $this->util       = $util;
+        $this->store      = $store;
+        $this->ajax       = $ajax;
+        $this->menuSlug   = $menuSlug;
+        $this->renderHook = $renderHook;
+        $this->file       = $file;
+        $this->theme      = $theme;
+
+        if ($this->util->userHasPermission()) {
+            $this->addHooks();
+        }
+    }
 
     /**
      * Appends the count indicator to the main admin menu item.
@@ -24,10 +110,9 @@ class View extends Service implements LoadableDependency
     public function appendCountToMainMenuItem(): void
     {
         global $menu;
-        $slug = $this->container->get(IPNService::MENU_SLUG);
-        if ($slug) {
+        if ($this->menuSlug) {
             foreach (array_reverse($menu, true) as $index => $menuItem) {
-                if (($menuItem[2] ?? '') === $slug) {
+                if (($menuItem[2] ?? '') === $this->menuSlug) {
                     $menu[$index][0] .= ' ' . trim($this->getMenuCountIndicatorHtm());
                     break;
                 }
@@ -45,7 +130,7 @@ class View extends Service implements LoadableDependency
         return [
             new Hook(
                 Hook::TYPE_ACTION,
-                $this->container->get(IPNService::RENDER_HOOK),
+                $this->renderHook,
                 [$this, 'render']
             ),
             new Hook(
@@ -75,7 +160,7 @@ class View extends Service implements LoadableDependency
      */
     public function didRender(): bool
     {
-        return did_action($this->container->get(IPNService::RENDER_HOOK)) > 0;
+        return did_action($this->renderHook) > 0;
     }
 
     /**
@@ -83,11 +168,10 @@ class View extends Service implements LoadableDependency
      */
     public function enqueue(): void
     {
-        $file = $this->container->get(IPNService::FILE);
         $path = 'assets/ipn-inbox.js';
         wp_enqueue_script(
             $this->getScriptHandle(),
-            plugin_dir_url($file) . $path,
+            plugin_dir_url($this->file) . $path,
             [],
             filemtime(
                 dirname(__FILE__, 2) . "/{$path}"
@@ -116,15 +200,14 @@ class View extends Service implements LoadableDependency
      */
     protected function getMenuCountIndicatorHtm(): string
     {
-        /** @var Store $store */ // phpcs:ignore
-        $store = $this->container->get(Store::class);
-        $count = count($store->fetch()->notifications(false, Store::FILTER_UNREAD));
+        $count = count($this->store->fetch()->notifications(false, Store::FILTER_UNREAD));
         if (empty($count)) {
             return '';
         }
         $countI18n  = number_format_i18n($count);
         $unreadText = sprintf(
-            _n('%s unread notification', '%s unread notifications', $count),
+            // Translators: %s unread notification count.
+            _n('%s unread notification', '%s unread notifications', $count, 'memberpress'),
             $countI18n
         );
 
@@ -157,9 +240,7 @@ class View extends Service implements LoadableDependency
      */
     protected function getNotifications(): string
     {
-        /** @var Store $store */ // phpcs:ignore
-        $store = $this->container->get(Store::class);
-        return wp_json_encode($store->fetch()->notifications());
+        return wp_json_encode($this->store->fetch()->notifications());
     }
 
     /**
@@ -171,7 +252,7 @@ class View extends Service implements LoadableDependency
     {
         $id     = $this->getRootElementId();
         $html   = '<div id="' . $id . '"></div>';
-        $prefix = $this->container->get(IPNService::class)->prefixId();
+        $prefix = $this->util->prefixId();
 
         /**
          * Filters the HTML for the root element where the inbox will be rendered.
@@ -201,7 +282,7 @@ class View extends Service implements LoadableDependency
      */
     public function getRootElementId(): string
     {
-        return $this->container->get(IPNService::class)->prefixId('root');
+        return $this->util->prefixId('root');
     }
 
     /**
@@ -212,9 +293,8 @@ class View extends Service implements LoadableDependency
     public function getScript(): string
     {
         $namespace = Str::toCamelCase(
-            $this->container->get(IPNService::class)->prefixId('inbox')
+            $this->util->prefixId('inbox')
         );
-        $ajax      = $this->container->get(Ajax::class);
         ob_start();
         ?>
         <script type="text/javascript">
@@ -243,13 +323,13 @@ class View extends Service implements LoadableDependency
                                 },
                                 body: new URLSearchParams({
                                     id,
-                                    action: '<?php echo $ajax->action(); ?>',
-                                    <?php echo $ajax::NONCE_FIELD ?>: '<?php echo $ajax->nonce(); ?>'
+                                    action: '<?php echo $this->ajax->action(); ?>',
+                                    <?php echo Ajax::NONCE_FIELD ?>: '<?php echo $this->ajax->nonce(); ?>'
                                 }).toString(),
                             }
                         );
                     },
-                    theme: JSON.parse('<?php echo wp_json_encode($this->container->get(IPNService::THEME)); ?>'),
+                    theme: JSON.parse('<?php echo wp_json_encode($this->theme); ?>'),
                 });
             });
         </script>
@@ -264,19 +344,7 @@ class View extends Service implements LoadableDependency
      */
     public function getScriptHandle(): string
     {
-        return Str::toKebabCase($this->container->get(IPNService::class)->prefixId('inbox'));
-    }
-
-    /**
-     * Loads the dependencies for the service.
-     *
-     * @param \MemberPress\GroundLevel\Container\Container $container The container.
-     */
-    public function load(Container $container): void
-    {
-        if ($container->get(IPNService::class)->userHasPermission()) {
-            $this->addHooks();
-        }
+        return Str::toKebabCase($this->util->prefixId('inbox'));
     }
 
     /**

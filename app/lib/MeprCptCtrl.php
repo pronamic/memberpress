@@ -62,13 +62,6 @@ abstract class MeprCptCtrl extends MeprBaseCtrl
 
         // Only do this for our own CPT's.
         switch ($post->post_type) {
-            case 'memberpresscoupon':
-                $use_transient_cache = MeprHooks::apply_filters('mepr_cpt_all_use_transient_cache', true, $post->post_type, 'MeprCoupon');
-                if (!$use_transient_cache) {
-                    return;
-                }
-                MeprCptModel::all('MeprCoupon', true);
-                break;
             case 'memberpressgroup':
                 $use_transient_cache = MeprHooks::apply_filters('mepr_cpt_all_use_transient_cache', true, $post->post_type, 'MeprGroup');
                 if (!$use_transient_cache) {
@@ -144,11 +137,12 @@ abstract class MeprCptCtrl extends MeprBaseCtrl
             __('%s updated.', 'memberpress'),
             $singular_name
         );
-        $messages[$slug][5] = isset($_GET['revision']) ? sprintf(
+        $revision           = (int) MeprAppCtrl::get_param('revision');
+        $messages[$slug][5] = $revision ? sprintf(
             // Translators: %1$s: singular name, %2$s: revision title.
             __('%1$s restored to revision from %2$s', 'memberpress'),
             $singular_name,
-            wp_post_revision_title((int) $_GET['revision'], false)
+            wp_post_revision_title($revision, false)
         ) : false;
 
         if ($public) {
@@ -174,14 +168,14 @@ abstract class MeprCptCtrl extends MeprBaseCtrl
         );
 
         if ($public) {
-            $messages[$slug][8]  = sprintf(
+            $messages[$slug][8] = sprintf(
                 // Translators: %1$s: singular name, %2$s: preview link, %3$s: singular name.
                 __('%1$s submitted. <a target="_blank" href="%2$s">Preview %3$s</a>', 'memberpress'),
                 $singular_name,
                 esc_url(add_query_arg('preview', 'true', get_permalink($post_ID))),
                 $singular_name
             );
-            $messages[$slug][9]  = sprintf(
+            $messages[$slug][9] = sprintf(
                 // Translators: %1$s: singular name, %2$s: scheduled date, %3$s: view link, %4$s: singular name.
                 __('%1$s scheduled for: <strong>%2$s</strong>. <a target="_blank" href="%3$s">Preview %4$s</a>', 'memberpress'),
                 $singular_name,
@@ -197,12 +191,12 @@ abstract class MeprCptCtrl extends MeprBaseCtrl
                 $singular_name
             );
         } else {
-            $messages[$slug][8]  = sprintf(
+            $messages[$slug][8] = sprintf(
                 // Translators: %1$s: singular name.
                 __('%s submitted.', 'memberpress'),
                 $singular_name
             );
-            $messages[$slug][9]  = sprintf(
+            $messages[$slug][9] = sprintf(
                 // Translators: %1$s: singular name, %2$s: scheduled date.
                 __('%1$s scheduled for: <strong>%2$s</strong>.', 'memberpress'),
                 $singular_name,

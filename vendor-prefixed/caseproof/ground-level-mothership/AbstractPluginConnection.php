@@ -4,23 +4,28 @@ declare(strict_types=1);
 
 namespace MemberPress\GroundLevel\Mothership;
 
-use MemberPress\GroundLevel\Container\Service as BaseService;
-
 /**
- * This class is used to serve as a contract to set how the plugin gets/sets data (license key, domain, email, api token) used to connect to the mothership.
+ * Per-plugin configuration for Mothership. Plugins extend this class and override
+ * the defaults to customize how the plugin connects to Mothership.
  *
- * Two authentication methods are supported:
- * 1. License Key and Domain.
- * 2. Email and API Token.
+ * The `resolve*()` methods are called by {@see Credentials} and should not be called
+ * directly by consumer code - use the matching `Credentials` getter instead.
  *
- * The License Key and Domain method is the default and is used to authenticate the plugin.
+ * Two auth methods are supported, chosen at request time:
+ * 1. License Key + Domain - used when the license key is set.
+ * 2. Email + API Token - used when the license key is not set.
  *
  * @property string $pluginId     The ID of the plugin using this component.
  * @property string $pluginPrefix The prefix of the plugin using this component.
  * @property string $productId    The ID of the product using this component.
+ * @property string $pluginFile   The plugin basename relative to the plugins directory.
  */
-abstract class AbstractPluginConnection extends BaseService
+abstract class AbstractPluginConnection
 {
+    public const AUTOMATIC_UPDATE_ALL   = 'all';
+    public const AUTOMATIC_UPDATE_MINOR = 'minor';
+    public const AUTOMATIC_UPDATE_NONE  = 'none';
+
     /**
      * The ID of the plugin using this component.
      *
@@ -45,6 +50,16 @@ abstract class AbstractPluginConnection extends BaseService
     protected string $productId = '';
 
     /**
+     * The plugin basename relative to the plugins directory.
+     *
+     * For example: 'ground-level/ground-level.php'. This is the same format returned
+     * by WordPress's `plugin_basename()` function.
+     *
+     * @var string
+     */
+    protected string $pluginFile = '';
+
+    /**
      * Magic method to get the property of the class.
      *
      * @param  string $name The name of the property.
@@ -63,57 +78,146 @@ abstract class AbstractPluginConnection extends BaseService
      *
      * @return boolean
      */
-    abstract public function getLicenseActivationStatus(): bool;
+    public function getLicenseActivationStatus(): bool
+    {
+        return (bool) get_option($this->pluginId . '_license_active', false);
+    }
+
 
     /**
-     * Updates the license activation status.
+     * Sets the license activation status.
+     *
+     * Returns true without writing when the stored status already matches $status.
      *
      * @param  boolean $status The new status of the license activation.
-     * @return void
+     * @return boolean Whether the license activation status is now $status.
      */
-    abstract public function updateLicenseActivationStatus(bool $status): void;
-
-    /**
-     * Gets the License Key.
-     *
-     * @return string The License Key.
-     */
-    abstract public function getLicenseKey(): string;
-
-    /**
-     * Updates the License Key.
-     *
-     * @param  string $licenseKey The License Key.
-     * @return void
-     */
-    abstract public function updateLicenseKey(string $licenseKey): void;
-
-    /**
-     * Gets the Domain.
-     *
-     * @return string The Domain.
-     */
-    public function getDomain(): string
+    public function setLicenseActivationStatus(bool $status): bool
     {
-        return parse_url(get_home_url(), PHP_URL_HOST);
+        if ($this->getLicenseActivationStatus() === $status) {
+            return true;
+        }
+
+        return update_option($this->pluginId . '_license_active', $status);
     }
 
     /**
-     * Gets the Email.
+     * Whether to include prerelease versions (alpha, beta, custom or release_candidate) when checking for updates.
      *
-     * @return string The Email.
+     * @return boolean
      */
-    public function getEmail(): string
+    public function allowPrereleaseVersions(): bool
+    {
+        /**
+         * Filters whether prerelease versions are included when checking for updates.
+         *
+         * @param bool $allow Whether to allow prerelease versions. Default false.
+         */
+        return (bool) apply_filters("{$this->pluginId}_allow_prerelease_versions", false);
+    }
+
+    /**
+     * Controls which updates are applied automatically during WordPress background updates.
+     *
+     * Possible values:
+     * - {@see self::AUTOMATIC_UPDATE_ALL}   - auto-update for all versions including major bumps.
+     * - {@see self::AUTOMATIC_UPDATE_MINOR} - auto-update for minor and patch only, blocks major bumps.
+     * - {@see self::AUTOMATIC_UPDATE_NONE}  - never auto-update.
+     *
+     * @return string
+     */
+    public function automaticUpdates(): string
+    {
+        /**
+         * Filters the automatic update level for the plugin.
+         *
+         * @param string $level The automatic update level. Default self::AUTOMATIC_UPDATE_MINOR.
+         */
+        return (string) apply_filters("{$this->pluginId}_automatic_updates", self::AUTOMATIC_UPDATE_MINOR);
+    }
+
+    /**
+     * Gets the account URL.
+     *
+     * @return string The account URL.
+     */
+    public function getAccountUrl(): string
     {
         return '';
     }
 
     /**
-     * Gets the API Token.
+     * Resolves the license key from storage.
      *
-     * @return string The API Token.
+     * IMPORTANT: Called by {@see Credentials}. Consumer code should use
+     * {@see Credentials::getLicenseKey()} to read the license key.
+     *
+     * @internal
+     *
+     * @return string The license key.
      */
-    public function getApiToken(): string
+    public function resolveLicenseKey(): string
+    {
+        return (string) get_option($this->pluginId . '_license_key', '');
+    }
+
+    /**
+     * Stores the license key.
+     *
+     * IMPORTANT: Called by {@see Credentials}. Consumer code should use
+     * {@see Credentials::setLicenseKey()} to write the license key.
+     *
+     * @internal
+     *
+     * @param  string $licenseKey The license key.
+     * @return boolean Whether the license key was stored successfully.
+     */
+    public function storeLicenseKey(string $licenseKey): bool
+    {
+        return update_option($this->pluginId . '_license_key', $licenseKey);
+    }
+
+    /**
+     * Resolves the activation domain from storage.
+     *
+     * IMPORTANT: Called by {@see Credentials}. Consumer code should use
+     * {@see Credentials::getDomain()} to read the activation domain.
+     *
+     * @internal
+     *
+     * @return string The activation domain.
+     */
+    public function resolveDomain(): string
+    {
+        return parse_url(get_home_url(), PHP_URL_HOST);
+    }
+
+    /**
+     * Resolves the email from storage.
+     *
+     * IMPORTANT: Called by {@see Credentials}. Consumer code should use
+     * {@see Credentials::getEmail()} to read the email.
+     *
+     * @internal
+     *
+     * @return string The email.
+     */
+    public function resolveEmail(): string
+    {
+        return '';
+    }
+
+    /**
+     * Resolves the API token from storage.
+     *
+     * IMPORTANT: Called by {@see Credentials}. Consumer code should use
+     * {@see Credentials::getApiToken()} to read the API token.
+     *
+     * @internal
+     *
+     * @return string The API token.
+     */
+    public function resolveApiToken(): string
     {
         return '';
     }

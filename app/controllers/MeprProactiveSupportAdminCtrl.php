@@ -65,10 +65,10 @@ class MeprProactiveSupportAdminCtrl extends MeprBaseCtrl
 
         $this->maybe_handle_settings_form();
 
-        $search_value = isset($_GET['mepr_search']) ? sanitize_text_field(wp_unslash($_GET['mepr_search'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        $search_value = isset($_GET['mepr_search']) ? sanitize_text_field(wp_unslash($_GET['mepr_search'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only filter.
         $filters      = [
-            'trigger' => isset($_GET['mepr_trigger']) ? sanitize_key(wp_unslash($_GET['mepr_trigger'])) : '', // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            'status'  => isset($_GET['mepr_status']) ? sanitize_key(wp_unslash($_GET['mepr_status'])) : '', // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+            'trigger' => isset($_GET['mepr_trigger']) ? sanitize_key(wp_unslash($_GET['mepr_trigger'])) : '', // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only filter.
+            'status'  => isset($_GET['mepr_status']) ? sanitize_key(wp_unslash($_GET['mepr_status'])) : '', // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only filter.
             'search'  => strtolower($search_value),
         ];
 
@@ -95,7 +95,10 @@ class MeprProactiveSupportAdminCtrl extends MeprBaseCtrl
             '/admin/proactive-support/log-list',
             compact('records', 'logs', 'global_opt_out', 'queue', 'filters', 'statuses', 'analytics', 'current_tab', 'opted_out_emails')
         );
-        echo $view; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+
+        // The view registers its styles; print them ahead of the page instead of in the footer.
+        wp_print_styles(['mepr-proactive-support-analytics']);
+        echo wp_kses($view, MeprAppHelper::kses_form_tags());
     }
 
     /**
@@ -227,7 +230,7 @@ class MeprProactiveSupportAdminCtrl extends MeprBaseCtrl
      */
     private function maybe_handle_settings_form()
     {
-        if (filter_input(INPUT_SERVER, 'REQUEST_METHOD') !== 'POST') { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+        if (filter_input(INPUT_SERVER, 'REQUEST_METHOD') !== 'POST') {
             return;
         }
 
@@ -250,8 +253,8 @@ class MeprProactiveSupportAdminCtrl extends MeprBaseCtrl
         );
 
         // Clear transient notice query arg if present.
-        if (isset($_GET['mepr_proactive_notice'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            unset($_GET['mepr_proactive_notice']); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        if (isset($_GET['mepr_proactive_notice'])) {
+            unset($_GET['mepr_proactive_notice']);
         }
     }
 
@@ -269,9 +272,9 @@ class MeprProactiveSupportAdminCtrl extends MeprBaseCtrl
         check_admin_referer('mepr_proactive_export');
 
         $filters = [
-            'trigger' => isset($_GET['mepr_trigger']) ? sanitize_key(wp_unslash($_GET['mepr_trigger'])) : '', // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            'status'  => isset($_GET['mepr_status']) ? sanitize_key(wp_unslash($_GET['mepr_status'])) : '', // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            'search'  => isset($_GET['mepr_search']) ? sanitize_text_field(wp_unslash($_GET['mepr_search'])) : '', // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+            'trigger' => isset($_GET['mepr_trigger']) ? sanitize_key(wp_unslash($_GET['mepr_trigger'])) : '',
+            'status'  => isset($_GET['mepr_status']) ? sanitize_key(wp_unslash($_GET['mepr_status'])) : '',
+            'search'  => isset($_GET['mepr_search']) ? sanitize_text_field(wp_unslash($_GET['mepr_search'])) : '',
         ];
 
         $records = MeprProactiveSupportRepository::search([

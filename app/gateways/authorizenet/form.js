@@ -151,7 +151,7 @@
             if (response.messages.resultCode === "Error") {
                 var i = 0;
                 while (i < response.messages.message.length) {
-                    container.find('.mepr-authorizenet-errors').append("<p>" +  response.messages.message[i].text + "</p>");
+                    container.find('.mepr-authorizenet-errors').append($('<p>').text(response.messages.message[i].text));
                     this.allowResubmission();
                     i = i + 1;
                 }

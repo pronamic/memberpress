@@ -24,7 +24,13 @@ do_action('mepr_rl_before_main', get_defined_vars()); ?>
       </div>
     <?php endif; ?>
 
-    <?php if (is_active_sidebar('mepr_rl_global_footer')) : ?>
+    <?php if (
+      is_active_sidebar('mepr_rl_global_footer') &&
+      !MeprReadyLaunchCtrl::template_enabled('cart') &&
+      !MeprReadyLaunchCtrl::template_enabled('shop') &&
+      !MeprReadyLaunchCtrl::template_enabled('thankyou') &&
+      !is_page(MeprOptions::fetch()->cart_checkout_page_id ?? 0)
+) : ?>
       <div id="mepr-rl-global-footer-widget" class="mepr-rl-global-footer-widget widget-area" role="complementary">
         <?php dynamic_sidebar('mepr_rl_global_footer'); ?>
       </div>

@@ -11,6 +11,19 @@ jQuery(document).ready(function ($) {
   $(document).on("remove-disabled-attr", reEnableElements)
   $(document).on("click", "#load-more-subscriptions", loadMoreSubscriptions)
   $(document).on("click", "#load-more-payments", loadMorePayments)
+  $(document).off("click.meprSuspend", ".mepr-account-suspend").on("click.meprSuspend", ".mepr-account-suspend", confirmSuspend)
+
+  /**
+   * Asks for confirmation before following the pause link.
+   * @param {Object} event object.
+   */
+  function confirmSuspend(event) {
+    var message = $(this).attr('data-confirm') || window.meprSuspendConfirm;
+
+    if (!window.confirm(message)) {
+      event.preventDefault();
+    }
+  }
 
   /**
    * Opens Modal Window
@@ -30,7 +43,8 @@ jQuery(document).ready(function ($) {
     } else if ('name' == fieldName) {
       var $currentRow = $modal.find($("input[id^='user_first_name'], select[id^='user_last_name']")).closest('.mp-form-row');
     } else {
-      var $currentRow = $modal.find('#' + fieldName).closest('.mp-form-row');
+      // Custom-field keys can hold percent-encoded emoji (%f0…), which break an unescaped selector.
+      var $currentRow = $modal.find('#' + $.escapeSelector(fieldName)).closest('.mp-form-row');
     }
 
     // add diabled class to all form elements except those of current row.
@@ -125,7 +139,7 @@ jQuery(document).ready(function ($) {
 
     var $form = $(this);
     var formData = new FormData(this);
-    formData.append("action", "save_profile_changes");
+    formData.append("action", "mepr_save_profile_changes");
     formData.append("nonce", MeprAccount.nonce);
 
     // Let's add checkboxes, whether checked or unchecked
@@ -201,12 +215,12 @@ jQuery(document).ready(function ($) {
       .done(function (response) {
         $('#mepr-account-content').html(response.data);
 
-        $('.mepr-open-resume-confirm, .mepr-open-cancel-confirm').magnificPopup({
+        $('.mepr-open-resume-confirm, .mepr-open-cancel-confirm').meprDialog({
           type: 'inline',
           closeBtnInside: false
         });
 
-        $('.mepr-open-upgrade-popup').magnificPopup({
+        $('.mepr-open-upgrade-popup').meprDialog({
           type: 'inline',
           closeBtnInside: false
         });
@@ -243,7 +257,7 @@ jQuery(document).ready(function ($) {
    * @returns Promise
    */
   function _fetch(data = {}) {
-    args = {
+    var args = {
       type: 'POST',
       url: MeprAccount.ajax_url,
       dataType: 'json',

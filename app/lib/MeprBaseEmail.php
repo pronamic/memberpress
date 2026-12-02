@@ -167,10 +167,14 @@ abstract class MeprBaseEmail
     public function formatted_subject($values = [], $subject = false)
     {
         if ($subject) {
-            return $this->replace_variables($subject, $values);
+            $formatted = $this->replace_variables($subject, $values);
         } else {
-            return $this->replace_variables($this->subject(), $values);
+            $formatted = $this->replace_variables($this->subject(), $values);
         }
+
+        // Settings store 4-byte characters as HTML numeric entities.
+        // Subjects are sent as plain text, so decode before wp_mail().
+        return html_entity_decode($formatted, ENT_QUOTES, 'UTF-8');
     }
 
     /**
@@ -228,7 +232,7 @@ abstract class MeprBaseEmail
         $subject     = MeprHooks::apply_filters('mepr_email_send_subject', $subject, $this, $body, $values);
         $attachments = MeprHooks::apply_filters('mepr_email_send_attachments', [], $this, $body, $values);
 
-        $bkg_enabled =  MeprHooks::apply_filters('mepr_bkg_email_jobs_enabled', get_option('mp-bkg-email-jobs-enabled'));
+        $bkg_enabled =  MeprHooks::apply_filters('mepr_bkg_email_jobs_enabled', get_option('mepr-bkg-email-jobs-enabled'));
 
         if (!$bkg_enabled || ( defined('DOING_CRON') && DOING_CRON )) {
             if (!isset($this->to) or empty($this->to)) {
@@ -292,9 +296,9 @@ abstract class MeprBaseEmail
      */
     public function mailer_init($phpmailer)
     {
-        // Plain text
-        // Decode body.
-        $phpmailer->AltBody = wp_specialchars_decode($phpmailer->Body, ENT_QUOTES);
+        // Plain text. html_entity_decode turns the stored hex numeric entities
+        // back into characters; wp_specialchars_decode does not.
+        $phpmailer->AltBody = html_entity_decode($phpmailer->Body, ENT_QUOTES, 'UTF-8');
         $phpmailer->AltBody = MeprUtils::convert_to_plain_text($phpmailer->AltBody);
 
         // Replace variables in email.
@@ -390,14 +394,15 @@ abstract class MeprBaseEmail
      */
     private function footer()
     {
-        ob_start();
-        ?>
-        <div id="footer" style="width: 680px; padding: 0; margin: 0 auto; text-align: center;">
-            <?php echo join('&#124;', $this->footer_links()); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
-        </div>
-        <?php
+        $footer = MeprView::capture(function () {
+            ?>
+            <div id="footer" style="width: 680px; padding: 0; margin: 0 auto; text-align: center;">
+                <?php echo wp_kses(join('&#124;', $this->footer_links()), ['a' => ['href' => []]]); ?>
+            </div>
+            <?php
+        });
 
-        return ob_get_clean();
+        return $footer;
     }
 
     /**

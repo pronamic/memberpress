@@ -104,12 +104,12 @@ return MeprHooks::apply_filters('mepr_events', [
         'unique' => true,
     ],
     // Member Status Change Events.
-    'account-is-active'    => (object) [
-        'unique' => false,
+    'account-is-active'                    => (object) [
+        'unique'     => false,
         'time_limit' => 60, // Prevents multiple triggers within a 1-minute window.
     ],
-    'account-is-inactive'    => (object) [
-        'unique' => false,
+    'account-is-inactive'                  => (object) [
+        'unique'     => false,
         'time_limit' => 60, // Prevents multiple triggers within a 1-minute window.
     ],
 

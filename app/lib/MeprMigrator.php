@@ -48,9 +48,7 @@ abstract class MeprMigrator implements MeprMigratorInterface
      */
     public static function before_start()
     {
-        if (function_exists('set_time_limit')) {
-            set_time_limit(0); // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
-        }
+        MeprUtils::extend_time_limit(MeprUtils::hours(1));
 
         wp_defer_term_counting(true);
         wp_defer_comment_counting(true);
@@ -128,17 +126,20 @@ abstract class MeprMigrator implements MeprMigratorInterface
     }
 
     /**
-     * Get the limit and offset from the given request data (if any).
+     * Get the limit and cursor from the given request data (if any).
+     *
+     * Cursor 0 is a valid starting position (begin at the first row), so a
+     * cursor of 0 or greater is accepted.
      *
      * @param  array   $data          The data for the current request.
      * @param  integer $default_limit The default limit to use if none exists in the request data.
      * @return array
      */
-    protected function get_request_limit_offset(array $data, int $default_limit): array
+    protected function get_request_limit_cursor(array $data, int $default_limit): array
     {
         $limit  = isset($data['limit']) && is_numeric($data['limit']) && $data['limit'] > 0 ? MeprUtils::clamp((int) $data['limit'], 1, 500) : $default_limit;
-        $offset = isset($data['offset']) && is_numeric($data['offset']) && $data['offset'] > 0 ? (int) $data['offset'] : 0;
+        $cursor = isset($data['cursor']) && is_numeric($data['cursor']) && $data['cursor'] >= 0 ? (int) $data['cursor'] : 0;
 
-        return [$limit, $offset];
+        return [$limit, $cursor];
     }
 }

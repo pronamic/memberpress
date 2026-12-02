@@ -3,7 +3,7 @@
 } ?>
 
 <?php
-$products     = $group->products();
+$products     = $group->pricing_page_products();
 $mepr_options = MeprOptions::fetch();
 
 // Limit products to five items for now.
@@ -18,11 +18,11 @@ if (empty($button_color)) {
     $button_color = '#06429E';
 }
 
-$group_theme         = preg_replace('~\.css$~', '', (is_null($theme) ? $group->group_theme : $theme));
-$group_template      = 'pro-template';
+$group_theme          = preg_replace('~\.css$~', '', (is_null($theme) ? $group->group_theme : $theme));
+$group_template       = 'pro-template';
 $coupon_discount_note = $group->coupon_discount_note ?? '';
-$group               = null;
-$preview        = false; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+$group                = null;
+$preview              = false; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
 ?>
 <div class="mepr-price-menu <?php echo esc_attr($group_theme); ?> <?php echo esc_attr($group_template); ?>">
 
@@ -39,70 +39,76 @@ $preview        = false; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Pr
     <?php
     if (!empty($products)) {
         foreach ($products as $product) {
-            ob_start();
-            $benefits = '';
-
-            if ($group === null) {
-                $group = new MeprGroup();
-            }
-
-            if (!empty($product->pricing_benefits)) {
-                $benefits = '<div class="mepr-price-box-benefits-list">';
-
-                foreach ($product->pricing_benefits as $index => $b) {
-                    if ('' !== trim($b)) {
-                        $benefits .= '<div class="mepr-price-box-benefits-item">';
-                        // phpcs:ignore Generic.Files.LineLength.TooLong -- inline SVG.
-                        $benefits .= '<span class="mepr-price-box-benefits-icon"> <svg width="13" height="11" viewBox="0 0 13 11" fill="none" xmlns="http://www.w3.org/2000/svg"> <path d="M12.2722 2.07898L6.56801 9.81981C6.43197 10.0003 6.22912 10.1186 6.00503 10.148C5.78094 10.1775 5.55441 10.1157 5.37634 9.97648L1.30301 6.71981C0.943564 6.43216 0.885361 5.90759 1.17301 5.54815C1.46066 5.1887 1.98523 5.1305 2.34468 5.41815L5.74134 8.13565L10.9305 1.09315C11.1007 0.837804 11.3974 0.696631 11.7029 0.725677C12.0083 0.754722 12.2731 0.949287 12.3921 1.23212C12.5111 1.51496 12.465 1.8403 12.2722 2.07898Z" fill="black" /> </svg> </span>';
-                        $benefits .= MeprHooks::apply_filters('mepr_price_box_benefit', $b, $index);
-                        $benefits .= '</div>';
-                    }
-                }
-                $benefits .= '</div>';
-            }
-
-            $user = MeprUtils::get_currentuserinfo(); // If not logged in, $user will be false.
-            // Always true for now - users can click the button and see the
-            // custom "you don't have access" message now.
-            $active = true;
-
-            $group_classes_str = ($product->is_highlighted) ? 'highlighted' : '';
-            $group_classes_str = MeprHooks::apply_filters(
-                'mepr_group_css_classes_string',
-                $group_classes_str,
+            $output = MeprView::capture(static function () use (
+                &$group,
                 $product,
-                $group,
-                $preview
-            );
+                $preview,
+                $coupon_discount_note,
+                $button_color
+            ) {
+                $benefits = '';
 
-            ?>
+                if ($group === null) {
+                    $group = new MeprGroup();
+                }
+
+                if (!empty($product->pricing_benefits)) {
+                    $benefits = '<div class="mepr-price-box-benefits-list">';
+
+                    foreach ($product->pricing_benefits as $index => $b) {
+                        if ('' !== trim($b)) {
+                            $benefits .= '<div class="mepr-price-box-benefits-item">';
+                            // phpcs:ignore Generic.Files.LineLength.TooLong -- inline SVG.
+                            $benefits .= '<span class="mepr-price-box-benefits-icon"> <svg width="13" height="11" viewBox="0 0 13 11" fill="none" xmlns="http://www.w3.org/2000/svg"> <path d="M12.2722 2.07898L6.56801 9.81981C6.43197 10.0003 6.22912 10.1186 6.00503 10.148C5.78094 10.1775 5.55441 10.1157 5.37634 9.97648L1.30301 6.71981C0.943564 6.43216 0.885361 5.90759 1.17301 5.54815C1.46066 5.1887 1.98523 5.1305 2.34468 5.41815L5.74134 8.13565L10.9305 1.09315C11.1007 0.837804 11.3974 0.696631 11.7029 0.725677C12.0083 0.754722 12.2731 0.949287 12.3921 1.23212C12.5111 1.51496 12.465 1.8403 12.2722 2.07898Z" fill="black" /> </svg> </span>';
+                            $benefits .= MeprHooks::apply_filters('mepr_price_box_benefit', $b, $index);
+                            $benefits .= '</div>';
+                        }
+                    }
+                    $benefits .= '</div>';
+                }
+
+                $user = MeprUtils::get_currentuserinfo(); // If not logged in, $user will be false.
+                // Always true for now - users can click the button and see the
+                // custom "you don't have access" message now.
+                $active = true;
+
+                $group_classes_str = ($product->is_highlighted) ? 'highlighted' : '';
+                $group_classes_str = MeprHooks::apply_filters(
+                    'mepr_group_css_classes_string',
+                    $group_classes_str,
+                    $product,
+                    $group,
+                    $preview
+                );
+
+                ?>
         <div id="mepr-price-box-<?php echo esc_attr($product->ID); ?>"
              class="mepr-price-box <?php echo esc_attr($group_classes_str); ?>">
-            <?php if ($product->is_highlighted) : ?>
+                <?php if ($product->is_highlighted) : ?>
             <div class="mepr-most-popular">
-                <?php
-                echo esc_html(
-                    !empty($product->pricing_badge_txt)
+                    <?php
+                    echo esc_html(
+                        !empty($product->pricing_badge_txt)
                         ? $product->pricing_badge_txt
                         : __('Most Popular', 'memberpress')
-                );
-                ?>
+                    );
+                    ?>
             </div>
-            <?php endif ?>
+                <?php endif ?>
           <div class="mepr-price-box-content">
 
             <div class="mepr-price-box-head">
               <h2 class="mepr-price-box-title">
                 <?php echo wp_kses_post($product->pricing_title); ?>
               </h2>
-              <?php if ($preview) : ?>
+                <?php if ($preview) : ?>
                 <div class="mepr-price-box-price"></div>
                 <span class="mepr-price-box-price-loading">
                   <img src="<?php echo esc_url(admin_url('/images/wpspin_light.gif')); ?>" />
                 </span>
-              <?php elseif ($product->pricing_display !== 'none') : ?>
+                <?php elseif ($product->pricing_display !== 'none') : ?>
                 <div class="mepr-price-box-price">
-                  <?php
+                    <?php
                     $mepr_coupon_code = $product->get_applicable_coupon_code();
                     $mepr_coupon_code = $mepr_coupon_code !== '' ? $mepr_coupon_code : null;
 
@@ -128,7 +134,7 @@ $preview        = false; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Pr
 
                             $is_recurring = !$product->is_one_time_payment();
 
-                            $discount_str   = str_replace(
+                            $discount_str = str_replace(
                                 $mepr_options->currency_symbol,
                                 '<span class="mepr-price-box-price-currency">'
                                     . $mepr_options->currency_symbol . '</span>',
@@ -162,7 +168,7 @@ $preview        = false; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Pr
                     }
                     ?>
                 </div>
-              <?php endif; ?>
+                <?php endif; ?>
 
 
               <div class="mepr-price-box-button">
@@ -217,8 +223,8 @@ $preview        = false; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Pr
 
           </div>
         </div>
-            <?php
-            $output = ob_get_clean();
+                <?php
+            });
             echo wp_kses_post(
                 MeprHooks::apply_filters('mepr_group_page_item_output', $output, $product, $group, $preview)
             );

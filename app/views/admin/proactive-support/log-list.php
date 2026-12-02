@@ -39,8 +39,11 @@ $cancelled_total = $status_counts['cancelled'] ?? 0;
         <?php endforeach; ?>
     </h2>
 
-    <style>
-    .mepr-analytics-grid {
+    <?php
+    wp_register_style('mepr-proactive-support-analytics', false, [], MEPR_VERSION);
+    wp_add_inline_style(
+        'mepr-proactive-support-analytics',
+        '.mepr-analytics-grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
         gap: 12px;
@@ -61,11 +64,13 @@ $cancelled_total = $status_counts['cancelled'] ?? 0;
     .mepr-analytics-card strong {
         font-size: 20px;
         display: block;
-    }
-    </style>
+    }'
+    );
+    wp_enqueue_style('mepr-proactive-support-analytics');
+    ?>
     <?php settings_errors('mepr_proactive_support'); ?>
-    <?php if (isset($_GET['mepr_proactive_notice'])) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended ?>
-        <?php $notice = sanitize_key(wp_unslash($_GET['mepr_proactive_notice'])); // phpcs:ignore WordPress.Security.NonceVerification.Recommended ?>
+    <?php if (isset($_GET['mepr_proactive_notice'])) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only notice flag. ?>
+        <?php $notice = sanitize_key(wp_unslash($_GET['mepr_proactive_notice'])); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only notice flag. ?>
         <?php if ($notice === 'opted_out') : ?>
             <div class="notice notice-success"><p><?php esc_html_e('You have been opted out of proactive support emails.', 'memberpress'); ?></p></div>
         <?php elseif ($notice === 'opted_in') : ?>
@@ -162,8 +167,8 @@ $cancelled_total = $status_counts['cancelled'] ?? 0;
     <?php endif; ?>
 
     <?php if ($current_tab === 'review') : ?>
-        <?php if (isset($_GET['mepr_proactive_review'])) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended ?>
-            <?php $review_notice = sanitize_key(wp_unslash($_GET['mepr_proactive_review'])); // phpcs:ignore WordPress.Security.NonceVerification.Recommended ?>
+        <?php if (isset($_GET['mepr_proactive_review'])) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only notice flag. ?>
+            <?php $review_notice = sanitize_key(wp_unslash($_GET['mepr_proactive_review'])); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only notice flag. ?>
             <div class="notice notice-success">
                 <p>
                     <?php

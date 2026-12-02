@@ -1,12 +1,8 @@
 jQuery(document).ready(function($) {
-  //Showing editable
-  jQuery('.status_initial a').hover(
-  function() {
-    jQuery(this).css({'color' : 'red', 'cursor' : 'pointer'});
-  },
-  function() {
-    jQuery(this).css({'color' : '#21759B', 'cursor' : 'auto'});
-  });
+  // Server error messages arrive HTML-escaped; alert() shows plain text.
+  function decodeText(html) {
+    return new DOMParser().parseFromString(html, 'text/html').documentElement.textContent;
+  }
 
   function updateStatusClass(element, newStatus) {
     jQuery(element).removeClass(function (i, className) {
@@ -32,7 +28,25 @@ jQuery(document).ready(function($) {
   //Saving status field
   jQuery('.status_save').click(function() {
     var i = jQuery(this).attr('data-value');
-    var v = jQuery('.status_edit_'+i).val();
+    var $statusEdit = jQuery('.status_edit_'+i);
+    var v = $statusEdit.val();
+    var isCartTxn = $statusEdit.data('cart-txn') == 1 || $statusEdit.attr('data-cart-txn') === '1';
+
+    // Cart → Refunded: confirm only when the line still has refundable remaining.
+    // The row sends 0 when the server won't send money to the gateway, so there is nothing to confirm.
+    if (isCartTxn && v === 'refunded') {
+      var remaining = parseFloat($statusEdit.attr('data-refundable-remaining'));
+      if (isNaN(remaining)) {
+        remaining = parseFloat($statusEdit.data('refundable-remaining'));
+      }
+      if (remaining > 0) {
+        var confirmMsg = (MeprTxn.cart_refund_confirm || MeprTxn.refund_txn);
+        if (!window.confirm(confirmMsg)) {
+          return false;
+        }
+      }
+    }
+
     var data = {
              action: 'mepr_edit_status',
              id: i,
@@ -41,23 +55,55 @@ jQuery(document).ready(function($) {
     };
     jQuery('.status_editable_'+i).hide();
     jQuery('.status_saving_'+i).show();
-    jQuery.post(ajaxurl, data, function(response) {
-      var trimmed_data = response.replace(/^\s+|\s+$/g, ''); //Trim whitespace
+    jQuery.post(ajaxurl, data)
+      .done(function(response) {
+        var status = v;
+        var notice = '';
 
-      jQuery('.status_initial_'+i+' a').html(trimmed_data);
-      jQuery('.status_saving_'+i).hide();
-      jQuery('.status_initial_'+i).show();
-      updateStatusClass(jQuery('.status_initial_'+i), v);
-    });
+        // Soft success (e.g. already-refunded status correction) returns JSON via wp_send_json_success.
+        if (response && typeof response === 'object' && response.success && response.data) {
+          status = response.data.status || v;
+          notice = response.data.message || '';
+        } else {
+          status = (response || '').toString().replace(/^\s+|\s+$/g, '') || v; //Trim whitespace
+        }
+
+        var label = (status === 'refunded' && MeprTxn.refunded_text) ? MeprTxn.refunded_text : status;
+
+        $statusEdit.val(status);
+        jQuery('.status_initial_'+i+' a').html(label);
+        jQuery('.status_saving_'+i).hide();
+        jQuery('.status_initial_'+i).show();
+        updateStatusClass(jQuery('.status_initial_'+i), status);
+
+        if (notice) {
+          alert(notice);
+        }
+      })
+      .fail(function(xhr) {
+        var msg = (xhr && xhr.responseText) ? xhr.responseText.replace(/^\s+|\s+$/g, '') : '';
+        jQuery('.status_saving_'+i).hide();
+        jQuery('.status_editable_'+i).hide();
+        jQuery('.status_initial_'+i).show();
+        if (msg) {
+          alert(msg);
+        } else if (isCartTxn && v === 'refunded' && MeprTxn.refund_txn_error) {
+          alert(MeprTxn.refund_txn_error);
+        }
+      });
     return false;
   });
 
   jQuery('a.remove-txn-row').click(function(e) {
     e.preventDefault();
     var transactionId = jQuery(this).attr('data-value');
+    var cartOrderId   = jQuery(this).attr('data-cart-order-id');
+    // Cart transactions are a line item of an order — warn that deletion affects the order.
+    var modalTitle    = cartOrderId ? MeprTxn.del_cart_txn_title : MeprTxn.del_txn_title;
+    var modalMessage  = cartOrderId ? MeprTxn.del_cart_txn.replace('%s', cartOrderId) : MeprTxn.del_txn;
       window.MeprModal({
-        title: MeprTxn.del_txn_title,
-        message: MeprTxn.del_txn,
+        title: modalTitle,
+        message: modalMessage,
         confirmText: MeprTxn.confirm_text,
         cancelText: MeprTxn.cancel_text,
         isDestructive: true,
@@ -83,7 +129,8 @@ jQuery(document).ready(function($) {
 
     var data = {
       action: 'mepr_resend_txn_email',
-      id: i
+      id: i,
+      mepr_transactions_nonce: MeprTxn.resend_txn_email_nonce
     };
 
     jQuery.post(ajaxurl, data, function(response) {
@@ -105,7 +152,8 @@ jQuery(document).ready(function($) {
 
     var data = {
       action: 'mepr_send_welcome_email',
-      id: i
+      id: i,
+      mepr_transactions_nonce: MeprTxn.send_welcome_email_nonce
     };
 
     jQuery.post(ajaxurl, data, function(response) {
@@ -135,7 +183,7 @@ jQuery(document).ready(function($) {
         refund_txn_nonce: MeprTxn.refund_txn_nonce
       },
       onError: function(response) {
-        alert(MeprTxn.refund_txn_error + ": " + response);
+        alert(MeprTxn.refund_txn_error + ": " + decodeText(response));
       },
       onSuccess: function() {
         jQuery('div.status_initial_' + transactionId + ' a').text(MeprTxn.refunded_text);
@@ -162,7 +210,7 @@ jQuery(document).ready(function($) {
         refund_txn_cancel_sub_nonce: MeprTxn.refund_txn_cancel_sub_nonce
       },
       onError: function(response) {
-        alert(MeprTxn.refund_txn_error + ": " + response);
+        alert(MeprTxn.refund_txn_error + ": " + decodeText(response));
       },
       onSuccess: function() {
         jQuery('div.status_initial_' + transactionId + ' a').text(MeprTxn.refunded_text);

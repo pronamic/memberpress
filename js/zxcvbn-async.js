@@ -1,45 +1,58 @@
-//Load the larger zxcvbn.js file asynchronously
-(function(){var a;a=function(){var a,b;b=document.createElement("script");b.src=MeprZXCVBN.script_url;b.type="text/javascript";b.async=!0;a=document.getElementsByTagName("script")[0];return a.parentNode.insertBefore(b,a)};null!=window.attachEvent?window.attachEvent("onload",a):window.addEventListener("load",a,!1)}).call(this);
+/*
+ * The zxcvbn library itself is loaded by the zxcvbn-async handle WordPress
+ * registers, which this script depends on. Scoring is guarded on the library
+ * being present because that handle fetches it asynchronously.
+ */
 
 function mepr_score_it($el) {
-  //console.log(zxcvbn($el.val()).score);
+  if (typeof zxcvbn === 'undefined') {
+    return;
+  }
+
   var score = zxcvbn($el.val()).score;
 
+  // The meter lives in the same form as the password field. The cart checkout has no
+  // <form> wrapper, so fall back to its step container there — forms are unaffected.
+  var $scope = $el.closest('form');
+  if (!$scope.length) {
+    $scope = $el.closest('.mepr-checkout-step');
+  }
+
   if($el.val().length == 0) {
-    $el.closest('form').find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-nopass');
-    $el.closest('form').find('.mp-password-strength-display').html(MeprZXCVBN.indicator + '<br/><small>' + MeprZXCVBN.required + '</small>');
-    $el.closest('form').find('.mp-pass-strength').val('0');
+    $scope.find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-nopass');
+    $scope.find('.mp-password-strength-display').html(MeprZXCVBN.indicator + '<br/><small>' + MeprZXCVBN.required + '</small>');
+    $scope.find('.mp-pass-strength').val('0');
   } else {
     switch(score) {
       case 0:
-        $el.closest('form').find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-weakpass');
-        $el.closest('form').find('.mp-password-strength-display').html(MeprZXCVBN.very_weak + '<br/><small>' + MeprZXCVBN.required + '</small>');
-        $el.closest('form').find('.mp-pass-strength').val('0');
+        $scope.find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-weakpass');
+        $scope.find('.mp-password-strength-display').html(MeprZXCVBN.very_weak + '<br/><small>' + MeprZXCVBN.required + '</small>');
+        $scope.find('.mp-pass-strength').val('0');
         break;
       case 1:
-        $el.closest('form').find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-weakpass');
-        $el.closest('form').find('.mp-password-strength-display').html(MeprZXCVBN.weak + '<br/><small>' + MeprZXCVBN.required + '</small>');
-        $el.closest('form').find('.mp-pass-strength').val('1');
+        $scope.find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-weakpass');
+        $scope.find('.mp-password-strength-display').html(MeprZXCVBN.weak + '<br/><small>' + MeprZXCVBN.required + '</small>');
+        $scope.find('.mp-pass-strength').val('1');
         break;
       case 2:
-        $el.closest('form').find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-mediumpass');
-        $el.closest('form').find('.mp-password-strength-display').html(MeprZXCVBN.medium + '<br/><small>' + MeprZXCVBN.required + '</small>');
-        $el.closest('form').find('.mp-pass-strength').val('2');
+        $scope.find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-mediumpass');
+        $scope.find('.mp-password-strength-display').html(MeprZXCVBN.medium + '<br/><small>' + MeprZXCVBN.required + '</small>');
+        $scope.find('.mp-pass-strength').val('2');
         break;
       case 3:
-        $el.closest('form').find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-strongpass');
-        $el.closest('form').find('.mp-password-strength-display').html(MeprZXCVBN.strong + '<br/><small>' + MeprZXCVBN.required + '</small>');
-        $el.closest('form').find('.mp-pass-strength').val('3');
+        $scope.find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-strongpass');
+        $scope.find('.mp-password-strength-display').html(MeprZXCVBN.strong + '<br/><small>' + MeprZXCVBN.required + '</small>');
+        $scope.find('.mp-pass-strength').val('3');
         break;
       case 4:
-        $el.closest('form').find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-strongpass');
-        $el.closest('form').find('.mp-password-strength-display').html(MeprZXCVBN.very_strong + '<br/><small>' + MeprZXCVBN.required + '</small>');
-        $el.closest('form').find('.mp-pass-strength').val('4');
+        $scope.find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-strongpass');
+        $scope.find('.mp-password-strength-display').html(MeprZXCVBN.very_strong + '<br/><small>' + MeprZXCVBN.required + '</small>');
+        $scope.find('.mp-pass-strength').val('4');
         break;
       default:
-        $el.closest('form').find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-nopass');
-        $el.closest('form').find('.mp-password-strength-display').html(MeprZXCVBN.indicator + '<br/><small>' + MeprZXCVBN.required + '</small>');
-        $el.closest('form').find('.mp-pass-strength').val('0');
+        $scope.find('.mp-password-strength-display').attr('class', 'mp-password-strength-display mp-nopass');
+        $scope.find('.mp-password-strength-display').html(MeprZXCVBN.indicator + '<br/><small>' + MeprZXCVBN.required + '</small>');
+        $scope.find('.mp-pass-strength').val('0');
         break;
     }
   }

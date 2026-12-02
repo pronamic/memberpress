@@ -49,13 +49,17 @@ class MeprJobs
         add_action('mepr_jobs_worker', [$this,'worker']);
         add_action('mepr_jobs_cleanup', [$this,'cleanup']);
 
-        if (!wp_next_scheduled('mepr_jobs_worker')) {
-            wp_schedule_event(time() + $this->config->worker->interval, 'mepr_jobs_interval', 'mepr_jobs_worker');
-        }
+        MeprUtils::schedule_event_on_init(
+            time() + $this->config->worker->interval,
+            'mepr_jobs_interval',
+            'mepr_jobs_worker'
+        );
 
-        if (!wp_next_scheduled('mepr_jobs_cleanup')) {
-            wp_schedule_event(time() + $this->config->cleanup->interval, 'mepr_jobs_cleanup_interval', 'mepr_jobs_cleanup');
-        }
+        MeprUtils::schedule_event_on_init(
+            time() + $this->config->cleanup->interval,
+            'mepr_jobs_cleanup_interval',
+            'mepr_jobs_cleanup'
+        );
     }
 
     /**
@@ -146,7 +150,7 @@ class MeprJobs
             SET status = %s
             WHERE status IN (%s,%s)
             AND tries <= %d
-            AND TIMESTAMPDIFF(SECOND,lastrun,%s) >= %d",
+            AND lastrun <= DATE_SUB(%s, INTERVAL %d SECOND)",
             $this->config->status->pending, // Set status to pending.
             $this->config->status->working, // If status = working or.
             $this->config->status->failed, // The status = failed and.
@@ -159,7 +163,7 @@ class MeprJobs
         $wpdb->query($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             "DELETE FROM {$wpdb->mepr_jobs}
             WHERE status = %s
-            AND TIMESTAMPDIFF(SECOND,lastrun,%s) >= %d",
+            AND lastrun <= DATE_SUB(%s, INTERVAL %d SECOND)",
             $this->config->status->complete, // Which have a status = complete.
             MeprUtils::db_now(),
             $this->config->cleanup->delete_completed_after // And the correct number of seconds since lastrun has elapsed.
@@ -169,7 +173,7 @@ class MeprJobs
         $wpdb->query($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             "DELETE FROM {$wpdb->mepr_jobs}
             WHERE tries > %d
-            AND TIMESTAMPDIFF(SECOND,lastrun,%s) >= %d",
+            AND lastrun <= DATE_SUB(%s, INTERVAL %d SECOND)",
             $this->config->cleanup->num_retries, // Which have only been 'n' retries.
             MeprUtils::db_now(),
             $this->config->cleanup->delete_failed_after // And the correct number of seconds since lastrun has elapsed.
@@ -280,6 +284,41 @@ class MeprJobs
 
         // Returns the job id to dequeue later if necessary.
         return $mepr_db->create_record($mepr_db->jobs, $config, true);
+    }
+
+    /**
+     * Is a job of the given class waiting to run, or currently running?
+     *
+     * A `working` row counts only while its `lastrun` falls inside the cleanup
+     * reap window; beyond that it is treated as abandoned. A job killed
+     * outright (out of memory, execution timeout, the host stopping the
+     * process) never reaches fail(), so its row holds the `working` status
+     * while cleanup() raises `tries` beyond `num_retries`, after which nothing
+     * returns it to `pending` for `delete_failed_after`.
+     *
+     * @param  string $classname The job class name.
+     * @return boolean
+     */
+    public function is_job_queued(string $classname): bool
+    {
+        global $wpdb;
+
+        $id = $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+            "SELECT id FROM {$wpdb->mepr_jobs}
+            WHERE class = %s
+            AND (
+                status = %s
+                OR ( status = %s AND lastrun > DATE_SUB(%s, INTERVAL %d SECOND) )
+            )
+            LIMIT 1",
+            $classname,
+            $this->config->status->pending,
+            $this->config->status->working,
+            MeprUtils::db_now(),
+            $this->config->cleanup->retry_after
+        ));
+
+        return !empty($id);
     }
 
     /**
@@ -448,7 +487,7 @@ class MeprJobs
      */
     public function display_option_fields()
     {
-        $enabled = get_option('mp-bkg-email-jobs-enabled', isset($_POST['bkg_email_jobs_enabled']));
+        $enabled = get_option('mepr-bkg-email-jobs-enabled', MeprAppCtrl::get_param('bkg_email_jobs_enabled', null) !== null);
 
         ?>
     <div id="mp-bkg-email-jobs">
@@ -500,10 +539,12 @@ class MeprJobs
     /**
      * Stores the option fields for background jobs.
      *
+     * @param array $posted The submitted options form data.
+     *
      * @return void
      */
-    public function store_option_fields()
+    public function store_option_fields($posted)
     {
-        update_option('mp-bkg-email-jobs-enabled', isset($_POST['bkg_email_jobs_enabled']));
+        update_option('mepr-bkg-email-jobs-enabled', isset($posted['bkg_email_jobs_enabled']));
     }
 }

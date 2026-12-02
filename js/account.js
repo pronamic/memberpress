@@ -1,26 +1,46 @@
 jQuery(document).ready(function ($) {
   const body = $('body');
 
-  $('.mepr-open-resume-confirm, .mepr-open-cancel-confirm').magnificPopup({
+  /*
+   * Bound first, before anything that could throw, so the pause link never navigates unconfirmed.
+   * Rebound on the document with a namespace so the ReadyLaunch account script cannot add a second confirm.
+   */
+  $(document).off('click.meprSuspend', '.mepr-account-suspend').on('click.meprSuspend', '.mepr-account-suspend', function(e) {
+    var message = $(this).attr('data-confirm') || window.meprSuspendConfirm;
+
+    if (!window.confirm(message)) {
+      e.preventDefault();
+    }
+  });
+
+  $('.mepr-open-resume-confirm, .mepr-open-cancel-confirm').meprDialog({
     type: 'inline',
     closeBtnInside: false
   });
 
   body.on('click', '.mepr-confirm-no', function() {
-    $.magnificPopup.close();
+    $.meprDialog.close();
   });
 
+  // Disable the confirm button once clicked, so a second click cannot send a
+  // second cancel or resume while the first request is still running.
   body.on('click', '.mepr-confirm-yes', function(){
+    $(this).prop('disabled', true);
     location.href = $(this).data('url');
   });
 
-  $('.mepr-open-upgrade-popup').magnificPopup({
+  // A page restored from browser history can keep the disabled state.
+  $(window).on('pageshow', function() {
+    $('.mepr-confirm-yes').prop('disabled', false);
+  });
+
+  $('.mepr-open-upgrade-popup').meprDialog({
     type: 'inline',
     closeBtnInside: false
   });
 
   body.on('click', '.mepr-upgrade-cancel', function() {
-    $.magnificPopup.close();
+    $.meprDialog.close();
   });
 
   body.on('click', '.mepr-upgrade-buy-now', function(){
@@ -49,8 +69,9 @@ jQuery(document).ready(function ($) {
     var form = $(this).closest('.mepr-account-form');
     var submittedTelInputs = document.querySelectorAll(".mepr-tel-input");
     for (var i = 0; i < submittedTelInputs.length; i++) {
-      var iti = window.intlTelInputGlobals.getInstance(submittedTelInputs[i]);
-      submittedTelInputs[i].value = iti.getNumber();
+      if (typeof meprGetTelephoneNumber === 'function') {
+        submittedTelInputs[i].value = meprGetTelephoneNumber(submittedTelInputs[i]);
+      }
     }
 
     // Loop through each field and validate if it's required.

@@ -1,5 +1,7 @@
 <?php
 
+use MemberPress\GroundLevel\Mothership\Transients\ActivationTransient;
+
 if (! defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
@@ -294,6 +296,19 @@ class MeprOnboardingHelper
     }
 
     /**
+     * Whether the onboarding wizard can adopt the given gateway as its payment choice
+     * and remove it from the payments step: a Stripe or Authorize.net gateway.
+     *
+     * @param MeprBaseGateway|false $gateway The gateway to check, or false when there is none.
+     *
+     * @return boolean
+     */
+    public static function is_onboarding_gateway($gateway): bool
+    {
+        return $gateway instanceof MeprStripeGateway || $gateway instanceof MeprAuthorizeGateway;
+    }
+
+    /**
      * Get the payment gateway data for the onboarding process.
      *
      * @return array|false The payment gateway data or false if not set.
@@ -317,19 +332,11 @@ class MeprOnboardingHelper
                 'connected' => !empty($gateway->get_public_key()) && !empty($gateway->get_secret_key()),
                 'account'   => $gateway->service_account_name,
             ];
-        } elseif ($gateway instanceof MeprPayPalCommerceGateway) {
-            return [
-                'id'        => $gateway->id,
-                'key'       => 'paypal',
-                'logo_url'  => MEPR_IMAGES_URL . '/PayPal_with_Tagline.svg',
-                'connected' => !empty($gateway->settings->test_client_id) || !empty($gateway->settings->live_client_id),
-                'account'   => '',
-            ];
         } elseif ($gateway instanceof MeprAuthorizeGateway) {
             return [
                 'id'        => $gateway->id,
                 'key'       => 'authorize',
-                'logo_url'  => MEPR_IMAGES_URL . '/onboarding/authorize.net.svg',
+                'logo_url'  => MEPR_BRAND_URL . '/images/onboarding/authorize.net.svg',
                 'connected' => !empty($gateway->settings->login_name) && !empty($gateway->settings->transaction_key) && !empty($gateway->settings->signature_key),
                 'account'   => '',
             ];
@@ -337,7 +344,7 @@ class MeprOnboardingHelper
             return [
                 'id'        => 'MeprAuthorizeGateway',
                 'key'       => 'authorize',
-                'logo_url'  => MEPR_IMAGES_URL . '/onboarding/authorize.net.svg',
+                'logo_url'  => MEPR_BRAND_URL . '/images/onboarding/authorize.net.svg',
                 'connected' => false,
                 'account'   => '',
             ];
@@ -393,7 +400,7 @@ class MeprOnboardingHelper
           <?php endif; ?>
           <?php if ($transaction_count === 0) : ?>
           <div id="mepr-wizard-payment-gateway-expand-menu">
-            <img src="<?php echo esc_url(MEPR_IMAGES_URL . '/onboarding/expand-menu.svg'); ?>" alt="">
+            <img src="<?php echo esc_url(MEPR_BRAND_URL . '/images/onboarding/expand-menu.svg'); ?>" alt="<?php esc_attr_e('Expand details', 'memberpress'); ?>">
           </div>
           <div id="mepr-wizard-payment-gateway-menu" class="mepr-hidden">
             <div id="mepr-wizard-payment-gateway-delete"><?php esc_html_e('Remove', 'memberpress'); ?></div>
@@ -520,11 +527,9 @@ class MeprOnboardingHelper
      */
     public static function is_developer_license()
     {
-        $li = get_site_transient('mepr_license_info');
-        if ($li) {
-            if (in_array($li['product_slug'], ['developer'], true)) {
-                return true;
-            }
+        $activation = memberpress()->container()->get(ActivationTransient::class);
+        if (in_array($activation->productSlug, ['developer'], true)) {
+            return true;
         }
         return false;
     }
@@ -536,14 +541,8 @@ class MeprOnboardingHelper
      */
     public static function is_pro_license()
     {
-        $li     = get_site_transient('mepr_license_info');
-        $is_pro = false;
-
-        if ($li) {
-            $is_pro = self::is_pro_edition($li['product_slug']);
-        }
-
-        return $is_pro;
+        $activation = memberpress()->container()->get(ActivationTransient::class);
+        return self::is_pro_edition($activation->productSlug);
     }
 
     /**
@@ -609,12 +608,8 @@ class MeprOnboardingHelper
      */
     public static function is_scale_license()
     {
-        $li = get_site_transient('mepr_license_info');
-        if ($li) {
-            return self::is_scale_edition($li['product_slug']);
-        }
-
-        return false;
+        $activation = memberpress()->container()->get(ActivationTransient::class);
+        return self::is_scale_edition($activation->productSlug);
     }
 
     /**
@@ -635,24 +630,26 @@ class MeprOnboardingHelper
      */
     public static function get_license_type()
     {
-        $li = get_site_transient('mepr_license_info');
-        if ($li) {
-            if (self::is_elite_edition($li['product_slug'])) {
-                return 'memberpress-elite';
-            }
+        $activation   = memberpress()->container()->get(ActivationTransient::class);
+        $product_slug = $activation->productSlug;
 
-            if (self::is_pro_edition($li['product_slug'])) {
-                return 'memberpress-pro-5';
-            }
-
-            if (in_array($li['product_slug'], ['memberpress-plus','memberpress-plus-2'], true)) {
-                return 'memberpress-plus';
-            }
-
-            return $li['product_slug'];
+        if (empty($product_slug)) {
+            return false;
         }
 
-        return false;
+        if (self::is_elite_edition($product_slug)) {
+            return 'memberpress-elite';
+        }
+
+        if (self::is_pro_edition($product_slug)) {
+            return 'memberpress-pro-5';
+        }
+
+        if (in_array($product_slug, ['memberpress-plus','memberpress-plus-2'], true)) {
+            return 'memberpress-plus';
+        }
+
+        return $product_slug;
     }
 
     /**
@@ -736,6 +733,7 @@ class MeprOnboardingHelper
 
         $addons_installed     = isset($atts['addons_installed']) ? $atts['addons_installed'] : [];
         $addons_not_installed = isset($atts['addons_not_installed']) ? $atts['addons_not_installed'] : [];
+        $addons_failed        = isset($atts['addons_failed']) ? $atts['addons_failed'] : [];
         $payment_gateway      = isset($atts['payment_gateway']) ? $atts['payment_gateway'] : '';
         $license_type         = self::get_license_type();
 
@@ -745,6 +743,10 @@ class MeprOnboardingHelper
 
         if (!is_array($addons_not_installed)) {
             $addons_not_installed = [];
+        }
+
+        if (!is_array($addons_failed)) {
+            $addons_failed = [];
         }
 
         // Check if license type is not pro or developer and Auth.net payment gateway selected.
@@ -767,6 +769,11 @@ class MeprOnboardingHelper
         foreach ($addons_not_installed as $k => $addon_slug) {
             if (in_array($addon_slug, $addons_installed, true)) {
                 unset($addons_not_installed[$k]); // Already installed.
+            } elseif (in_array($addon_slug, $addons_failed, true)) {
+                // The install failed for a non-licensing reason, so it is no evidence that
+                // the user needs a bigger plan. Counting it would recommend an upgrade for
+                // an add-on they are already entitled to.
+                unset($addons_not_installed[$k]);
             }
         }
 

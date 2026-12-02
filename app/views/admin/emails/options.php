@@ -43,7 +43,7 @@
     <ul>
       <li>
         <span class="mepr-field-label"><?php esc_html_e('Subject', 'memberpress'); ?></span><br/>
-        <input class="form-field" type="text" id="<?php echo esc_attr($email->field_name('subject', true)); ?>" name="<?php echo esc_attr($email->field_name('subject')); ?>" value="<?php echo esc_attr($email->subject()); ?>" />
+        <input class="form-field" type="text" id="<?php echo esc_attr($email->field_name('subject', true)); ?>" name="<?php echo esc_attr($email->field_name('subject')); ?>" value="<?php echo esc_attr(html_entity_decode($email->subject(), ENT_QUOTES, 'UTF-8')); ?>" />
       </li>
       <li>
         <span class="mepr-field-label"><?php esc_html_e('Body', 'memberpress'); ?></span><br/>

@@ -1,19 +1,25 @@
-import { render, createElement } from '@wordpress/element';
+import { createRoot, createElement } from '@wordpress/element';
 import { __ } from '@wordpress/i18n';
 import MeprModal from './view';
 import './index.scss';
 
 const { applyFilters, doAction } = wp.hooks;
 
-// Create root if not exists.
+// Cache the React root so we reuse it across opens and can unmount on close.
+let modalRoot = null;
+
+// Create the React root (and its host element) if it doesn't exist yet.
 const ensureRoot = () => {
-    let root = document.getElementById('mepr-modal-root');
-    if (!root) {
-        root = document.createElement('div');
-        root.id = 'mepr-modal-root';
-        document.body.appendChild(root);
+    let el = document.getElementById('mepr-modal-root');
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'mepr-modal-root';
+        document.body.appendChild(el);
     }
-    return root;
+    if (!modalRoot) {
+        modalRoot = createRoot(el);
+    }
+    return modalRoot;
 };
 
 // trim response.
@@ -38,7 +44,7 @@ window.MeprModal = ({
     const root = ensureRoot();
 
     const close = () => {
-        render(null, root);
+        root.render(null);
     };
 
     modalContext = modalContext || ajaxData.action;
@@ -98,7 +104,7 @@ window.MeprModal = ({
         }
     };
 
-    render(
+    root.render(
         createElement(MeprModal, {
             title,
             message,
@@ -110,7 +116,6 @@ window.MeprModal = ({
                 close();
             },
             modalContext,
-        }),
-        root
+        })
     );
 };

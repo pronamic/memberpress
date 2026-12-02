@@ -14,16 +14,26 @@ class MeprAppHelper
     private static $default_allowed_tags = null;
 
     /**
+     * Allowed HTML tags for rendered fragments, including form controls.
+     *
+     * @var array
+     */
+    private static $form_allowed_tags = null;
+
+    /**
      * Displays an information tooltip.
      *
-     * @param string $id    The ID of the tooltip.
-     * @param string $title The title of the tooltip.
-     * @param string $info  The information to display in the tooltip.
+     * @param string $id           The ID of the tooltip.
+     * @param string $title        The title of the tooltip.
+     * @param string $info         The information to display in the tooltip.
+     * @param string $pointer_edge Optional pointer edge ('left'|'right'|'top'|'bottom') controlling which side the popup opens toward. Defaults to the JS default ('left').
      */
-    public static function info_tooltip($id, $title, $info)
+    public static function info_tooltip($id, $title, $info, $pointer_edge = '')
     {
         ?>
-        <span id="mepr-tooltip-<?php echo esc_attr($id); ?>" class="mepr-tooltip">
+        <span id="mepr-tooltip-<?php echo esc_attr($id); ?>" class="mepr-tooltip"<?php if ($pointer_edge) :
+            ?> data-pointer-edge="<?php echo esc_attr($pointer_edge); ?>"<?php
+                               endif; ?>>
       <span><i class="mp-icon mp-icon-info-circled mp-16"></i></span>
       <span class="mepr-data-title mepr-hidden"><?php echo wp_kses_post($title); ?></span>
       <span class="mepr-data-info mepr-hidden"><?php echo wp_kses_post($info); ?></span>
@@ -32,24 +42,57 @@ class MeprAppHelper
     }
 
     /**
+     * Format a price for a JSON response.
+     *
+     * The thousands separator comes back as the literal entity &nbsp; on space-separator
+     * locales, because WP_Locale::init() encodes it for HTML output. JS writes these strings
+     * with .text(), so the entity has to be decoded first.
+     *
+     * Takes the same arguments as format_currency() so it is a drop-in replacement wherever a
+     * price is returned as JSON rather than rendered as HTML.
+     *
+     * @param float       $number          The number to format.
+     * @param boolean     $show_symbol     Whether to show the currency symbol.
+     * @param boolean     $free_str        Whether to display 'Free' for zero values.
+     * @param boolean     $truncate_zeroes Whether to truncate trailing zeroes.
+     * @param string|null $currency_code   ISO 4217 currency code. Null uses display currency.
+     *
+     * @return string The formatted price, safe to render as plain text.
+     */
+    public static function format_currency_for_json($number, $show_symbol = true, $free_str = true, $truncate_zeroes = false, $currency_code = null)
+    {
+        return html_entity_decode(
+            (string) self::format_currency($number, $show_symbol, $free_str, $truncate_zeroes, $currency_code),
+            ENT_QUOTES,
+            'UTF-8'
+        );
+    }
+
+    /**
      * Formats a number as currency.
      *
-     * @param float   $number          The number to format.
-     * @param boolean $show_symbol     Whether to show the currency symbol.
-     * @param boolean $free_str        Whether to display 'Free' for zero values.
-     * @param boolean $truncate_zeroes Whether to truncate trailing zeroes.
+     * @param float       $number          The number to format.
+     * @param boolean     $show_symbol     Whether to show the currency symbol.
+     * @param boolean     $free_str        Whether to display 'Free' for zero values.
+     * @param boolean     $truncate_zeroes Whether to truncate trailing zeroes.
+     * @param string|null $currency_code   ISO 4217 currency code. Null uses display currency.
      *
      * @return string The formatted currency string.
      */
-    public static function format_currency($number, $show_symbol = true, $free_str = true, $truncate_zeroes = false)
+    public static function format_currency($number, $show_symbol = true, $free_str = true, $truncate_zeroes = false, $currency_code = null)
     {
         global $wp_locale;
-        $mepr_options = MeprOptions::fetch();
-        $dp           = $wp_locale->number_format['decimal_point'];
+
+        // Resolve currency: explicit param > display (primary in admin, active on storefront).
+        if ($currency_code === null) {
+            $currency_code = MeprCurrencyService::get_display_currency();
+        }
+
+        $dp = $wp_locale->number_format['decimal_point'];
 
         if ((float) $number > 0.00 || !$free_str) {
             // Do decimal and 0's handling before adding symbol.
-            if (MeprUtils::is_zero_decimal_currency()) {
+            if (MeprCurrencyService::is_zero_decimal($currency_code)) {
                 $rstr = (string) MeprUtils::format_currency_float((float) $number, 0);
             } else {
                 $rstr = (string) MeprUtils::format_currency_float((float) $number, 2);
@@ -60,17 +103,20 @@ class MeprAppHelper
             }
 
             if ($show_symbol) {
+                $symbol       = MeprCurrencyService::get_symbol($currency_code);
+                $symbol_after = MeprCurrencyService::is_symbol_after($currency_code);
+
                 if ($rstr < 0) {
-                    if (!$mepr_options->currency_symbol_after) {
-                        $rstr = '(' . $mepr_options->currency_symbol . str_replace('-', '', $rstr) . ')';
+                    if (!$symbol_after) {
+                        $rstr = '(' . $symbol . str_replace('-', '', $rstr) . ')';
                     } else {
-                        $rstr = '(' . str_replace('-', '', $rstr) . $mepr_options->currency_symbol . ')';
+                        $rstr = '(' . str_replace('-', '', $rstr) . $symbol . ')';
                     }
                 } else {
-                    if (!$mepr_options->currency_symbol_after) {
-                        $rstr = $mepr_options->currency_symbol . $rstr;
+                    if (!$symbol_after) {
+                        $rstr = $symbol . $rstr;
                     } else {
-                        $rstr = $rstr . $mepr_options->currency_symbol;
+                        $rstr = $rstr . $symbol;
                     }
                 }
             }
@@ -98,6 +144,39 @@ class MeprAppHelper
             'post_status'    => 'publish',
             'comment_status' => 'closed',
         ]);
+    }
+
+    /**
+     * Create Cart, Shop, and Checkout pages when their option IDs are missing.
+     *
+     * Call only when the cart is enabled. Does not store options — the caller persists.
+     *
+     * @param MeprOptions $mepr_options Options object to stamp page IDs onto.
+     *
+     * @return void
+     */
+    public static function ensure_cart_pages($mepr_options)
+    {
+        if (!isset($mepr_options->cart_page_id) || !is_numeric($mepr_options->cart_page_id) || (int) $mepr_options->cart_page_id === 0) {
+            $mepr_options->cart_page_id = self::auto_add_page(
+                __('Cart', 'memberpress'),
+                '<!-- wp:memberpress/cart /-->'
+            );
+        }
+
+        if (!isset($mepr_options->shop_page_id) || !is_numeric($mepr_options->shop_page_id) || (int) $mepr_options->shop_page_id === 0) {
+            $mepr_options->shop_page_id = self::auto_add_page(
+                __('Shop', 'memberpress'),
+                '<!-- wp:memberpress/shop /-->'
+            );
+        }
+
+        if (!isset($mepr_options->cart_checkout_page_id) || !is_numeric($mepr_options->cart_checkout_page_id) || (int) $mepr_options->cart_checkout_page_id === 0) {
+            $mepr_options->cart_checkout_page_id = self::auto_add_page(
+                __('Checkout', 'memberpress'),
+                '<!-- wp:shortcode -->[mepr_checkout]<!-- /wp:shortcode -->'
+            );
+        }
     }
 
     /**
@@ -236,6 +315,8 @@ class MeprAppHelper
                     return __('Complete', 'memberpress');
                 case MeprTransaction::$refunded_str:
                     return __('Refunded', 'memberpress');
+                case MeprTransaction::$cancelled_str:
+                    return __('Cancelled', 'memberpress');
                 default:
                     return __('Unknown', 'memberpress');
             }
@@ -249,6 +330,19 @@ class MeprAppHelper
                     return __('Stopped', 'memberpress');
                 case MeprSubscription::$suspended_str:
                     return __('Paused', 'memberpress');
+                default:
+                    return __('Unknown', 'memberpress');
+            }
+        } elseif ($type === 'order') {
+            switch ($status) {
+                case MeprOrder::$pending_str:
+                    return __('Pending', 'memberpress');
+                case MeprOrder::$complete_str:
+                    return __('Complete', 'memberpress');
+                case MeprOrder::$cancelled_str:
+                    return __('Cancelled', 'memberpress');
+                case MeprOrder::$refunded_str:
+                    return __('Refunded', 'memberpress');
                 default:
                     return __('Unknown', 'memberpress');
             }
@@ -326,10 +420,12 @@ class MeprAppHelper
      * @param boolean $show_symbol   Whether to show the currency symbol.
      * @param string  $coupon_code   The coupon code, if any.
      * @param boolean $show_prorated Whether to show proration details.
+     * @param object  $tax_info      Optional tax info object for tax-inclusive display.
+     * @param string  $currency_code Optional currency code override.
      *
      * @return string The formatted price string.
      */
-    public static function format_price_string($obj, $price = 0.00, $show_symbol = true, $coupon_code = null, $show_prorated = true)
+    public static function format_price_string($obj, $price = 0.00, $show_symbol = true, $coupon_code = null, $show_prorated = true, $tax_info = null, $currency_code = null)
     {
         global $wp_locale;
 
@@ -338,10 +434,12 @@ class MeprAppHelper
         $mepr_options = MeprOptions::fetch();
         $coupon       = false;
 
-        if (empty($coupon_code)) {
+        if (!empty($coupon_code)) {
+            $coupon = MeprHooks::apply_filters('mepr_coupon_from_code', false, $coupon_code, ['ignore_status' => true]);
+        }
+
+        if ($coupon === false) {
             $coupon_code = null;
-        } else {
-            $coupon = MeprCoupon::get_one_from_code($coupon_code, true);
         }
 
         if ($obj instanceof MeprTransaction || $obj instanceof MeprSubscription) {
@@ -372,7 +470,7 @@ class MeprAppHelper
         }
 
         // Just truncate the zeros if it's an even dollar amount.
-        $fprice = MeprAppHelper::format_currency($price, $show_symbol);
+        $fprice = MeprAppHelper::format_currency($price, $show_symbol, true, false, $currency_code);
         $fprice = preg_replace("#([{$regex_dp}]000?)([^0-9]*)$#", '$2', (string) $fprice);
 
         $period          = isset($obj->period) ? (int) $obj->period : 1;
@@ -437,7 +535,7 @@ class MeprAppHelper
         } else {
             if ($obj->trial) {
                 if ($obj->trial_amount > 0.00) {
-                    $trial_str = MeprAppHelper::format_currency($obj->trial_total > 0.00 ? $obj->trial_total : $obj->trial_amount, $show_symbol);
+                    $trial_str = MeprAppHelper::format_currency($obj->trial_total > 0.00 ? $obj->trial_total : $obj->trial_amount, $show_symbol, true, false, $currency_code);
                     $trial_str = preg_replace("#([{$regex_dp}]000?)([^0-9]*)$#", '$2', (string) $trial_str);
                 } else {
                     $trial_str = __('free', 'memberpress');
@@ -656,69 +754,125 @@ class MeprAppHelper
     }
 
     /**
+     * Echoes HTML attributes with every name and value escaped.
+     *
+     * A true value renders a bare attribute. A false or null value renders nothing.
+     * A legacy attribute string such as 'placeholder="State" required' is parsed into the same form.
+     *
+     * @param array|string $attrs The attribute values keyed by attribute name, or an attribute string.
+     *
+     * @return void
+     */
+    public static function render_attributes($attrs)
+    {
+        if (is_string($attrs)) {
+            $parsed = [];
+
+            foreach (wp_kses_hair($attrs, wp_allowed_protocols()) as $name => $attr) {
+                $parsed[$name] = $attr['vless'] === 'y' ? true : $attr['value'];
+            }
+
+            $attrs = $parsed;
+        }
+
+        if (!is_array($attrs)) {
+            return;
+        }
+
+        foreach ($attrs as $name => $value) {
+            if ($value === null || $value === false) {
+                continue;
+            }
+
+            if ($value === true) {
+                printf(' %s', esc_attr(sanitize_key($name)));
+                continue;
+            }
+
+            printf(' %s="%s"', esc_attr(sanitize_key($name)), esc_attr($value));
+        }
+    }
+
+    /**
      * Renders a dropdown for countries.
      *
-     * @param string  $field_key     The field key.
-     * @param string  $value         The selected value.
-     * @param string  $classes       Additional CSS classes.
-     * @param string  $required_attr Required attribute.
-     * @param boolean $geolocate     Whether to geolocate.
-     * @param string  $unique_suffix A unique suffix for the field.
+     * @param string       $field_key     The field key.
+     * @param string       $value         The selected value.
+     * @param string       $classes       Additional CSS classes.
+     * @param array|string $attrs         Additional attributes keyed by attribute name, or an attribute string.
+     * @param boolean      $geolocate     Whether to geolocate.
+     * @param string       $unique_suffix A unique suffix for the field.
      *
      * @return string The HTML for the dropdown.
      */
-    public static function countries_dropdown($field_key, $value = null, $classes = '', $required_attr = '', $geolocate = true, $unique_suffix = '')
+    public static function countries_dropdown($field_key, $value = null, $classes = '', $attrs = [], $geolocate = true, $unique_suffix = '')
     {
         $value = (($geolocate && empty($value)) ? '' : $value);
 
-        ob_start();
-        ?>
+        $dropdown = MeprView::capture(static function () use (
+            $field_key,
+            $unique_suffix,
+            $classes,
+            $attrs,
+            $value
+        ) {
+            ?>
         <select name="<?php echo esc_attr($field_key); ?>" id="<?php echo esc_attr($field_key . $unique_suffix); ?>"
-                class="<?php echo esc_attr($classes); ?> mepr-countries-dropdown mepr-form-input mepr-select-field" <?php echo $required_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
+                class="<?php echo esc_attr($classes); ?> mepr-countries-dropdown mepr-form-input mepr-select-field" <?php self::render_attributes($attrs); ?>>
             <option value=""><?php esc_html_e('-- Select Country --', 'memberpress'); ?></option>
             <?php foreach (MeprUtils::countries() as $opt_key => $opt_val) : ?>
                 <option
                     value="<?php echo esc_attr($opt_key); ?>" <?php selected(esc_attr($opt_key), esc_attr($value)); ?>><?php echo esc_html(stripslashes($opt_val)); ?></option>
             <?php endforeach; ?>
         </select>
-        <?php
-        return ob_get_clean();
+            <?php
+        });
+
+        return $dropdown;
     }
 
     /**
      * Renders a dropdown for memberships.
      * NOTE: In order to use this method you must also enqueue the i18n.js along with the localize script array.
      *
-     * @param string  $field_key     The field key.
-     * @param string  $value         The selected value.
-     * @param string  $classes       Additional CSS classes.
-     * @param string  $required_attr Required attribute.
-     * @param boolean $geolocate     Whether to geolocate.
-     * @param string  $unique_suffix A unique suffix for the field.
+     * @param string       $field_key     The field key.
+     * @param string       $value         The selected value.
+     * @param string       $classes       Additional CSS classes.
+     * @param array|string $attrs         Additional attributes keyed by attribute name, or an attribute string.
+     * @param boolean      $geolocate     Whether to geolocate.
+     * @param string       $unique_suffix A unique suffix for the field.
      *
      * @return string The HTML for the dropdown.
      */
-    public static function states_dropdown($field_key, $value = null, $classes = '', $required_attr = '', $geolocate = true, $unique_suffix = '')
+    public static function states_dropdown($field_key, $value = null, $classes = '', $attrs = [], $geolocate = true, $unique_suffix = '')
     {
         $value = (($geolocate && empty($value)) ? '' : $value);
 
-        ob_start();
-        ?>
+        $dropdown = MeprView::capture(static function () use (
+            $field_key,
+            $value,
+            $unique_suffix,
+            $classes,
+            $attrs
+        ) {
+            ?>
         <select name="" data-fieldname="<?php echo esc_attr($field_key); ?>" data-value="<?php echo esc_attr($value); ?>"
                 data-unique-suffix="<?php echo esc_attr($unique_suffix); ?>"
                 class="<?php echo esc_attr($classes); ?> mepr-hidden mepr-states-dropdown mepr-form-input mepr-select-field"
                 aria-label="<?php esc_attr_e('State/Province', 'memberpress'); ?>"
-                style="display: none;" <?php echo $required_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>>
+                style="display: none;" <?php self::render_attributes($attrs); ?>>
         </select>
-        <?php // Make sure the text box isn't hidden ... at the very least we need to see something! ?>
+            <?php // Make sure the text box isn't hidden ... at the very least we need to see something! ?>
         <input type="text" name="<?php echo esc_attr($field_key); ?>" data-fieldname="<?php echo esc_attr($field_key); ?>"
                data-value="<?php echo esc_attr($value); ?>" data-unique-suffix="<?php echo esc_attr($unique_suffix); ?>"
                id="<?php echo esc_attr($field_key . $unique_suffix); ?>"
                class="<?php echo esc_attr($classes); ?> mepr-states-text mepr-form-input"
                aria-label="<?php esc_attr_e('State/Province', 'memberpress'); ?>"
-               value="<?php echo esc_attr($value); ?>" <?php echo $required_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>/>
-        <?php
-        return ob_get_clean();
+               value="<?php echo esc_attr($value); ?>" <?php self::render_attributes($attrs); ?> />
+            <?php
+        });
+
+        return $dropdown;
     }
 
     /**
@@ -1062,6 +1216,30 @@ class MeprAppHelper
     }
 
     /**
+     * Limits checkout error messages to links and strong tags.
+     *
+     * Applied to messages returned as JSON, which the checkout scripts render with
+     * the same two tags. Link addresses are limited to the allowed protocols.
+     *
+     * @param  array $errors The error messages, keyed as given.
+     * @return array The messages with every other tag and attribute removed.
+     */
+    public static function kses_checkout_errors(array $errors)
+    {
+        $allowed = [
+            'a'      => ['href' => true],
+            'strong' => [],
+        ];
+
+        return array_map(
+            static function ($error) use ($allowed) {
+                return wp_kses((string) $error, $allowed);
+            },
+            $errors
+        );
+    }
+
+    /**
      * The default list of allowed tags to use with wp_kses.
      *
      * Includes support for rich media content (video, audio, iframe embeds)
@@ -1248,27 +1426,294 @@ class MeprAppHelper
                 'noscript'   => [],
             ];
 
-            // Allow all global attributes.
-            $global_attributes = [
-                'id'               => [],
-                'class'            => [],
-                'aria-describedby' => [],
-                'aria-details'     => [],
-                'aria-hidden'      => [],
-                'aria-labelledby'  => [],
-                'aria-label'       => [],
-                'role'             => [],
-                'tabindex'         => [],
-                'data-*'           => true, // Support for all data-* attributes.
-            ];
-
             // Apply global attributes to all elements.
             foreach (self::$default_allowed_tags as $tag => $attributes) {
-                self::$default_allowed_tags[$tag] = array_merge($attributes, $global_attributes);
+                self::$default_allowed_tags[$tag] = array_merge($attributes, self::kses_global_attributes());
             }
         }
 
         return self::$default_allowed_tags;
+    }
+
+    /**
+     * The attributes every tag in the allowed HTML lists may carry.
+     *
+     * @return array
+     */
+    private static function kses_global_attributes()
+    {
+        return [
+            'id'               => [],
+            'class'            => [],
+            'aria-describedby' => [],
+            'aria-details'     => [],
+            'aria-hidden'      => [],
+            'aria-labelledby'  => [],
+            'aria-label'       => [],
+            'role'             => [],
+            'tabindex'         => [],
+            'data-*'           => true, // Support for all data-* attributes.
+        ];
+    }
+
+    /**
+     * Adds the display property to the safe inline style properties.
+     *
+     * @param array $styles The safe style properties.
+     *
+     * @return array
+     */
+    public static function allow_display_style($styles)
+    {
+        $styles[] = 'display';
+
+        return $styles;
+    }
+
+    /**
+     * Allows the display style property only while content is filtered with the form allowlist.
+     *
+     * Runs on pre_kses, so any other kses call in the request removes the allowance again.
+     *
+     * @param string $content      The content being filtered.
+     * @param array  $allowed_html The allowed HTML of the kses call that is about to run.
+     *
+     * @return string
+     */
+    public static function scope_display_style($content, $allowed_html)
+    {
+        if (null !== self::$form_allowed_tags && $allowed_html === self::$form_allowed_tags) {
+            add_filter('safe_style_css', [self::class, 'allow_display_style']);
+        } else {
+            remove_filter('safe_style_css', [self::class, 'allow_display_style']);
+        }
+
+        return $content;
+    }
+
+    /**
+     * The allowed HTML tags for rendered fragments such as views, forms, gateway markup and icons.
+     *
+     * Combines the post content tags and kses_allowed_tags() with form controls, table attributes,
+     * inline SVG, the style attribute and common aria state attributes, and lets the display style
+     * property through. Scripts, event handler attributes and document level tags are never allowed.
+     *
+     * The style attribute is allowed on every tag, iframe included, and iframe src is not limited to
+     * oEmbed hosts, because embeds add their iframes at render time. Stored author content does not
+     * reach this list unfiltered: core post kses removes iframes on save for users without unfiltered_html.
+     *
+     * @return array
+     */
+    public static function kses_form_tags()
+    {
+        // The inline display style is how rendered fragments hide and show elements.
+        add_filter('pre_kses', [self::class, 'scope_display_style'], 10, 2);
+
+        if (self::$form_allowed_tags !== null) {
+            return self::$form_allowed_tags;
+        }
+
+        $control = [
+            'name'          => [],
+            'value'         => [],
+            'disabled'      => [],
+            'required'      => [],
+            'readonly'      => [],
+            'autocomplete'  => [],
+            'autofocus'     => [],
+            'form'          => [],
+            'placeholder'   => [],
+            'aria-required' => [],
+            'aria-invalid'  => [],
+        ];
+        $cell    = [
+            'colspan' => [],
+            'rowspan' => [],
+            'scope'   => [],
+            'align'   => [],
+            'valign'  => [],
+            'width'   => [],
+            'headers' => [],
+        ];
+        $paint   = [
+            'fill'             => [],
+            'fill-rule'        => [],
+            'clip-rule'        => [],
+            'fill-opacity'     => [],
+            'stroke'           => [],
+            'stroke-width'     => [],
+            'stroke-linecap'   => [],
+            'stroke-linejoin'  => [],
+            'stroke-dasharray' => [],
+            'stroke-opacity'   => [],
+            'opacity'          => [],
+            'transform'        => [],
+        ];
+
+        $circle = [
+            'cx' => [],
+            'cy' => [],
+            'r'  => [],
+        ];
+        $rect   = [
+            'x'      => [],
+            'y'      => [],
+            'width'  => [],
+            'height' => [],
+            'rx'     => [],
+            'ry'     => [],
+        ];
+        $line   = [
+            'x1' => [],
+            'y1' => [],
+            'x2' => [],
+            'y2' => [],
+        ];
+
+        $additions = [
+            'form'     => [
+                'enctype'        => [],
+                'novalidate'     => [],
+                'autocomplete'   => [],
+                'target'         => [],
+                'accept-charset' => [],
+            ],
+            'input'    => array_merge($control, [
+                'min'            => [],
+                'max'            => [],
+                'step'           => [],
+                'minlength'      => [],
+                'maxlength'      => [],
+                'size'           => [],
+                'pattern'        => [],
+                'multiple'       => [],
+                'accept'         => [],
+                'inputmode'      => [],
+                'autocapitalize' => [],
+                'spellcheck'     => [],
+                'list'           => [],
+                'title'          => [],
+            ]),
+            'iframe'   => [
+                'sandbox'        => [],
+                'security'       => [],
+                'referrerpolicy' => [],
+            ],
+            'img'      => [
+                'decoding'      => [],
+                'fetchpriority' => [],
+            ],
+            'label'    => ['required' => []],
+            'div'      => ['required' => []],
+            'center'   => [],
+            'button'   => array_merge($control, [
+                'aria-controls' => [],
+                'aria-haspopup' => [],
+                'aria-selected' => [],
+            ]),
+            'select'   => array_merge($control, [
+                'multiple' => [],
+                'size'     => [],
+            ]),
+            'option'   => [
+                'value'    => [],
+                'selected' => [],
+                'disabled' => [],
+                'label'    => [],
+            ],
+            'optgroup' => [
+                'label'    => [],
+                'disabled' => [],
+            ],
+            'textarea' => array_merge($control, [
+                'rows'        => [],
+                'cols'        => [],
+                'minlength'   => [],
+                'maxlength'   => [],
+                'placeholder' => [],
+                'wrap'        => [],
+            ]),
+            'fieldset' => [
+                'name'     => [],
+                'form'     => [],
+                'disabled' => [],
+            ],
+            'legend'   => [],
+            'small'    => [],
+            'br'       => [],
+            'hr'       => [],
+            'table'    => [
+                'border'      => [],
+                'cellpadding' => [],
+                'cellspacing' => [],
+                'width'       => [],
+            ],
+            'tfoot'    => [],
+            'caption'  => [],
+            'tr'       => $cell,
+            'th'       => $cell,
+            'td'       => $cell,
+            'svg'      => array_merge($paint, [
+                'xmlns'               => [],
+                'xmlns:xlink'         => [],
+                'width'               => [],
+                'height'              => [],
+                'viewbox'             => [],
+                'preserveaspectratio' => [],
+                'focusable'           => [],
+            ]),
+            'g'        => $paint,
+            'path'     => array_merge($paint, ['d' => []]),
+            'circle'   => array_merge($paint, $circle),
+            'rect'     => array_merge($paint, $rect),
+            'line'     => array_merge($paint, $line),
+            'polyline' => array_merge($paint, ['points' => []]),
+            'polygon'  => array_merge($paint, ['points' => []]),
+        ];
+
+        $tags = array_map(
+            static function ($attributes) {
+                return is_array($attributes) ? $attributes : [];
+            },
+            wp_kses_allowed_html('post')
+        );
+
+        foreach (self::kses_allowed_tags() as $tag => $attributes) {
+            $additions[$tag] = array_merge($attributes, $additions[$tag] ?? []);
+        }
+
+        foreach ($additions as $tag => $attributes) {
+            $tags[$tag] = array_merge($tags[$tag] ?? self::kses_global_attributes(), $attributes);
+        }
+
+        $everywhere = [
+            'style'         => [],
+            'aria-atomic'   => [],
+            'aria-controls' => [],
+            'aria-current'  => [],
+            'aria-disabled' => [],
+            'aria-expanded' => [],
+            'aria-live'     => [],
+            'aria-modal'    => [],
+            'aria-valuenow' => [],
+            'aria-valuemin' => [],
+            'aria-valuemax' => [],
+            'aria-checked'  => [],
+            'aria-busy'     => [],
+        ];
+
+        foreach ($tags as $tag => $attributes) {
+            $tags[$tag] = array_merge($attributes, $everywhere);
+
+            // Tags that accept a role can expose their selected state.
+            if (isset($attributes['role'])) {
+                $tags[$tag]['aria-selected'] = [];
+            }
+        }
+
+        self::$form_allowed_tags = $tags;
+
+        return self::$form_allowed_tags;
     }
 
     /**

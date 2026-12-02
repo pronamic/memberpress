@@ -29,10 +29,6 @@ abstract class MeprBasePayPalGateway extends MeprBaseRealGateway
 
         $this->email_status("POST ARRAY SENDING TO PAYPAL\n" . MeprUtils::object_to_string($params, true) . "\n", $this->settings->debug);
 
-        if (!function_exists('wp_remote_post')) {
-            require_once(ABSPATH . WPINC . '/http.php');
-        }
-
         $resp = wp_remote_post($this->settings->url, $params);
 
         // Put the $_POST data back to how it was so we can pass it to the action.
@@ -59,17 +55,74 @@ abstract class MeprBasePayPalGateway extends MeprBaseRealGateway
     }
 
     /**
-     * Format currency amount for PayPal (only used in PayPal Standard currently)
+     * Get the time PayPal stamped on the notification being processed.
+     *
+     * Payment notifications carry the payment time as payment_date and signup
+     * notifications carry the subscription start as subscr_date. PayPal retries
+     * a failed delivery for days, so both can be well before the notification
+     * arrives. The current time is used when neither date can be parsed.
+     *
+     * @return integer The Unix timestamp.
+     */
+    protected function get_ipn_timestamp(): int
+    {
+        foreach (['payment_date', 'subscr_date'] as $key) {
+            if (empty($_POST[$key])) {
+                continue;
+            }
+
+            $timestamp = strtotime(sanitize_text_field(wp_unslash($_POST[$key])));
+
+            if ($timestamp !== false) {
+                return $timestamp;
+            }
+        }
+
+        return time();
+    }
+
+    /**
+     * Whether PayPal treats the site currency as zero-decimal.
+     *
+     * PayPal rejects decimal amounts for HUF, JPY, and TWD. The shared
+     * MeprCurrencyService list is Stripe-aligned (HUF and TWD are 2-decimal
+     * there), so those two must be treated as zero-decimal here. JPY is
+     * already on the shared list.
+     *
+     * @see https://developer.paypal.com/api/rest/reference/currency-codes/
+     *
+     * @return boolean True when PayPal requires a whole-number amount.
+     */
+    public static function is_zero_decimal_currency()
+    {
+        $currency = MeprOptions::fetch()->currency_code;
+
+        // PayPal rejects decimals for these two; the Stripe-aligned list calls both 2-decimal.
+        if (in_array(strtoupper($currency), ['HUF', 'TWD'], true)) {
+            return true;
+        }
+
+        // PayPal charges the site primary only. Pass it in so Utils does not
+        // resolve via get_active_currency() (cart session / cookie).
+        return MeprUtils::is_zero_decimal_currency($currency);
+    }
+
+    /**
+     * Format a currency amount for PayPal Standard (a3/a1 fields).
+     *
+     * Uses the PayPal zero-decimal set and formats those amounts with 0
+     * decimals. MeprAppHelper follows the Stripe-aligned list, so it cannot
+     * be used here for HUF or TWD.
      *
      * @param float $amount The amount to format.
      *
-     * @return string Formatted amount
+     * @return string Formatted amount.
      */
     public function format_currency($amount)
     {
-        if (MeprUtils::is_zero_decimal_currency()) {
-            $amount = MeprAppHelper::format_currency($amount, false, false);
-            return str_replace([',','.'], ['',''], $amount); // Strip out all formatting.
+        if (self::is_zero_decimal_currency()) {
+            $amount = (string) MeprUtils::format_float($amount, 0);
+            return str_replace([',', '.'], ['', ''], $amount); // Strip leftover grouping/decimal marks.
         }
 
         return MeprUtils::format_float($amount);

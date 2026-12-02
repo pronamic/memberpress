@@ -18,12 +18,15 @@ if (!empty($products)) :
     <tbody>
       <tr valign="top">
         <th scope="row">
-          <label><?php esc_html_e('Membership Specific Discounts:', 'memberpress'); ?></label>
+          <?php // Translators: %s: product singular noun. ?>
+          <label><?php echo esc_html(sprintf(__('%s Specific Discounts:', 'memberpress'), MeprProduct::singular_label())); ?></label>
           <?php
             MeprAppHelper::info_tooltip(
                 esc_attr('mepr-coupon-membership-specific'),
-                esc_html__('Membership Specific Discounts', 'memberpress'),
-                esc_html__('Set different discounts for different memberships.', 'memberpress')
+                // Translators: %s: product singular noun.
+                esc_html(sprintf(__('%s Specific Discounts', 'memberpress'), MeprProduct::singular_label())),
+                // Translators: %s: products plural noun (lowercase).
+                esc_html(sprintf(__('Set different discounts for different %s.', 'memberpress'), strtolower(MeprProduct::plural_label())))
             );
             ?>
         </th>
@@ -189,6 +192,42 @@ if (!empty($products)) :
           </td>
         </tr>
       <?php endif; ?>
+      <?php if (MeprOptions::cart_enabled()) : ?>
+        <tr valign="top">
+          <th scope="row">
+            <label><?php esc_html_e('Limit usage to X items:', 'memberpress'); ?></label>
+            <?php
+              MeprAppHelper::info_tooltip(
+                  'mepr-coupon-limit-usage-to-x-items',
+                  esc_html__('Limit usage to X items', 'memberpress'),
+                  esc_html__('The maximum number of items in a cart this coupon will discount. Set "0" to discount all eligible items.', 'memberpress')
+              );
+            ?>
+          </th>
+          <td>
+            <?php $limit_usage_to_x_items = (intval($c->limit_usage_to_x_items) <= 0) ? '∞' : $c->limit_usage_to_x_items; ?>
+            <input type="text" maxlength="4" size="4" name="<?php echo esc_attr(MeprCoupon::$limit_usage_to_x_items_str); ?>" value="<?php echo esc_attr($limit_usage_to_x_items); ?>" />
+          </td>
+        </tr>
+        <tr valign="top">
+          <th scope="row">
+            <label><?php esc_html_e('Apply capped discount to:', 'memberpress'); ?></label>
+            <?php
+              MeprAppHelper::info_tooltip(
+                  'mepr-coupon-multi-item-discount-order',
+                  esc_html__('Apply capped discount to', 'memberpress'),
+                  esc_html__('When the cart has more eligible items than the coupon can discount, choose which items get the discount. Lowest value first protects your margin.', 'memberpress')
+              );
+            ?>
+          </th>
+          <td>
+            <select name="<?php echo esc_attr(MeprCoupon::$multi_item_discount_order_str); ?>">
+              <option value="lowest" <?php selected($c->multi_item_discount_order, 'lowest'); ?>><?php esc_html_e('Lowest value items first', 'memberpress'); ?></option>
+              <option value="highest" <?php selected($c->multi_item_discount_order, 'highest'); ?>><?php esc_html_e('Highest value items first', 'memberpress'); ?></option>
+            </select>
+          </td>
+        </tr>
+      <?php endif; ?>
     </tbody>
   </table>
   <table class="form-table">
@@ -246,17 +285,22 @@ if (!empty($products)) :
     </tbody>
   </table>
   <div id="mepr_use_if_specific_coupons_box" class="mepr-sub-box mepr_use_if_specific_coupons_box">
-    <table class="form-table">
-      <tbody>
-        <tr valign="top">
-          <td>
-            <?php esc_html_e('Select specific coupons:', 'memberpress'); ?><br/>
-            <?php MeprCouponsHelper::coupons_dropdown(MeprCoupon::$use_if_specific_coupons_str, $c->use_if_specific_coupons, [$c->ID], true, '', __('-- Select Coupons --', 'memberpress')); ?><br>
-            <span class="description"><?php esc_html_e('Hold the Control Key (Command Key on the Mac) in order to select or deselect multiple coupons', 'memberpress'); ?></span>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+    <select id="mepr-specific-coupons-select"
+      class="mepr-coupon-search-select"
+      name="<?php echo esc_attr(MeprCoupon::$use_if_specific_coupons_str); ?>[]"
+      multiple="multiple"
+      placeholder="<?php esc_attr_e('Type to search specific coupons...', 'memberpress'); ?>">
+      <?php foreach ((array) ($c->use_if_specific_coupons ?? []) as $cid) : ?>
+            <?php
+            $cid          = intval($cid);
+            $coupon_title = ($cid > 0 && $cid !== intval($c->ID)) ? get_the_title($cid) : '';
+            if (empty($coupon_title)) {
+                continue;
+            }
+            ?>
+        <option value="<?php echo esc_attr($cid); ?>" selected="selected"><?php echo esc_html($coupon_title); ?></option>
+      <?php endforeach; ?>
+    </select>
   </div>
   <table class="form-table">
     <tbody>
@@ -369,9 +413,13 @@ if (!empty($products)) :
     <tbody>
       <tr valign="top">
         <td>
-          <?php esc_html_e('Apply coupon to the following Memberships:', 'memberpress'); ?> <span class="description">(<?php esc_html_e('required', 'memberpress'); ?>)</span><br/>
+          <?php
+            // Translators: %s: products plural noun.
+            printf(esc_html__('Apply coupon to the following %s:', 'memberpress'), esc_html(MeprProduct::plural_label()));
+            ?> <span class="description">(<?php esc_html_e('required', 'memberpress'); ?>)</span><br/>
           <?php MeprCouponsHelper::products_dropdown(MeprCoupon::$valid_products_str, $c->valid_products); ?><br/>
-          <span class="description"><?php esc_html_e('At least one membership must be selected. Hold the Control Key (Command Key on the Mac) in order to select or deselect multiple memberships.', 'memberpress'); ?></span>
+          <?php // Translators: %1$s: singular product noun, %2$s: plural product noun. ?>
+          <span class="description"><?php printf(esc_html__('At least one %1$s must be selected. Hold the Control Key (Command Key on the Mac) in order to select or deselect multiple %2$s.', 'memberpress'), esc_html(strtolower(MeprProduct::singular_label())), esc_html(strtolower(MeprProduct::plural_label()))); ?></span>
         </td>
       </tr>
     </tbody>
@@ -499,7 +547,7 @@ if (!empty($products)) :
 else :
     ?>
   <div id="mepr-coupons-form">
-    <strong><?php esc_html_e('You cannot create coupons until you have added at least 1 Membership.', 'memberpress'); ?></strong>
+    <strong><?php esc_html_e('You cannot create coupons until you have added at least 1 Product.', 'memberpress'); ?></strong>
     <!-- jQuery i18n data -->
     <div id="save-coupon-helper" style="display:none;" data-value="<?php esc_attr_e('Save Coupon', 'memberpress'); ?>"></div>
     <div id="coupon-message-helper" style="display:none;" data-value="<?php esc_attr_e('Coupon Saved', 'memberpress'); ?>"></div>

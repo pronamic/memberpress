@@ -7,6 +7,26 @@ if (!defined('ABSPATH')) {
 class MeprTransactionsHelper
 {
     /**
+     * Output the hidden checkout token field for a payment form.
+     *
+     * The token authorizes the payment request for this transaction — see
+     * MeprCheckoutCtrl::verify_checkout_access().
+     *
+     * @param MeprTransaction|integer|string $txn The transaction object or its ID.
+     *
+     * @return void
+     */
+    public static function checkout_token_field($txn)
+    {
+        if (!($txn instanceof MeprTransaction)) {
+            $txn = new MeprTransaction((int) $txn);
+        }
+        ?>
+        <input type="hidden" name="mepr_checkout_token" value="<?php echo esc_attr($txn->checkout_token()); ?>" />
+        <?php
+    }
+
+    /**
      * Determines if ReadyLaunch template should be used for invoice rendering.
      *
      * Checks multiple conditions to decide template usage:
@@ -20,11 +40,11 @@ class MeprTransactionsHelper
     private static function should_use_readylaunch_template()
     {
         // Check page type and context.
-        $mepr_options = MeprOptions::fetch();
-        $current_post = MeprUtils::get_current_post();
+        $mepr_options           = MeprOptions::fetch();
+        $current_post           = MeprUtils::get_current_post();
         $is_actual_product_page = (is_object($current_post) && property_exists($current_post, 'post_type') && $current_post->post_type === MeprProduct::$cpt);
-        $is_thankyou_page = MeprAppHelper::is_thankyou_page($current_post);
-        $is_readylaunch_block = (function_exists('has_block') && has_block('memberpress/checkout', $current_post));
+        $is_thankyou_page       = MeprAppHelper::is_thankyou_page($current_post);
+        $is_readylaunch_block    = (function_exists('has_block') && has_block('memberpress/checkout', $current_post));
 
         // Determine if ReadyLaunch template should be used based on page context.
         $use_readylaunch = (
@@ -34,11 +54,11 @@ class MeprTransactionsHelper
 
         // During AJAX requests, use the context passed from frontend
         // This applies to both regular invoice updates (coupons, address changes) and order bump toggles.
-        if ($mepr_options->design_enable_checkout_template && wp_doing_ajax() && isset($_POST['mepr_is_product_page'])) {
-            $use_readylaunch = filter_var(wp_unslash($_POST['mepr_is_product_page']), FILTER_VALIDATE_BOOLEAN);
+        if ($mepr_options->design_enable_checkout_template && wp_doing_ajax() && MeprAppCtrl::get_param('mepr_is_product_page', null) !== null) {
+            $use_readylaunch = filter_var(MeprAppCtrl::get_param('mepr_is_product_page'), FILTER_VALIDATE_BOOLEAN);
         }
 
-        return $use_readylaunch;
+        return apply_filters('mepr_should_use_readylaunch_template_for_invoice', $use_readylaunch);
     }
 
     /**
@@ -79,7 +99,10 @@ class MeprTransactionsHelper
             'desc' => $obj->tax_desc,
         ];
 
-        return MeprAppHelper::format_price_string($obj, $price, $show_symbol, $coupon_code, $show_prorated, $tax_info);
+        // Pass transaction currency to format_price_string for multi-currency display.
+        $txn_currency = !empty($txn->currency) ? $txn->currency : null;
+
+        return MeprAppHelper::format_price_string($obj, $price, $show_symbol, $coupon_code, $show_prorated, $tax_info, $txn_currency);
     }
 
     /**
@@ -96,7 +119,7 @@ class MeprTransactionsHelper
 
         $pms = array_keys($mepr_options->integrations);
 
-        $value = isset($_POST[$field_name]) ? sanitize_text_field(wp_unslash($_POST[$field_name])) : $value;
+        $value = MeprAppCtrl::get_param($field_name, $value);
 
         ?>
     <select name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-multi-select mepr-payment-methods-select">
@@ -341,67 +364,51 @@ class MeprTransactionsHelper
             $sub = $txn->subscription();
         }
 
-        if ($sub instanceof MeprSubscription && (($sub->trial && $sub->trial_days > 0 && $sub->txn_count < 1) || $txn->txn_type === MeprTransaction::$subscription_confirmation_str)) {
-            self::set_invoice_txn_vars_from_sub($txn, $sub);
+        // Normalize the legacy '' and false shapes so the subscription
+        // slot is MeprSubscription or null from here on.
+        if (!$sub instanceof MeprSubscription) {
+            $sub = null;
+        }
+
+        // An unsaved preview prices through the order quote, so the
+        // rendered rows, the price strings, and the total row all agree.
+        // A saved row renders its stored values instead.
+        if ($txn->id <= 0) {
+            $quote_builder = new MeprOrderQuoteBuilder();
+            $quote         = $quote_builder->build_preview_quote($txn, $sub);
+
+            if ($quote instanceof MeprOrderQuote) {
+                $quote_builder->apply_to_state($quote, $txn, $sub);
+            }
+        }
+
+        if ($sub instanceof MeprSubscription && $txn->needs_first_period_figures($sub)) {
+            $txn->apply_amount_breakdown($sub->first_period_breakdown());
         }
 
         $desc                         = self::get_payment_description($txn, $sub, $prd);
-        $calculate_taxes              = (bool) get_option('mepr_calculate_taxes');
-        $tax_inclusive                = $mepr_options->attr('tax_calc_type') === 'inclusive';
         $show_negative_tax_on_invoice = get_option('mepr_show_negative_tax_on_invoice');
 
+        /*
+         * Base line amount and an empty coupon row. When the transaction or
+         * subscription carries a coupon, the coupons module recomputes both
+         * on the invoice filter below.
+         */
+        $amount     = $show_negative_tax_on_invoice && $txn->tax_reversal_amount > 0 ? $txn->amount + $txn->tax_reversal_amount : $txn->amount;
+        $cpn_id     = 0;
+        $cpn_desc   = '';
+        $cpn_amount = 0.00;
+
+        /*
+         * Data-at-rest read for the templates: the readylaunch views derive
+         * the coupon code from this object for the price terms display. The
+         * guarded accessor degrades to false in brand builds without the
+         * coupons feature.
+         */
         $coupon = $txn->coupon();
-        if ($coupon) {
-            $raw_amount = MeprUtils::maybe_round_to_minimum_amount($prd->price);
-            $amount     = $raw_amount;
 
-            if ($show_negative_tax_on_invoice && $txn->tax_reversal_amount > 0) {
-                $cpn_amount = MeprUtils::format_float((float) $amount - (float) $txn->amount - (float) $txn->tax_reversal_amount);
-            } else {
-                $remove_tax = $calculate_taxes && $tax_inclusive && $txn->tax_rate > 0;
-                if ($remove_tax) {
-                    $amount = ($amount / (1 + ($txn->tax_rate / 100)));
-                }
-                if (!$remove_tax && $prd->trial && (float) $txn->amount === 0.00) {
-                    $amount = 0;
-                    if ($coupon->get_discount_type($prd) === 'percent' && (int) $coupon->get_discount_amount($prd) === 100) {
-                        $amount = $raw_amount;
-                    }
-                }
-                $cpn_amount = MeprUtils::format_float((float) $amount - (float) $txn->amount);
-            }
-
-            $cpn_id   = $coupon->ID;
-            $cpn_desc = sprintf(
-                // Translators: %s: coupon code.
-                __("Coupon Code '%s'", 'memberpress'),
-                $coupon->post_title
-            );
-        } elseif ($sub && ($coupon = $sub->coupon())) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found
-            if ($coupon->get_discount_mode($prd) === 'trial-override' && $sub->trial) {
-                $amount     = MeprUtils::maybe_round_to_minimum_amount($prd->trial_amount);
-                $cpn_id     = $coupon->ID;
-                $cpn_desc   = sprintf(
-                    // Translators: %s: coupon code.
-                    __("Coupon Code '%s'", 'memberpress'),
-                    $coupon->post_title
-                );
-                $cpn_amount = MeprUtils::format_float((float)$amount - (float)$txn->amount);
-            } else {
-                $amount     = $sub->price;
-                $cpn_id     = $coupon->ID;
-                $cpn_desc   = sprintf(
-                    // Translators: %s: coupon code.
-                    __("Coupon Code '%s'", 'memberpress'),
-                    $coupon->post_title
-                );
-                $cpn_amount = MeprUtils::format_float((float)$amount - (float)$txn->amount);
-            }
-        } else {
-            $amount     = $show_negative_tax_on_invoice && $txn->tax_reversal_amount > 0 ? $txn->amount + $txn->tax_reversal_amount : $txn->amount;
-            $cpn_id     = 0;
-            $cpn_desc   = '';
-            $cpn_amount = 0.00;
+        if (!$coupon && $sub instanceof MeprSubscription) {
+            $coupon = $sub->coupon();
         }
 
         $invoice = MeprHooks::apply_filters(
@@ -425,7 +432,8 @@ class MeprTransactionsHelper
                     'amount'  => $show_negative_tax_on_invoice && $txn->tax_reversal_amount > 0 ? -1 * $txn->tax_reversal_amount : $txn->tax_amount,
                 ],
             ],
-            $txn
+            $txn,
+            $sub
         );
 
         $show_quantity = MeprHooks::apply_filters('mepr_invoice_show_quantity', false, $txn);
@@ -438,47 +446,29 @@ class MeprTransactionsHelper
         $subtotal = (float)array_sum($quantities) - (float)$invoice['coupon']['amount'];
         $total    = $subtotal + $invoice['tax']['amount'];
 
-        ob_start();
+        $view_vars = get_defined_vars();
+        $invoice   = MeprView::capture(static function () use ($sub, $mepr_options, $txn, $view_vars) {
+            if ($sub) {
+                $prd = $sub->product();
+                if (
+                    $prd->register_price_action === 'default' ||
+                    ($prd->register_price_action === 'custom' && MeprReadyLaunchCtrl::template_enabled('checkout') && $mepr_options->design_show_checkout_price_terms)
+                ) {
+                    $sub_price_str = MeprSubscriptionsHelper::format_currency($sub);
+                }
 
-        if ($sub) {
-            $prd = $sub->product();
-            if (
-                $prd->register_price_action === 'default' ||
-                ($prd->register_price_action === 'custom' && MeprReadyLaunchCtrl::template_enabled('checkout') && $mepr_options->design_show_checkout_price_terms)
-            ) {
-                $sub_price_str = MeprSubscriptionsHelper::format_currency($sub);
+                if ($prd->register_price_action === 'custom' && !MeprReadyLaunchCtrl::template_enabled('checkout') && !empty($prd->register_price) && !$txn->coupon_id && !$txn->prorated) {
+                    $sub_price_str = stripslashes($prd->register_price);
+                }
             }
 
-            if ($prd->register_price_action === 'custom' && !MeprReadyLaunchCtrl::template_enabled('checkout') && !empty($prd->register_price) && !$txn->coupon_id && !$txn->prorated) {
-                $sub_price_str = stripslashes($prd->register_price);
+            // Determine which invoice template to use.
+            if (self::should_use_readylaunch_template()) {
+                MeprView::render('/readylaunch/checkout/invoice', get_defined_vars() + $view_vars);
+            } else {
+                MeprView::render('/checkout/invoice', get_defined_vars() + $view_vars);
             }
-
-            // If the coupon amount is HIGHER than the membership renewal price, then HIDE the coupon line in the invoice.
-            // If the coupon amount is higher than the membership renewal price.
-            // or if the trial amount is greater than 0 and less than the product price,
-            // hide the coupon line in the invoice by unsetting the coupon and updating the item amount.
-            if (
-                isset($invoice['coupon']) && $cpn_id > 0
-                && $coupon
-                && $sub instanceof MeprSubscription && $sub->trial
-                && (
-                    ($coupon->get_discount_mode($prd) === 'trial-override' && $coupon->get_trial_amount($prd) > $prd->price)
-                    || ($sub->trial_amount > 0 && $sub->trial_amount < $prd->price)
-                )
-            ) {
-                $invoice['items'][0]['amount'] = $txn->amount;
-                unset($invoice['coupon']);
-            }
-        }
-
-        // Determine which invoice template to use.
-        if (self::should_use_readylaunch_template()) {
-            MeprView::render('/readylaunch/checkout/invoice', get_defined_vars());
-        } else {
-            MeprView::render('/checkout/invoice', get_defined_vars());
-        }
-
-        $invoice = ob_get_clean();
+        });
         // Wrap invoice in a div to maintain consistent DOM structure when replaced via AJAX.
         $invoice = '<div>' . $invoice . '</div>';
         return MeprHooks::apply_filters('mepr_invoice_html', $invoice, $txn);
@@ -619,7 +609,7 @@ class MeprTransactionsHelper
     public static function is_charging_business_net_price()
     {
         $charge_business_customer_net_price = (bool) get_option('mepr_charge_business_customer_net_price', false);
-        $tax_calc_type                      = get_option('mepr_tax_calc_type');
+        $tax_calc_type                      = MeprOptions::fetch()->attr('tax_calc_type');
         $vat_tax_businesses                 = (bool) get_option('mepr_vat_tax_businesses');
 
         if (
@@ -677,67 +667,66 @@ class MeprTransactionsHelper
             $sub = $txn->subscription();
         }
 
-        if ($sub instanceof MeprSubscription && (($sub->trial && $sub->trial_days > 0 && $sub->txn_count < 1) || $txn->txn_type === MeprTransaction::$subscription_confirmation_str)) {
-            self::set_invoice_txn_vars_from_sub($txn, $sub);
+        // Normalize the legacy '' and false shapes so the subscription
+        // slot is MeprSubscription or null from here on.
+        if (!$sub instanceof MeprSubscription) {
+            $sub = null;
+        }
+
+        $quote_bumps = [];
+        $has_unsaved = $txn->id <= 0;
+
+        foreach ($order_bumps as $order_bump) {
+            list(, $bump_txn, $bump_sub) = $order_bump;
+
+            $quote_bumps[] = [$bump_txn, $bump_sub instanceof MeprSubscription ? $bump_sub : null];
+
+            if ($bump_txn->id <= 0) {
+                $has_unsaved = true;
+            }
+        }
+
+        // A basket holding any unsaved component is a pre-charge render, so it
+        // is priced through the order quote. The rendered rows, the price
+        // strings, and the total row then all agree. A basket whose components
+        // are all saved is the record of a charge, and it renders its stored
+        // values.
+        if ($has_unsaved) {
+            $quote_builder = new MeprOrderQuoteBuilder();
+            $quote         = $quote_builder->build_preview_quote($txn, $sub, $quote_bumps);
+
+            if ($quote instanceof MeprOrderQuote) {
+                $quote_builder->apply_to_state($quote, $txn, $sub, $quote_bumps);
+            }
+        }
+
+        if ($sub instanceof MeprSubscription && $txn->needs_first_period_figures($sub)) {
+            $txn->apply_amount_breakdown($sub->first_period_breakdown());
         }
 
         $desc                         = self::get_payment_description($txn, $sub, $prd);
-        $calculate_taxes              = (bool) get_option('mepr_calculate_taxes');
-        $tax_inclusive                = $mepr_options->attr('tax_calc_type') === 'inclusive';
         $show_negative_tax_on_invoice = get_option('mepr_show_negative_tax_on_invoice');
 
+        /*
+         * Base line amount and an empty coupon row. When the transaction or
+         * subscription carries a coupon, the coupons module recomputes both
+         * on the invoice filter below.
+         */
+        $amount     = $show_negative_tax_on_invoice && $txn->tax_reversal_amount > 0 ? $txn->amount + $txn->tax_reversal_amount : $txn->amount;
+        $cpn_id     = 0;
+        $cpn_desc   = '';
+        $cpn_amount = 0.00;
+
+        /*
+         * Data-at-rest read for the templates: the readylaunch views derive
+         * the coupon code from this object for the price terms display. The
+         * guarded accessor degrades to false in brand builds without the
+         * coupons feature.
+         */
         $coupon = $txn->coupon();
-        if ($coupon) {
-            $amount     = MeprUtils::maybe_round_to_minimum_amount($prd->price);
-            $raw_amount = $amount;
 
-            if ($show_negative_tax_on_invoice && $txn->tax_reversal_amount > 0) {
-                $cpn_amount = MeprUtils::format_float((float) $amount - (float) $txn->amount - (float) $txn->tax_reversal_amount);
-            } else {
-                $remove_tax = $calculate_taxes && $tax_inclusive && $txn->tax_rate > 0;
-                if ($remove_tax) {
-                    $amount = ($amount / (1 + ($txn->tax_rate / 100)));
-                }
-                if (!$remove_tax && $prd->trial && (float) $txn->amount === 0.00) {
-                    $amount = 0;
-                    if ($coupon->get_discount_type($prd) === 'percent' && (int) $coupon->get_discount_amount($prd) === 100) {
-                        $amount = $raw_amount;
-                    }
-                }
-                $cpn_amount = MeprUtils::format_float((float) $amount - (float) $txn->amount);
-            }
-
-            $cpn_id   = $coupon->ID;
-            $cpn_desc = sprintf(
-                // Translators: %s: coupon code.
-                __("Coupon Code '%s'", 'memberpress'),
-                $coupon->post_title
-            );
-        } elseif ($sub && ($coupon = $sub->coupon())) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found
-            if ($coupon->get_discount_mode($prd) === 'trial-override' && $sub->trial) {
-                $amount     = MeprUtils::maybe_round_to_minimum_amount($prd->trial_amount);
-                $cpn_id     = $coupon->ID;
-                $cpn_desc   = sprintf(
-                    // Translators: %s: coupon code.
-                    __("Coupon Code '%s'", 'memberpress'),
-                    $coupon->post_title
-                );
-                $cpn_amount = MeprUtils::format_float((float)$amount - (float)$txn->amount);
-            } else {
-                $amount     = $sub->price;
-                $cpn_id     = $coupon->ID;
-                $cpn_desc   = sprintf(
-                    // Translators: %s: coupon code.
-                    __("Coupon Code '%s'", 'memberpress'),
-                    $coupon->post_title
-                );
-                $cpn_amount = MeprUtils::format_float((float)$amount - (float)$txn->amount);
-            }
-        } else {
-            $amount     = $show_negative_tax_on_invoice && $txn->tax_reversal_amount > 0 ? $txn->amount + $txn->tax_reversal_amount : $txn->amount;
-            $cpn_id     = 0;
-            $cpn_desc   = '';
-            $cpn_amount = 0.00;
+        if (!$coupon && $sub instanceof MeprSubscription) {
+            $coupon = $sub->coupon();
         }
 
         $items = [
@@ -766,8 +755,8 @@ class MeprTransactionsHelper
         foreach ($order_bumps as $order_bump) {
             list($product, $transaction, $subscription) = $order_bump;
 
-            if ($subscription instanceof MeprSubscription && (($subscription->trial && $subscription->trial_days > 0 && $subscription->txn_count < 1) || $transaction->txn_type === MeprTransaction::$subscription_confirmation_str)) {
-                self::set_invoice_txn_vars_from_sub($transaction, $subscription);
+            if ($subscription instanceof MeprSubscription && $transaction->needs_first_period_figures($subscription)) {
+                $transaction->apply_amount_breakdown($subscription->first_period_breakdown());
             }
 
             $order_bump_amount = $show_negative_tax_on_invoice && $transaction->tax_reversal_amount > 0 ? $transaction->amount + $transaction->tax_reversal_amount : $transaction->amount;
@@ -788,10 +777,25 @@ class MeprTransactionsHelper
             if ($product->register_price_action !== 'hidden' && MeprHooks::apply_filters('mepr_checkout_show_terms', true, $product)) {
                 if (!$transaction->is_one_time_payment() && $subscription instanceof MeprSubscription && $subscription->id > 0) {
                     $price_string = MeprAppHelper::format_price_string($subscription, $subscription->price);
+                } elseif ($transaction->id > 0) {
+                    // A saved bump's terms come from its stored figures; a
+                    // fresh product estimate (display_invoice) prices the
+                    // product for the current user and could disagree with
+                    // the stored row.
+                    $price_string = MeprAppHelper::format_price_string($transaction, $transaction->amount);
                 } else {
-                    ob_start();
-                    MeprProductsHelper::display_invoice($product);
-                    $price_string = ob_get_clean();
+                    // An unsaved bump's terms read the prepared row (the
+                    // quote-applied figures on previews); the product
+                    // supplies the presentation only.
+                    $price_string = MeprView::capture(static function () use ($product, $transaction, $subscription) {
+                        MeprProductsHelper::display_invoice(
+                            $product,
+                            false,
+                            false,
+                            $transaction,
+                            $subscription instanceof MeprSubscription ? $subscription : null
+                        );
+                    });
                 }
             }
 
@@ -833,7 +837,8 @@ class MeprTransactionsHelper
                 'tax_amount' => $tax_amount,
             ],
             $txn,
-            $order_bumps
+            $order_bumps,
+            $sub
         );
 
         $show_quantity = MeprHooks::apply_filters('mepr_invoice_show_quantity', false, $txn);
@@ -846,63 +851,61 @@ class MeprTransactionsHelper
         $subtotal = (float)array_sum($quantities) - (float)$invoice['coupon']['amount'];
         $total    = $subtotal + $tax_amount;
 
-        ob_start();
+        $view_vars = get_defined_vars();
+        $invoice   = MeprView::capture(static function () use ($sub, $mepr_options, $txn, $view_vars) {
+            if ($sub) {
+                $prd = $sub->product();
+                if (
+                    $prd->register_price_action === 'default' ||
+                    ($prd->register_price_action === 'custom' && MeprReadyLaunchCtrl::template_enabled('checkout') && $mepr_options->design_show_checkout_price_terms)
+                ) {
+                    $sub_price_str = MeprSubscriptionsHelper::format_currency($sub);
+                }
 
-        if ($sub) {
-            $prd = $sub->product();
-            if (
-                $prd->register_price_action === 'default' ||
-                ($prd->register_price_action === 'custom' && MeprReadyLaunchCtrl::template_enabled('checkout') && $mepr_options->design_show_checkout_price_terms)
-            ) {
-                $sub_price_str = MeprSubscriptionsHelper::format_currency($sub);
+                if ($prd->register_price_action === 'custom' && !MeprReadyLaunchCtrl::template_enabled('checkout') && !empty($prd->register_price) && !$txn->coupon_id && !$txn->prorated) {
+                    $sub_price_str = stripslashes($prd->register_price);
+                }
             }
 
-            if ($prd->register_price_action === 'custom' && !MeprReadyLaunchCtrl::template_enabled('checkout') && !empty($prd->register_price) && !$txn->coupon_id && !$txn->prorated) {
-                $sub_price_str = stripslashes($prd->register_price);
+            // Determine which invoice template to use (with order bumps).
+            if (self::should_use_readylaunch_template()) {
+                MeprView::render('/readylaunch/checkout/invoice_order_bumps', get_defined_vars() + $view_vars);
+            } else {
+                MeprView::render('/checkout/invoice_order_bumps', get_defined_vars() + $view_vars);
             }
-
-            // If the coupon amount is HIGHER than the membership renewal price, then HIDE the coupon line in the invoice.
-            // If the coupon amount is higher than the membership renewal price
-            // or if the trial amount is greater than 0 and less than the product price,
-            // hide the coupon line in the invoice by unsetting the coupon and updating the item amount.
-            if (
-                isset($invoice['coupon']) && $cpn_id > 0
-                && $coupon
-                && $sub instanceof MeprSubscription && $sub->trial
-                && (
-                    ($coupon->get_discount_mode($prd) === 'trial-override' && $coupon->get_trial_amount($prd) > $prd->price)
-                    || ($sub->trial_amount > 0 && $sub->trial_amount < $prd->price)
-                )
-            ) {
-                $invoice['items'][0]['amount'] = $txn->amount;
-                unset($invoice['coupon']);
-            }
-        }
-
-        // Determine which invoice template to use (with order bumps).
-        if (self::should_use_readylaunch_template()) {
-            MeprView::render('/readylaunch/checkout/invoice_order_bumps', get_defined_vars());
-        } else {
-            MeprView::render('/checkout/invoice_order_bumps', get_defined_vars());
-        }
-
-        $invoice = ob_get_clean();
+        });
         // Wrap invoice in a div to maintain consistent DOM structure when replaced via AJAX.
         $invoice = '<div>' . $invoice . '</div>';
         return MeprHooks::apply_filters('mepr_invoice_html', $invoice, $txn);
     }
 
     /**
-     * Get the tooltip attributes for the given transaction rec
-     *
-     * Displays the gateway transaction ID in a tooltip for multi-item purchases.
+     * Get the escaped tooltip attributes for the given transaction rec
      *
      * @param  stdClass $rec The transaction record.
-     * @return string
+     * @return string The attribute string with a leading space, or an empty string when there is no tooltip.
      */
     public static function get_tooltip_attributes($rec)
     {
-        if (strpos($rec->trans_num, 'mi_') === 0 && $rec->order_trans_num) {
+        return MeprView::capture(static function () use ($rec) {
+            MeprAppHelper::render_attributes(self::get_tooltip_attribute_values($rec));
+        });
+    }
+
+    /**
+     * Get the tooltip attribute values for the given transaction rec
+     *
+     * Displays the gateway transaction ID in a tooltip for multi-item
+     * purchases. An order whose rows cost nothing was paid by no charge and
+     * still holds the number it was born with, so there is no processor id to
+     * name and the tooltip is omitted.
+     *
+     * @param  stdClass $rec The transaction record.
+     * @return array The tooltip attribute values keyed by attribute name.
+     */
+    public static function get_tooltip_attribute_values($rec)
+    {
+        if (strpos($rec->trans_num, 'mi_') === 0 && MeprOrder::has_gateway_trans_num((string) $rec->order_trans_num)) {
             preg_match('/(.*) \((.+)\)/', $rec->gateway, $matches);
             $gateway = !empty($matches[1]) ? $matches[1] : (!empty($matches[2]) ? $matches[2] : '');
 
@@ -921,37 +924,13 @@ class MeprTransactionsHelper
                 );
             }
 
-            return sprintf(' data-tooltip-text="%s" data-order-trans-num="%s"', $tooltip_text, $rec->order_trans_num);
+            return [
+                'data-tooltip-text'    => $tooltip_text,
+                'data-order-trans-num' => $rec->order_trans_num,
+            ];
         }
 
-        return '';
-    }
-
-    /**
-     * Set the transaction vars from the given subscription
-     *
-     * Used when there is a trial period or confirmation transaction to be displayed in the invoice.
-     *
-     * @param MeprTransaction  $txn The transaction object.
-     * @param MeprSubscription $sub The subscription object.
-     */
-    public static function set_invoice_txn_vars_from_sub(MeprTransaction $txn, MeprSubscription $sub)
-    {
-        if ($sub->trial && $sub->trial_days > 0) {
-            $txn->amount              = $sub->trial_total - $sub->trial_tax_amount;
-            $txn->total               = $sub->trial_total;
-            $txn->tax_amount          = $sub->trial_tax_amount;
-            $txn->tax_reversal_amount = $sub->trial_tax_reversal_amount;
-        } else {
-            $txn->amount              = $sub->price;
-            $txn->total               = $sub->total;
-            $txn->tax_amount          = $sub->tax_amount;
-            $txn->tax_reversal_amount = $sub->tax_reversal_amount;
-        }
-
-        $txn->tax_rate  = $sub->tax_rate;
-        $txn->tax_desc  = $sub->tax_desc;
-        $txn->tax_class = $sub->tax_class;
+        return [];
     }
 
     /**
@@ -982,80 +961,106 @@ class MeprTransactionsHelper
     public static function get_admin_action_links($rec)
     {
         $links = [];
-        $txn = new MeprTransaction($rec->id);
+        $txn   = new MeprTransaction($rec->id);
         if (!$txn->id) {
             return $links;
         }
         // Edit link (always shown).
         $links['edit'] = [
-            'href' => admin_url('admin.php?page=memberpress-trans&action=edit&id=' . $rec->id),
-            'title' => __('Edit transaction', 'memberpress'),
-            'text' => __('Edit', 'memberpress'),
-            'class' => '',
-            'data' => [],
-            'id' => 'edit-txn-' . $rec->id,
+            'href'     => admin_url('admin.php?page=memberpress-trans&action=edit&id=' . $rec->id),
+            'title'    => __('Edit transaction', 'memberpress'),
+            'text'     => __('Edit', 'memberpress'),
+            'class'    => '',
+            'data'     => [],
+            'id'       => 'edit-txn-' . $rec->id,
             'priority' => 10,
         ];
 
+        // Cart transactions belong to an order — link to the order detail page.
+        if ($txn->is_cart_order() && (int) $txn->order_id > 0) {
+            $links['view_order'] = [
+                'href'     => admin_url('admin.php?page=memberpress-orders&action=detail&id=' . (int) $txn->order_id),
+                'title'    => __('View order', 'memberpress'),
+                'text'     => __('View Order', 'memberpress'),
+                'class'    => '',
+                'data'     => [],
+                'id'       => 'view-order-' . $rec->id,
+                'priority' => 15,
+            ];
+        }
+
         // Non-pending/failed transaction flow.
         if (!in_array($rec->status, [MeprTransaction::$pending_str, MeprTransaction::$failed_str], true)) {
-            $links['send_receipt'] = [
-                'href' => '',
-                'text' => __('Send Receipt', 'memberpress'),
-                'class' => 'mepr_resend_txn_email',
-                'data' => ['value' => $rec->id],
-                'id' => 'send-receipt-' . $rec->id,
-                'priority' => 20,
-            ];
+            // Cart transactions use a single consolidated, order-level receipt
+            // (MeprUserCartReceiptEmail). The per-transaction "Send Receipt" would
+            // send a legacy single-item receipt that misrepresents the order, so it
+            // is hidden here — resend is offered on the cart order detail page instead.
+            if (!$txn->is_cart_order()) {
+                $links['send_receipt'] = [
+                    'href'     => '',
+                    'text'     => __('Send Receipt', 'memberpress'),
+                    'class'    => 'mepr_resend_txn_email',
+                    'data'     => ['value' => $rec->id],
+                    'id'       => 'send-receipt-' . $rec->id,
+                    'priority' => 20,
+                ];
+            }
 
             $links['send_welcome'] = [
-                'href' => '',
-                'text' => __('Send Welcome', 'memberpress'),
-                'class' => 'mepr_send_welcome_email',
-                'data' => ['value' => $rec->id],
-                'id' => 'send-welcome-' . $rec->id,
+                'href'     => '',
+                'text'     => __('Send Welcome', 'memberpress'),
+                'class'    => 'mepr_send_welcome_email',
+                'data'     => ['value' => $rec->id],
+                'id'       => 'send-welcome-' . $rec->id,
                 'priority' => 30,
             ];
         }
 
-        // Refund capabilities.
-        if ($txn->can('process-refunds')) {
+        // Refund capabilities. Cart transactions share one PaymentIntent across the order's line
+        // items, so the legacy per-txn gateway refund can't target a single item — refunds are
+        // handled on the cart order detail page instead (mirrors the Send Receipt guard above).
+        if ($txn->can('process-refunds') && !$txn->is_cart_order()) {
             $links['refund'] = [
-                'href' => '',
-                'title' => __('Refund Transaction', 'memberpress'),
-                'text' => __('Refund', 'memberpress'),
-                'class' => 'mepr-refund-txn',
-                'data' => ['value' => $rec->id],
-                'wrapper' => 'mepr-refund-txn-action',
+                'href'       => '',
+                'title'      => __('Refund Transaction', 'memberpress'),
+                'text'       => __('Refund', 'memberpress'),
+                'class'      => 'mepr-refund-txn',
+                'data'       => ['value' => $rec->id],
+                'wrapper'    => 'mepr-refund-txn-action',
                 'wrapper_id' => 'refund-wrapper-' . $rec->id,
-                'id' => 'refund-txn-' . $rec->id,
-                'priority' => 40,
+                'id'         => 'refund-txn-' . $rec->id,
+                'priority'   => 40,
             ];
 
             $sub = $txn->subscription();
             if ($sub && $sub->status === MeprSubscription::$active_str && $sub->can('cancel-subscriptions')) {
                 $links['refund_and_cancel'] = [
-                    'href' => '',
-                    'title' => __('Refund Transaction and Cancel Subscription', 'memberpress'),
-                    'text' => __('Refund & Cancel', 'memberpress'),
-                    'class' => 'mepr-refund-txn-and-cancel-sub',
-                    'data' => ['value' => $rec->id],
-                    'wrapper' => 'mepr-refund-txn-and-cancel-sub-action',
+                    'href'       => '',
+                    'title'      => __('Refund Transaction and Cancel Subscription', 'memberpress'),
+                    'text'       => __('Refund & Cancel', 'memberpress'),
+                    'class'      => 'mepr-refund-txn-and-cancel-sub',
+                    'data'       => ['value' => $rec->id],
+                    'wrapper'    => 'mepr-refund-txn-and-cancel-sub-action',
                     'wrapper_id' => 'refund-cancel-wrapper-' . $rec->id,
-                    'id' => 'refund-cancel-txn-' . $rec->id,
-                    'priority' => 50,
+                    'id'         => 'refund-cancel-txn-' . $rec->id,
+                    'priority'   => 50,
                 ];
             }
         }
 
-        // Delete link (always shown).
+        // Delete link (always shown). Cart transactions are an order's line items, so tag the
+        // link with the order id — the JS surfaces an order-aware warning before deleting.
+        $delete_data = ['value' => $rec->id];
+        if ($txn->is_cart_order() && (int) $txn->order_id > 0) {
+            $delete_data['cart-order-id'] = (int) $txn->order_id;
+        }
         $links['delete'] = [
-            'href' => '',
-            'title' => __('Delete Transaction', 'memberpress'),
-            'text' => __('Delete', 'memberpress'),
-            'class' => 'remove-txn-row',
-            'data' => ['value' => $rec->id],
-            'id' => 'delete-txn-' . $rec->id,
+            'href'     => '',
+            'title'    => __('Delete Transaction', 'memberpress'),
+            'text'     => __('Delete', 'memberpress'),
+            'class'    => 'remove-txn-row',
+            'data'     => $delete_data,
+            'id'       => 'delete-txn-' . $rec->id,
             'priority' => 60,
         ];
 
@@ -1119,15 +1124,159 @@ class MeprTransactionsHelper
         }
 
         ?>
-      <div id="<?php echo esc_attr($id); ?>" class="mepr_transaction_refunded_at_field">
-        <input
-          type="text"
-          name="<?php echo esc_attr($field); ?>"
-          value="<?php echo esc_attr(MeprAppHelper::format_date_utc($value, '', 'Y-m-d H:i:s')); ?>"
+        <div id="<?php echo esc_attr($id); ?>" class="mepr_transaction_refunded_at_field">
+            <input
+                type="text"
+                name="<?php echo esc_attr($field); ?>"
+                value="<?php echo esc_attr(MeprAppHelper::format_date_utc($value, '', 'Y-m-d H:i:s')); ?>"
           class="regular-text mepr-date-picker mepr-refunded-at"
         />
-        <a href="" class="mepr-today-button button"><?php esc_html_e('Now', 'memberpress'); ?></a>
-      </div>
+            <a href="" class="mepr-today-button button"><?php esc_html_e('Now', 'memberpress'); ?></a>
+        </div>
         <?php
+    }
+
+    /**
+     * Whether the current visitor is the given owner or an admin.
+     *
+     * @param  integer|string|null $owner_id The owning user ID.
+     * @return boolean
+     */
+    public static function current_user_owns_or_is_admin($owner_id)
+    {
+        $user_id = get_current_user_id();
+
+        return MeprUtils::is_mepr_admin() || ($user_id > 0 && (int) $owner_id === $user_id);
+    }
+
+    /**
+     * Builds the view-only token that lets a visitor see a transaction's thank you page.
+     *
+     * The token does not expire, so anyone holding the URL can view that transaction's thank you page.
+     *
+     * @param  integer|string $transaction_id The transaction ID.
+     * @return string
+     */
+    public static function thankyou_view_token($transaction_id)
+    {
+        return wp_hash('thankyou_view|' . (int) $transaction_id);
+    }
+
+    /**
+     * Retrieves a transaction for the thank you page.
+     *
+     * A transaction number resolves for any visitor. A transaction ID is
+     * sequential, so it resolves for the transaction's owner, an admin, or a
+     * visitor holding the transaction's view token.
+     *
+     * @param  string  $trans_num      Optional transaction number.
+     * @param  integer $transaction_id Optional transaction ID.
+     * @return MeprTransaction|null The transaction object or null if not found.
+     */
+    public static function get_thankyou_transaction($trans_num = '', $transaction_id = 0)
+    {
+        // Get transaction from parameters or the request (payment gateway redirects cannot include a nonce).
+        if (empty($trans_num)) {
+            $trans_num = MeprAppCtrl::get_param('trans_num');
+        }
+
+        if (empty($transaction_id)) {
+            $transaction_id = (int) MeprAppCtrl::get_param('transaction_id');
+        }
+
+        $txn = !empty($trans_num) ? MeprTransaction::get_one_by_trans_num($trans_num) : null;
+
+        if (null === $txn && !empty($transaction_id)) {
+            $txn = MeprTransaction::get_one($transaction_id);
+
+            if (
+                !empty($txn->id)
+                && !self::current_user_owns_or_is_admin($txn->user_id)
+                && !hash_equals(self::thankyou_view_token($txn->id), (string) MeprAppCtrl::get_param('view_token'))
+            ) {
+                $txn = null;
+            }
+        }
+
+        return !empty($txn->id) ? new MeprTransaction($txn->id) : null;
+    }
+
+    /**
+     * Gets the thank you page content.
+     *
+     * @param  string  $trans_num      Optional transaction number.
+     * @param  integer $transaction_id Optional transaction ID.
+     * @return string The thank you page HTML content.
+     */
+    public static function get_thankyou_content($trans_num = '', $transaction_id = 0)
+    {
+        $txn = self::get_thankyou_transaction($trans_num, $transaction_id);
+
+        if ($txn instanceof MeprTransaction && !empty($txn->id)) {
+            $mepr_options      = MeprOptions::fetch();
+            $hide_invoice      = $mepr_options->design_thankyou_hide_invoice;
+            $invoice_message   = do_shortcode($mepr_options->design_thankyou_invoice_message);
+            $has_welcome_image = $mepr_options->design_show_thankyou_welcome_image;
+            $welcome_image     = esc_url(wp_get_attachment_url($mepr_options->design_thankyou_welcome_img));
+            $order             = $txn->order();
+
+            if ($order instanceof MeprOrder) {
+                $order_bump_transactions = MeprTransaction::get_all_by_order_id($order->id, $txn->id);
+                $transactions            = array_merge([$txn], $order_bump_transactions);
+                $processed_sub_ids       = [];
+                $order_bumps             = [];
+                $amount                  = 0.00;
+
+                foreach ($transactions as $index => $transaction) {
+                    if ($transaction->is_one_time_payment()) {
+                        $amount += (float) $transaction->total;
+
+                        if ($index > 0) {
+                            $order_bumps[] = [$transaction->product(), $transaction, null];
+                        }
+                    } else {
+                        $subscription = $transaction->subscription();
+
+                        if ($subscription instanceof MeprSubscription) {
+                            // Subs can have both a payment txn and confirmation txn, make sure we don't process a sub twice.
+                            if (in_array((int) $subscription->id, $processed_sub_ids, true)) {
+                                continue;
+                            }
+
+                            $processed_sub_ids[] = (int) $subscription->id;
+
+                            if ($transaction->needs_first_period_figures($subscription)) {
+                                $transaction->apply_amount_breakdown($subscription->first_period_breakdown());
+                            }
+
+                            $amount += (float) $transaction->total;
+
+                            if ($index > 0) {
+                                $order_bumps[] = [$transaction->product(), $transaction, $subscription];
+                            }
+                        }
+                    }
+                }
+
+                $amount       = MeprAppHelper::format_currency($amount);
+                $trans_num    = $order->trans_num;
+                $invoice_html = self::get_invoice_order_bumps($txn, '', $order_bumps);
+            } else {
+                $sub = $txn->subscription();
+
+                if ($sub instanceof MeprSubscription && $txn->needs_first_period_figures($sub)) {
+                    $txn->apply_amount_breakdown($sub->first_period_breakdown());
+                }
+
+                $amount = strtok(MeprAppHelper::format_price_string($txn, $txn->amount), ' ');
+
+                $trans_num    = $txn->trans_num;
+                $invoice_html = self::get_invoice($txn);
+            }
+
+            return MeprView::get_string('/readylaunch/thankyou', get_defined_vars());
+        } else {
+            return '<p>' . esc_html__('Transaction not found', 'memberpress') . '</p>';
+        }
     }
 }

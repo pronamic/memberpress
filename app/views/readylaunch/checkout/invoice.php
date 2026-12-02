@@ -26,10 +26,24 @@ if ($mepr_coupon_code || ( is_object($tmpsub) && $tmpsub->prorated_trial )) {
         </div>
         <div class="mp-cart-item-details">
           <p><?php echo esc_html(str_replace(MeprProductsHelper::renewal_str($prd), '', $item['description'])); ?></p>
-            <?php if (isset($txn, $sub) && !$txn->is_one_time_payment() && $sub instanceof MeprSubscription && $sub->id > 0) : ?>
+            <?php if (($prd->register_price_action !== 'hidden') && MeprHooks::apply_filters('mepr_checkout_show_terms', true, $prd)) : ?>
+                <?php if (isset($txn, $sub) && !$txn->is_one_time_payment() && $sub instanceof MeprSubscription && $sub->id > 0) : ?>
             <p class="desc"><?php echo esc_html(MeprAppHelper::format_price_string($sub, $sub->price, true, $mepr_coupon_code)); ?></p>
-            <?php elseif (!(isset($txn) && $txn->txn_type === 'sub_account')) : ?>
-            <p class="desc"><?php MeprProductsHelper::display_invoice($prd, $mepr_coupon_code); ?></p>
+                <?php elseif (isset($txn) && $txn->id > 0 && $txn->txn_type !== 'sub_account') : ?>
+            <p class="desc"><?php echo esc_html(MeprAppHelper::format_price_string($txn, $txn->amount)); ?></p>
+                <?php elseif (!(isset($txn) && $txn->txn_type === 'sub_account')) : ?>
+            <p class="desc">
+                    <?php
+                    MeprProductsHelper::display_invoice(
+                        $prd,
+                        $mepr_coupon_code,
+                        false,
+                        $txn ?? null,
+                        isset($sub) && $sub instanceof MeprSubscription ? $sub : null
+                    );
+                    ?>
+            </p>
+                <?php endif; ?>
             <?php endif; ?>
         </div>
             <?php if ($show_quantity) : ?>
@@ -38,7 +52,8 @@ if ($mepr_coupon_code || ( is_object($tmpsub) && $tmpsub->prorated_trial )) {
         <div class="mp-currency-cell"><?php echo esc_html(MeprAppHelper::format_currency($item['amount'], true, false)); ?></div>
       </li>
       <?php endforeach; ?>
-      <?php if (isset($invoice['coupon']) && ! empty($invoice['coupon']) && (int) $invoice['coupon']['id'] !== 0) : ?>
+      <?php // Renders only when the coupons module populated the row. mepr:coupon-surface. ?>
+      <?php if (! empty($invoice['coupon']) && (int) $invoice['coupon']['id'] !== 0) : ?>
       <li class="mp-cart-coupon">
         <div class="mp-cart-coupon-desc">
             <?php echo esc_html($invoice['coupon']['desc']); ?>
@@ -54,24 +69,50 @@ if ($mepr_coupon_code || ( is_object($tmpsub) && $tmpsub->prorated_trial )) {
       <?php endif; ?>
     </ul>
     <div class="mp-cart-footer">
-      <?php if ($invoice['tax']['amount'] > 0.00 || $invoice['tax']['percent'] > 0) : ?>
+      <?php
+        // Support both new tax_items array format and legacy single-tax format.
+        $tax_items_display = [];
+        if (!empty($invoice['tax_items']) && is_array($invoice['tax_items'])) {
+            $tax_items_display = $invoice['tax_items'];
+        } elseif (
+            !empty($invoice['tax']) &&
+            is_array($invoice['tax']) &&
+            ( (isset($invoice['tax']['amount']) && $invoice['tax']['amount'] > 0) ||
+            (isset($invoice['tax']['percent']) && $invoice['tax']['percent'] > 0) )
+        ) {
+            // Legacy fallback: convert single tax object to tax_items format.
+            $tax_items_display = [
+                [
+                    'amount'     => $invoice['tax']['amount'],
+                    'percent'    => $invoice['tax']['percent'],
+                    'type'       => $invoice['tax']['type'] ?? '',
+                    'post_title' => '',
+                ],
+            ];
+        }
+        ?>
+      <?php if (!empty($tax_items_display)) : ?>
       <div class="mp-cart-subtotal">
         <div class="bb"><?php echo esc_html_x('Sub-Total', 'ui', 'memberpress'); ?></div>
         <div class="mp-currency-cell bb"><?php echo esc_html(MeprAppHelper::format_currency($subtotal, true, false)); ?></div>
       </div>
-      <div>
+            <?php foreach ($tax_items_display as $tax_item) : ?>
+                <?php if ($tax_item['amount'] > 0 || $tax_item['percent'] > 0 || ($tax_item['type'] ?? '') === 'Reverse Charge') : ?>
+      <div class="<?php echo ($tax_item['type'] === 'Reverse Charge') ? 'mepr-reverse-charge' : ''; ?>">
         <div class="mepr-tax-invoice">
-            <?php echo esc_html(MeprUtils::format_tax_percent_for_display($invoice['tax']['percent']) . '% ' . $invoice['tax']['type']); ?>
+                    <?php echo esc_html(MeprUtils::format_tax_percent_for_display($tax_item['percent']) . '% ' . $tax_item['type']); ?>
+                    <?php if (!empty($tax_item['post_title'])) : ?>
+          <br><small><?php echo esc_html($tax_item['post_title']); ?></small>
+                    <?php endif; ?>
         </div>
-        <div class="mp-currency-cell">
-            <?php echo esc_html(MeprAppHelper::format_currency($invoice['tax']['amount'], true, false)); ?></div>
-        </div>
+        <div class="mp-currency-cell"><?php echo esc_html(MeprAppHelper::format_currency($tax_item['amount'], true, false)); ?></div>
+      </div>
+                <?php endif; ?>
+            <?php endforeach; ?>
       <?php endif; ?>
       <div>
         <div class="bt"><?php echo esc_html_x('Total', 'ui', 'memberpress'); ?></div>
         <div class="mp-currency-cell bt total_cell"><?php echo esc_html(MeprAppHelper::format_currency($total, true, false)); ?></div>
-        <input type="hidden" name="mepr_stripe_txn_amount"
-          value="<?php echo esc_attr(MeprUtils::format_stripe_currency($total)); ?>" />
       </div>
     </div>
   </div>

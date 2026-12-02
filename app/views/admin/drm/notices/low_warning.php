@@ -45,4 +45,7 @@
        <li><?php esc_html_e('That’s it!', 'memberpress'); ?></li>
      </ul>
    <?php endif; ?>
+   <?php if (! empty($drm_info['fee_disclosure'])) : ?>
+   <p class="mepr-notice-desc"><?php echo esc_html($drm_info['fee_disclosure']); ?></p>
+   <?php endif; ?>
 </div>

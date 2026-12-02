@@ -33,12 +33,12 @@
 
 .mp_wrapper textarea,
 .mp_wrapper select,
-.mp_wrapper input[type=text],
-.mp_wrapper input[type=url],
-.mp_wrapper input[type=email],
-.mp_wrapper input[type=tel],
-.mp_wrapper input[type=number],
-.mp_wrapper input[type=password] {
+.mp_wrapper input[type="text"],
+.mp_wrapper input[type="url"],
+.mp_wrapper input[type="email"],
+.mp_wrapper input[type="tel"],
+.mp_wrapper input[type="number"],
+.mp_wrapper input[type="password"] {
   width: 100%;
   outline-style: none;
   font-size: inherit;
@@ -53,22 +53,22 @@
 
 .mp_wrapper textarea:focus-visible,
 .mp_wrapper select:focus-visible,
-.mp_wrapper input[type=text]:focus-visible,
-.mp_wrapper input[type=url]:focus-visible,
-.mp_wrapper input[type=email]:focus-visible,
-.mp_wrapper input[type=tel]:focus-visible,
-.mp_wrapper input[type=number]:focus-visible,
-.mp_wrapper input[type=password]:focus-visible,
-.mp_wrapper .iti__selected-flag:focus-visible {
+.mp_wrapper input[type="text"]:focus-visible,
+.mp_wrapper input[type="url"]:focus-visible,
+.mp_wrapper input[type="email"]:focus-visible,
+.mp_wrapper input[type="tel"]:focus-visible,
+.mp_wrapper input[type="number"]:focus-visible,
+.mp_wrapper input[type="password"]:focus-visible,
+.mp_wrapper .iti__selected-country:focus-visible {
   border: 2px solid #bcbcbc;
 }
 
-.mp_wrapper input[type=checkbox]:focus-visible,
-.mp_wrapper input[type=radio]:focus-visible {
+.mp_wrapper input[type="checkbox"]:focus-visible,
+.mp_wrapper input[type="radio"]:focus-visible {
   outline: 2px solid #bcbcbc;
 }
 
-.mp_wrapper input[type=file]:focus-visible {
+.mp_wrapper input[type="file"]:focus-visible {
   border: 2px solid #bcbcbc;
 }
 
@@ -85,7 +85,7 @@
   font-family: inherit;
   letter-spacing: normal;
   display: inline-block;
-/*
+  /*
   font-weight: bold;
   margin-bottom: 5px;
 */
@@ -104,7 +104,7 @@
   width: 100% !important;
 }
 
-.mp_wrapper input[type=image] {
+.mp_wrapper input[type="image"] {
   border: none !important;
   padding: 0 !important;
   width: auto !important;
@@ -125,7 +125,7 @@
   display: inline !important;
 }
 
-.mepr-login-form-wrap input[name=rememberme]:focus-visible {
+.mepr-login-form-wrap input[name="rememberme"]:focus-visible {
   outline: 2px solid #bcbcbc;
 }
 
@@ -198,7 +198,8 @@ table.mp-table .mp-currency-cell {
   text-align: right;
 }
 
-.mepr_error, .mepr_updated {
+.mepr_error,
+.mepr_updated {
   padding: 5px 5px 5px 15px !important;
   margin-bottom: 25px !important;
   box-sizing: border-box !important;
@@ -233,7 +234,7 @@ table.mp-table .mp-currency-cell {
 .mepr-form div.mepr-checkboxes-field.invalid,
 .mepr-form div.mepr-radios-field.invalid {
   border: 2px solid red !important;
-  background-color: #FF6666 !important;
+  background-color: #ff6666 !important;
 }
 
 .mepr-form .mepr-coupon-code.valid {
@@ -241,29 +242,32 @@ table.mp-table .mp-currency-cell {
   background-color: #89e8a4;
 }
 
-.validation.failed:after {
+.mp_wrapper .validation.failed:after {
   color: red;
-  content: 'Validation failed';
+  content: "Validation failed";
 }
 
-.validation.passed:after {
+.mp_wrapper .validation.passed:after {
   color: green;
-  content: 'Validation passed';
+  content: "Validation passed";
 }
 
-.mepr-radios-field, .mepr-checkboxes-field {
+.mepr-radios-field,
+.mepr-checkboxes-field {
   display: inline-block !important;
   width: 250px !important;
   margin-bottom: 10px !important;
 }
 
-.mepr-radios-field-row, .mepr-checkboxes-field-row {
+.mepr-radios-field-row,
+.mepr-checkboxes-field-row {
   display: block !important;
   padding-left: 0 !important;
   margin-left: 2px !important;
 }
 
-input.mepr-form-radios-input, input.mepr-form-checkboxes-input {
+input.mepr-form-radios-input,
+input.mepr-form-checkboxes-input {
   padding-left: 0;
   margin-left: 0;
   width: auto;
@@ -272,7 +276,8 @@ input.mepr-form-radios-input, input.mepr-form-checkboxes-input {
   text-align: left;
 }
 
-label.mepr-form-radios-label, label.mepr-form-checkboxes-label {
+label.mepr-form-radios-label,
+label.mepr-form-checkboxes-label {
   display: inline !important;
   width: 222px !important;
   max-width: 222px !important;
@@ -336,7 +341,8 @@ label.mepr-form-radios-label, label.mepr-form-checkboxes-label {
   font-size: 16px !important;
   pointer-events: none;
   transform: translate(0);
-  transition: transform 0.15s ease-out, font-size 0.15s ease-out, background-color 0.2s ease-out, color 0.15s ease-out;
+  transition: transform 0.15s ease-out, font-size 0.15s ease-out,
+    background-color 0.2s ease-out, color 0.15s ease-out;
 }
 
 .mp_wrapper .mp-form-row .mp-form-row-group label.placeholder-text {
@@ -346,8 +352,16 @@ label.mepr-form-radios-label, label.mepr-form-checkboxes-label {
 .mp_wrapper .mp-form-row.mp-address-group label.placeholder-text.active,
 .mp_wrapper .mp-form-row .mp-form-row-group label.placeholder-text.active,
 #mepr_loginform .mp-form-label label.placeholder-text.active,
-.mepr-pro-template .mp_wrapper .mepr_mepr-address-country .mp-form-label label.placeholder-text,
-.mepr-pro-template .mp_wrapper .mepr_mepr-address-state .mp-form-label label.placeholder-text {
+.mepr-pro-template
+  .mp_wrapper
+  .mepr_mepr-address-country
+  .mp-form-label
+  label.placeholder-text,
+.mepr-pro-template
+  .mp_wrapper
+  .mepr_mepr-address-state
+  .mp-form-label
+  label.placeholder-text {
   transform: translate(0, -20px);
   padding: 0 5px;
   background: #fff;
@@ -375,16 +389,16 @@ label.mepr-form-radios-label, label.mepr-form-checkboxes-label {
 
 /* users subscriptions list shortcode css */
 .mp_users_subscriptions_list ul {
-  list-style:none !important;
+  list-style: none !important;
 }
 
 .mp_users_subscriptions_list ul li {
-  padding:5px !important;
-  margin:0 !important;
+  padding: 5px !important;
+  margin: 0 !important;
 }
 
 li.mp_users_subscriptions_list_alt {
-  background:#eee;
+  background: #eee;
 }
 
 /* Modern Paywall style  */
@@ -438,11 +452,14 @@ body:has(.mepr-paywall-overlay) {
 }
 
 /* PayPal Vaulting */
+.mepr-paypal-vaulting-elements {
+  max-width: 750px;
+}
+
 .mepr-paypal-vaulting-buttons {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  max-width: 750px;
 }
 
 .mepr-paypal-paylater-message {
@@ -461,7 +478,7 @@ body:has(.mepr-paywall-overlay) {
 
 .mepr-paypal-vaulting-or::before,
 .mepr-paypal-vaulting-or::after {
-  content: '';
+  content: "";
   flex: 1;
   border-bottom: 1px solid #ccc;
 }

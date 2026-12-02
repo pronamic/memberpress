@@ -1,11 +1,19 @@
-<?php if (!defined('ABSPATH')) {
-    die('You are not allowed to call this page directly.');
-} ?>
+<?php
+/**
+ * View admin/account-login/ui.
+ *
+ * @var boolean      $is_connected
+ * @var string|false $account_email
+ * @var string|false $site_uuid
+ */
+
+defined('ABSPATH') || exit;
+?>
 
 <div class="mepr-account-login">
   <h3><?php esc_html_e('MemberPress.com Account Login', 'memberpress'); ?></h3>
 
-  <?php if ($site_uuid && $account_email && $secret) : ?>
+  <?php if ($is_connected) : ?>
     <div class="mepr-account-connected">
 
       <h3><?php esc_html_e('Connected to MemberPress.com', 'memberpress'); ?></h3>

@@ -42,8 +42,15 @@
   $(document).ready(function($) {
     new GeoLocation().locate();
 
+    // Hidden VAT fields still post, so reset them to consumer to avoid a stale business value.
+    var mepr_hide_vat_fields = function(form) {
+      form.find('.mepr_vat_customer_type_row').slideUp();
+      form.find('.mepr_vat_number_row').slideUp();
+      form.find('.mepr_vat_customer_type-consumer').prop('checked', true);
+    };
+
     var mepr_show_vat_number = function(form) {
-      if ($.inArray(form.find('select[name="mepr-address-country"]').val(),MpVat.countries) >= 0) {
+      if ($.inArray(form.find('select[name="mepr-address-country"]').val(),MeprVat.countries) >= 0) {
         form.find('.mepr_vat_customer_type_row').slideDown();
         if (form.find('.mepr_vat_customer_type-consumer').is(':checked')) {
           form.find('.mepr_vat_number_row').slideUp();
@@ -55,18 +62,16 @@
         var tmpDate = new Date();
 
         if (
-          MpVat.should_apply_gb_brexit_rule
+          MeprVat.should_apply_gb_brexit_rule
           && form.find('select[name="mepr-address-country"]').val() !== 'GB'
-          && MpVat.vat_country === 'GB'
+          && MeprVat.vat_country === 'GB'
           && tmpDate.getFullYear() > 2020
         ) {
-          form.find('.mepr_vat_customer_type_row').slideUp();
-          form.find('.mepr_vat_number_row').slideUp();
+          mepr_hide_vat_fields(form);
         }
       }
       else {
-        form.find('.mepr_vat_customer_type_row').slideUp();
-        form.find('.mepr_vat_number_row').slideUp();
+        mepr_hide_vat_fields(form);
       }
     };
 
@@ -94,9 +99,9 @@
 
       vat_number = vat_number.replace(/[-.●]/g,'');
 
-      var invalid = ($.inArray(country,MpVat.countries) >= 0 &&
+      var invalid = ($.inArray(country,MeprVat.countries) >= 0 &&
                      is_business && vat_number.length > 0 &&
-                     !vat_number.match(new RegExp('^'+MpVat.rates[country].fmt+'$'), 'i'));
+                     !vat_number.match(new RegExp('^'+MeprVat.rates[country].fmt+'$'), 'i'));
 
       mpToggleFieldValidation($(this), !invalid);
     });

@@ -9,3 +9,21 @@
 	display: block !important;
 	min-height: auto !important;
 }
+
+// Welcome image preview in the block sidebar.
+.mepr-editor-media-preview {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	max-width: 100%;
+
+	img {
+		max-width: 100%;
+	}
+}
+
+.mepr-editor-media-preview-img {
+	width: 200px;
+	height: 200px !important;
+	object-fit: contain;
+}

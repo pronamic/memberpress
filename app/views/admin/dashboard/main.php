@@ -4,13 +4,13 @@ if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
-$mepr_options            = MeprOptions::fetch();
-$mepr_current_user       = wp_get_current_user();
-$show_setup_notice       = MeprDashboardHelper::should_show_setup_notice();
-$is_launch_phase         = MeprDashboardHelper::is_launch_phase();
-$show_first_sale_modal   = MeprDashboardHelper::should_show_first_sale_celebration();
-$active_tab              = 'dashboard';
-$nba_recommendation      = MeprNextBestActionHelper::get_recommendation();
+$mepr_options          = MeprOptions::fetch();
+$mepr_current_user     = wp_get_current_user();
+$show_setup_notice     = MeprDashboardHelper::should_show_setup_notice();
+$is_launch_phase       = MeprDashboardHelper::is_launch_phase();
+$show_first_sale_modal = MeprDashboardHelper::should_show_first_sale_celebration();
+$active_tab            = 'dashboard';
+$nba_recommendation    = MeprNextBestActionHelper::get_recommendation();
 ?>
 
 <div class="wrap mepr-dashboard">

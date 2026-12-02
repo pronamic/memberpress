@@ -9,29 +9,26 @@
   <meta name="robots" content="noindex,nofollow" />
   <title><?php esc_html_e('MemberPress database upgrade was successful', 'memberpress'); ?></title>
   <?php
-    // Enqueue Bootstrap CSS.
-    wp_register_style('memberpress-bootstrap-css', MEPR_CSS_URL . '/vendor/bootstrap-3.3.6.min.css', [], '3.3.6');
-    // Optional theme.
-    wp_register_style('memberpress-bootstrap-theme', MEPR_CSS_URL . '/vendor/bootstrap-theme-3.3.6.min.css', ['memberpress-bootstrap-css'], '3.3.6');
+    wp_register_style('memberpress-bootstrap-css', MEPR_CSS_URL . '/vendor/bootstrap.min.css', [], MEPR_BOOTSTRAP_VERSION);
 
-    wp_print_styles(['memberpress-bootstrap-css', 'memberpress-bootstrap-theme']);
+    wp_register_style(
+        'memberpress-db-upgrade',
+        MEPR_CSS_URL . '/db-upgrade.css',
+        ['memberpress-bootstrap-css'],
+        MEPR_VERSION
+    );
+
+    wp_print_styles(['memberpress-bootstrap-css', 'memberpress-db-upgrade']);
     ?>
-  <style>
-    body { background-color: #dedede; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; }
-    p { font-size: 120%; font-weight: 400; }
-    h2 { font-size: 30px; font-weight: 500; }
-    h3 { font-size: 24px; font-weight: 500; }
-    a { text-decoration: none; }
-  </style>
 </head>
 <body>
   <div class="container">
     <div class="row">&nbsp;</div>
     <div class="row">
-      <div class="col-md-10 col-md-offset-1">
-        <div class="panel panel-primary">
-          <div class="panel-heading"><h2><?php esc_html_e('MemberPress has successfully upgraded your database', 'memberpress'); ?></h2></div>
-          <div class="panel-body">
+      <div class="col-md-10 offset-md-1">
+        <div class="card border-primary">
+          <div class="card-header bg-primary text-white"><h2><?php esc_html_e('MemberPress has successfully upgraded your database', 'memberpress'); ?></h2></div>
+          <div class="card-body">
             <p>&nbsp;</p>
             <p><?php esc_html_e('You just successfully upgraded your MemberPress database ... now time to get back at it.', 'memberpress'); ?></p>
             <p>&nbsp;</p>
@@ -43,4 +40,3 @@
   </div>
 </body>
 </html>
-

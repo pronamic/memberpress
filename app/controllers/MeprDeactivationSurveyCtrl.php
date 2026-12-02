@@ -11,22 +11,30 @@ class MeprDeactivationSurveyCtrl extends MeprBaseCtrl
      */
     public function load_hooks()
     {
-        if (MeprHooks::apply_filters('mepr_deactivation_survey_skip', $this->is_dev_url())) {
-            return;
-        }
-
         add_action('admin_enqueue_scripts', [$this, 'enqueue']);
         add_action('admin_footer', [$this, 'popup']);
     }
 
     /**
-     * Checks if the current URL is a development URL.
+     * Checks whether the survey is skipped on the current request.
+     *
+     * The screen check runs first: the survey only exists on the Plugins
+     * screen, and the development-URL lookup may consult the licensing
+     * portal, so it is only evaluated there. The result is computed once per
+     * request, so the skip filter fires once.
      *
      * @return boolean
      */
-    protected function is_dev_url()
+    protected function should_skip(): bool
     {
-        return MeprUtils::is_dev_url();
+        static $skip = null;
+
+        if (null === $skip) {
+            $skip = !$this->is_plugin_page()
+                || MeprHooks::apply_filters('mepr_deactivation_survey_skip', MeprUtils::is_dev_url());
+        }
+
+        return $skip;
     }
 
     /**
@@ -36,7 +44,7 @@ class MeprDeactivationSurveyCtrl extends MeprBaseCtrl
      */
     public function enqueue()
     {
-        if (!$this->is_plugin_page()) {
+        if ($this->should_skip()) {
             return;
         }
 
@@ -58,7 +66,7 @@ class MeprDeactivationSurveyCtrl extends MeprBaseCtrl
      */
     public function popup()
     {
-        if (!$this->is_plugin_page()) {
+        if ($this->should_skip()) {
             return;
         }
 

@@ -1,0 +1,324 @@
+/*--------------------------------------------------------------
+# MP Cart — Settings › Cart tab
+#
+# Page-scoped styling for the Cart tab of MemberPress › Settings
+# (#mepr-section-cart + #mepr-section-checkout-wizard). Adopts the
+# cart design tokens so the tab reads as part of the cart surface,
+# while keeping WP-admin-native ergonomics for form controls.
+#
+# Rules:
+# - Every selector is scoped to a cart section id so no other
+#   settings tab is touched.
+# - Retokenize/extend only — never rename an existing class.
+# - Values come from tokens (cart/mepr-cart-tokens.css); no raw hex.
+--------------------------------------------------------------*/
+
+/*------------------------------------------------
+# Section rhythm
+------------------------------------------------*/
+#mepr-section-cart,
+#mepr-section-checkout-wizard {
+    font-family: var(--mepr-cart-font-family);
+    color: var(--mepr-cart-admin-text);
+}
+
+/* First section needs top breathing room from the tab bar. */
+#mepr-section-cart {
+    margin-top: var(--mepr-cart-space-6);
+}
+
+#mepr-section-checkout-wizard {
+    margin-top: var(--mepr-cart-space-8);
+}
+
+#mepr-section-cart h3,
+#mepr-section-checkout-wizard h3 {
+    font-size: var(--mepr-cart-font-size-lg);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    color: var(--mepr-cart-admin-text);
+    margin: 0 0 var(--mepr-cart-space-4);
+}
+
+#mepr-section-checkout-wizard h4 {
+    font-size: var(--mepr-cart-font-size-md);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    color: var(--mepr-cart-admin-text);
+    margin: 0 0 var(--mepr-cart-space-1);
+}
+
+/* Descriptions read as muted secondary copy. */
+#mepr-section-cart .description,
+#mepr-section-checkout-wizard .description,
+#mepr-section-checkout-wizard .mepr-description {
+    color: var(--mepr-cart-admin-text-muted);
+    font-size: var(--mepr-cart-font-size-sm);
+}
+
+#mepr-section-cart .mepr-cart-lock-note {
+    margin-top: var(--mepr-cart-space-2);
+}
+
+/*------------------------------------------------
+# Enable-cart checkbox (native control, brand accent)
+------------------------------------------------*/
+#mepr-section-cart input[type="checkbox"],
+#mepr-section-checkout-wizard input[type="checkbox"] {
+    accent-color: var(--mepr-cart-color-primary);
+}
+
+/*------------------------------------------------
+# Wizard toggle row
+------------------------------------------------*/
+#mepr-section-checkout-wizard .mepr-option-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--mepr-cart-space-1) var(--mepr-cart-space-2);
+    margin: 0 0 var(--mepr-cart-space-5);
+}
+
+#mepr-section-checkout-wizard .mepr-option-row label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--mepr-cart-space-2);
+    font-weight: var(--mepr-cart-font-weight-medium);
+}
+
+#mepr-section-checkout-wizard .mepr-option-row .mepr-description {
+    flex-basis: 100%;
+    margin: 0;
+}
+
+/*------------------------------------------------
+# Step editor
+------------------------------------------------*/
+#mepr-checkout-steps-editor {
+    margin-top: var(--mepr-cart-space-5);
+}
+
+/* Disabled state (SPC mode) — dim + block interaction. */
+#mepr-checkout-steps-editor.mepr-disabled {
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+#mepr-checkout-steps-list.mepr-checkout-steps-sortable {
+    list-style: none;
+    margin: var(--mepr-cart-space-3) 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--mepr-cart-space-2);
+}
+
+/* Step row = card. */
+#mepr-checkout-steps-list .mepr-checkout-step-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--mepr-cart-space-3);
+    margin: 0;
+    padding: var(--mepr-cart-space-3) var(--mepr-cart-space-4);
+    background: var(--mepr-cart-color-surface);
+    border: 1px solid var(--mepr-cart-color-border);
+    border-radius: var(--mepr-cart-radius-md);
+    transition: border-color var(--mepr-cart-transition),
+        box-shadow var(--mepr-cart-transition);
+}
+
+/* Built-in steps read as fixed scaffolding, not editable cards. */
+#mepr-checkout-steps-list .mepr-checkout-step-row--builtin {
+    background: var(--mepr-cart-color-surface-subtle);
+}
+
+#mepr-checkout-steps-list .mepr-checkout-step-row--builtin strong {
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    color: var(--mepr-cart-admin-text);
+}
+
+/* Custom (draggable) rows lift slightly on hover. */
+#mepr-checkout-steps-list .mepr-checkout-step-row--custom:hover {
+    border-color: var(--mepr-cart-neutral-400);
+    box-shadow: var(--mepr-cart-shadow-xs);
+}
+
+/* Drag handle. */
+#mepr-checkout-steps-list .mp-icon-drag-target {
+    color: var(--mepr-cart-color-text-subtle);
+    cursor: grab;
+    flex: none;
+}
+
+#mepr-checkout-steps-list .mp-icon-drag-target.mepr-drag-disabled {
+    cursor: default;
+    opacity: 0.4;
+}
+
+/* jQuery UI sortable feedback (list is drag-to-reorder). */
+#mepr-checkout-steps-list .ui-sortable-helper {
+    box-shadow: var(--mepr-cart-shadow-sm);
+}
+
+#mepr-checkout-steps-list .ui-sortable-placeholder {
+    visibility: visible !important;
+    background: var(--mepr-cart-color-primary-soft);
+    border: 1px dashed var(--mepr-cart-color-primary);
+    border-radius: var(--mepr-cart-radius-md);
+}
+
+/*------------------------------------------------
+# Built-in badge — neutral pill
+------------------------------------------------*/
+#mepr-checkout-steps-list .mepr-builtin-badge {
+    display: inline-block;
+    padding: 2px var(--mepr-cart-space-2);
+    font-size: var(--mepr-cart-font-size-xs);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1.5;
+    color: var(--mepr-cart-badge-neutral-text);
+    background: var(--mepr-cart-badge-neutral-bg);
+    border: 1px solid var(--mepr-cart-badge-neutral-border);
+    border-radius: var(--mepr-cart-radius-sm);
+}
+
+/*------------------------------------------------
+# Custom step name input
+------------------------------------------------*/
+#mepr-checkout-steps-list .mepr-step-name-input {
+    flex: 1 1 220px;
+    min-width: 0;
+    padding: var(--mepr-cart-space-2) var(--mepr-cart-space-3);
+    font-size: var(--mepr-cart-font-size-base);
+    color: var(--mepr-cart-color-text);
+    border: 1px solid var(--mepr-cart-color-border);
+    border-radius: var(--mepr-cart-radius-md);
+    box-shadow: var(--mepr-cart-shadow-xs);
+    transition: border-color var(--mepr-cart-transition),
+        box-shadow var(--mepr-cart-transition);
+}
+
+#mepr-checkout-steps-list .mepr-step-name-input:focus {
+    border-color: var(--mepr-cart-color-primary);
+    box-shadow: var(--mepr-cart-focus-ring);
+    outline: none;
+}
+
+/*------------------------------------------------
+# Field count + assign / remove controls
+------------------------------------------------*/
+#mepr-checkout-steps-list .mepr-step-field-count {
+    color: var(--mepr-cart-admin-text-muted);
+    font-size: var(--mepr-cart-font-size-sm);
+    white-space: nowrap;
+}
+
+#mepr-checkout-steps-list .mepr-step-toggle-fields {
+    color: var(--mepr-cart-color-primary);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+#mepr-checkout-steps-list .mepr-step-toggle-fields:hover {
+    color: var(--mepr-cart-color-primary-hover);
+    text-decoration: underline;
+}
+
+#mepr-checkout-steps-list .mepr-checkout-step-remove {
+    display: inline-flex;
+    align-items: center;
+    color: var(--mepr-cart-color-text-subtle);
+    text-decoration: none;
+    transition: color var(--mepr-cart-transition);
+}
+
+#mepr-checkout-steps-list .mepr-checkout-step-remove:hover {
+    color: var(--mepr-cart-color-danger);
+}
+
+/*------------------------------------------------
+# Assign-fields panel (nested)
+------------------------------------------------*/
+#mepr-checkout-steps-list .mepr-step-fields-panel {
+    flex-basis: 100%;
+    margin-top: var(--mepr-cart-space-1);
+    padding: var(--mepr-cart-space-3) var(--mepr-cart-space-4);
+    background: var(--mepr-cart-color-surface-subtle);
+    border: 1px solid var(--mepr-cart-color-border-subtle);
+    border-radius: var(--mepr-cart-radius-md);
+}
+
+#mepr-checkout-steps-list .mepr-step-fields-help {
+    margin: 0 0 var(--mepr-cart-space-2);
+    color: var(--mepr-cart-color-text-subtle);
+    font-size: var(--mepr-cart-font-size-sm, 0.85em);
+}
+
+#mepr-checkout-steps-list .mepr-step-field-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: var(--mepr-cart-space-1) var(--mepr-cart-space-4);
+}
+
+#mepr-checkout-steps-list .mepr-step-field-list label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--mepr-cart-space-2);
+    font-size: var(--mepr-cart-font-size-base);
+    color: var(--mepr-cart-color-text-secondary);
+}
+
+/* Field already owned by another step — read as unavailable. */
+#mepr-checkout-steps-list .mepr-field-assigned-elsewhere {
+    color: var(--mepr-cart-color-text-subtle);
+}
+
+#mepr-checkout-steps-list .mepr-field-location {
+    color: var(--mepr-cart-color-text-muted);
+    font-size: var(--mepr-cart-font-size-xs);
+}
+
+/*------------------------------------------------
+# Add custom step — cart secondary button
+# (scoped to the wizard section; the shared "Update Options"
+#  submit stays WP-native since it spans every tab)
+------------------------------------------------*/
+#mepr-checkout-steps-editor #mepr-add-checkout-step.button {
+    display: inline-flex;
+    align-items: center;
+    margin-top: var(--mepr-cart-space-1);
+    padding: 3px var(--mepr-cart-space-3);
+    font-size: var(--mepr-cart-font-size-sm);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 2;
+    color: var(--mepr-cart-color-primary);
+    background: var(--mepr-cart-color-surface);
+    border: 1px solid var(--mepr-cart-color-primary);
+    border-radius: var(--mepr-cart-radius-md);
+    box-shadow: none;
+    transition: background var(--mepr-cart-transition),
+        color var(--mepr-cart-transition);
+}
+
+#mepr-checkout-steps-editor #mepr-add-checkout-step.button:hover,
+#mepr-checkout-steps-editor #mepr-add-checkout-step.button:focus {
+    color: var(--mepr-cart-color-on-primary);
+    background: var(--mepr-cart-color-primary);
+    border-color: var(--mepr-cart-color-primary);
+}
+
+/*------------------------------------------------
+# Mobile-first: stack controls on narrow admin viewports
+------------------------------------------------*/
+@media (max-width: 600px) {
+    #mepr-checkout-steps-list .mepr-checkout-step-row {
+        align-items: flex-start;
+    }
+
+    #mepr-checkout-steps-list .mepr-step-name-input {
+        flex-basis: 100%;
+    }
+}

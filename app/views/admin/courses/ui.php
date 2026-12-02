@@ -1,6 +1,19 @@
-<?php if (!defined('ABSPATH')) {
-    die('You are not allowed to call this page directly.');
-} ?>
+<?php
+/**
+ * View admin/courses/ui.
+ *
+ * @var string  $main_file
+ * @var string  $plugin
+ * @var string  $name
+ * @var boolean $is_installed
+ * @var string  $redirect_url
+ */
+
+defined('ABSPATH') || exit;
+
+$button_action = $is_installed ? 'activate' : 'install';
+$button_label  = $is_installed ? __('Activate Courses Add-On', 'memberpress') : __('Install & Activate Courses Add-On', 'memberpress');
+?>
 
 <div class="wrap">
 
@@ -39,63 +52,28 @@
     <div class="mepr-sister-plugin-step mepr-sister-plugin-step-no-number mepr-sister-plugin-step-current mepr-clearfix">
       <div class="mepr-sister-plugin-step-detail">
         <div class="mepr-sister-plugin-step-title">
-          <?php if (! empty($plugins['memberpress-courses/main.php'])) : // Installed but not active. ?>
+          <?php if ($is_installed) : // Installed but not active. ?>
                 <?php esc_html_e('Enable Courses', 'memberpress'); ?>
           <?php else : // Not installed. ?>
               <?php esc_html_e('Install and Activate MemberPress Courses', 'memberpress'); ?>
           <?php endif; ?>
         </div>
         <div class="mepr-sister-plugin-step-button">
-          <?php if (! empty($plugins['memberpress-courses/main.php'])) : // Installed but not active. ?>
-            <button type="button" class="mepr-courses-action button button-primary button-hero" data-action="activate"><?php esc_html_e('Activate Courses Add-On', 'memberpress'); ?></button>
-          <?php else : // Not installed. ?>
-            <button type="button" class="mepr-courses-action button button-primary button-hero" data-action="install-activate"><?php esc_html_e('Install & Activate MemberPress Courses Add-On', 'memberpress'); ?></button>
-          <?php endif; ?>
+          <button
+            type="button"
+            class="mepr-feature-plugin button button-primary button-hero"
+            data-action="<?php echo esc_attr($button_action); ?>"
+            data-slug="<?php echo esc_attr($plugin); ?>"
+            data-plugin="<?php echo esc_attr($main_file); ?>"
+            data-name="<?php echo esc_attr($name); ?>"
+            data-redirect="<?php echo esc_url($redirect_url); ?>"
+          >
+            <?php echo esc_html($button_label); ?>
+          </button>
         </div>
-        <div id="mepr-courses-action-notice" class="mepr-courses-action-notice notice inline"><p></p></div>
+        <div class="mepr-feature-plugin-notice notice inline" style="display:none;"><p></p></div>
       </div>
     </div>
 
   </div>
 </div>
-
-<script>
-  jQuery(document).ready(function($) {
-    $('.mepr-courses-action').on('click', function(event) {
-      event.preventDefault();
-      var $this = $(this);
-      $this.prop('disabled', 'disabled');
-      var notice = $('#mepr-courses-action-notice');
-      $.ajax({
-        url: ajaxurl,
-        type: 'POST',
-        data: {
-          action: 'mepr_courses_action',
-          nonce: "<?php echo esc_js(wp_create_nonce('mepr_courses_action')); ?>",
-          type: $this.data('action')
-        },
-      })
-      .done(function(data) {
-        $this.remove();
-        if ( data.data.redirect.length > 0 ) {
-          window.location.href = data.data.redirect;
-        } else {
-          notice.find('p').html(data.data.message);
-          notice.addClass('notice-' + data.data.result);
-          notice.show();
-          $this.removeProp('disabled');
-        }
-      })
-      .fail(function(data) {
-        console.log(data);
-        notice.find('p').html(data.data.message);
-        notice.addClass('notice-' + data.data.result);
-        notice.show();
-        $this.removeProp('disabled');
-      })
-      .always(function(data) {
-
-      });
-    });
-  });
-</script>

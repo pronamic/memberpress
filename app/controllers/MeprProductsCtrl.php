@@ -19,6 +19,7 @@ class MeprProductsCtrl extends MeprCptCtrl
         add_filter('manage_edit-' . MeprProduct::$cpt . '_sortable_columns', 'MeprProductsCtrl::sortable_columns');
         add_filter('template_include', 'MeprProductsCtrl::template_include');
         add_action('save_post', 'MeprProductsCtrl::save_postdata');
+        add_filter('the_content', 'MeprProductsCtrl::maybe_suppress_duplicate_product_content', 5);
         add_filter('the_content', 'MeprProductsCtrl::display_registration_form', 10);
         add_action('admin_init', 'MeprProduct::cleanup_db');
         add_action('before_delete_post', 'MeprProductsCtrl::nullify_records_on_delete');
@@ -42,6 +43,7 @@ class MeprProductsCtrl extends MeprCptCtrl
 
         MeprHooks::add_shortcode('mepr_membership_price', 'MeprProductsCtrl::shortcode_price');
 
+        add_action('wp_enqueue_scripts', 'MeprProductsCtrl::enqueue_product_page_scripts');
         add_action('wp_ajax_mepr_get_product_price_str', 'MeprProductsCtrl::get_price_str_ajax');
 
         // Cleanup list view.
@@ -52,6 +54,9 @@ class MeprProductsCtrl extends MeprCptCtrl
         add_action('admin_init', 'MeprProductsCtrl::register_filter_queries');
         add_action('restrict_manage_posts', 'MeprProductsCtrl::render_memberships_filters', 10, 1);
         add_action('admin_footer-edit.php', 'MeprProductsCtrl::render_categories_button');
+
+        // Admin notice when secondary currency zero prices are rejected on save.
+        add_action('admin_notices', 'MeprProductsCtrl::display_currency_price_validation_notice');
     }
 
     /**
@@ -62,22 +67,24 @@ class MeprProductsCtrl extends MeprCptCtrl
     public function register_post_type()
     {
         $mepr_options = MeprOptions::fetch();
+        $labels       = [
+            'name'               => __('Products', 'memberpress'),
+            'singular_name'      => __('Product', 'memberpress'),
+            'add_new'            => __('Add New', 'memberpress'),
+            'add_new_item'       => __('Add New Product', 'memberpress'),
+            'edit_item'          => __('Edit Product', 'memberpress'),
+            'new_item'           => __('New Product', 'memberpress'),
+            'view_item'          => __('View Product', 'memberpress'),
+            'search_items'       => __('Search Products', 'memberpress'),
+            'not_found'          => __('No Product found', 'memberpress'),
+            'not_found_in_trash' => __('No Product found in Trash', 'memberpress'),
+            'parent_item_colon'  => __('Parent Product:', 'memberpress'),
+        ];
+
         $this->cpt    = (object)[
             'slug'   => MeprProduct::$cpt,
             'config' => [
-                'labels'               => [
-                    'name'               => __('Memberships', 'memberpress'),
-                    'singular_name'      => __('Membership', 'memberpress'),
-                    'add_new'            => __('Add New', 'memberpress'),
-                    'add_new_item'       => __('Add New Membership', 'memberpress'),
-                    'edit_item'          => __('Edit Membership', 'memberpress'),
-                    'new_item'           => __('New Membership', 'memberpress'),
-                    'view_item'          => __('View Membership', 'memberpress'),
-                    'search_items'       => __('Search Membership', 'memberpress'),
-                    'not_found'          => __('No Membership found', 'memberpress'),
-                    'not_found_in_trash' => __('No Membership found in Trash', 'memberpress'),
-                    'parent_item_colon'  => __('Parent Membership:', 'memberpress'),
-                ],
+                'labels'               => $labels,
                 'public'               => true,
                 'show_ui'              => true,
                 'show_in_menu'         => 'memberpress',
@@ -151,10 +158,17 @@ class MeprProductsCtrl extends MeprCptCtrl
         $columns = [
             'cb'    => '<input type="checkbox" />',
             'ID'    => esc_html__('ID', 'memberpress'),
-            'title' => esc_html__('Membership Title', 'memberpress'),
-            'terms' => esc_html__('Terms', 'memberpress'),
-            'url'   => esc_html__('URL', 'memberpress'),
+            'title' => esc_html__('Product Title', 'memberpress'),
         ];
+
+        // Product Type is a cart-only concept.
+        if (MeprOptions::cart_enabled()) {
+            $columns['type'] = esc_html__('Type', 'memberpress');
+        }
+
+        $columns['terms'] = esc_html__('Terms', 'memberpress');
+        $columns['url']   = esc_html__('URL', 'memberpress');
+
         return MeprHooks::apply_filters('mepr_admin_memberships_columns', $columns);
     }
 
@@ -185,6 +199,9 @@ class MeprProductsCtrl extends MeprCptCtrl
         if ($product->ID !== null) {
             if ('ID' === $column) {
                 echo esc_html($product->ID);
+            } elseif ('type' === $column) {
+                $badge = MeprProduct::get_type_badge($product->effective_type());
+                printf('<span class="mepr-type-badge %s">%s</span>', esc_attr($badge['class']), esc_html($badge['label']));
             } elseif ('terms' === $column) {
                 echo esc_html(MeprProductsHelper::format_currency($product, true, null, false)); // $product, $show_symbol, $coupon_code, $show_prorated
             } elseif ('url' === $column) {
@@ -232,7 +249,7 @@ class MeprProductsCtrl extends MeprCptCtrl
 
         add_meta_box(
             'memberpress-product-meta',
-            __('Membership Terms', 'memberpress'),
+            __('Product Terms', 'memberpress'),
             'MeprProductsCtrl::product_meta_box',
             MeprProduct::$cpt,
             'side',
@@ -252,7 +269,7 @@ class MeprProductsCtrl extends MeprCptCtrl
 
         add_meta_box(
             'memberpress-product-options',
-            __('Membership Options', 'memberpress'),
+            __('Product Options', 'memberpress'),
             'MeprProductsCtrl::product_options_meta_box',
             MeprProduct::$cpt,
             'normal',
@@ -292,36 +309,34 @@ class MeprProductsCtrl extends MeprCptCtrl
         if (!empty($post) && $post->post_type === MeprProduct::$cpt) {
             $product = new MeprProduct($post_id);
 
-            extract($_POST, EXTR_SKIP);
-
-            $product->price                      = (isset($_mepr_product_price))
-                ? MeprUtils::format_currency_us_float(sanitize_text_field($_mepr_product_price))
+            $product->price                      = (isset($_POST['_mepr_product_price']))
+                ? MeprUtils::format_currency_us_float(sanitize_text_field($_POST['_mepr_product_price']))
                 : $product->attrs['price'];
-            $product->period                     = (isset($_mepr_product_period))
-                ? sanitize_text_field($_mepr_product_period)
+            $product->period                     = (isset($_POST['_mepr_product_period']))
+                ? sanitize_text_field($_POST['_mepr_product_period'])
                 : $product->attrs['period'];
-            $product->period_type                = (isset($_mepr_product_period_type))
-                ? sanitize_text_field($_mepr_product_period_type)
+            $product->period_type                = (isset($_POST['_mepr_product_period_type']))
+                ? sanitize_text_field($_POST['_mepr_product_period_type'])
                 : $product->attrs['period_type'];
-            $product->signup_button_text         = (isset($_mepr_product_signup_button_text))
-                ? wp_kses_post(trim($_mepr_product_signup_button_text))
+            $product->signup_button_text         = (isset($_POST['_mepr_product_signup_button_text']))
+                ? wp_kses_post(trim($_POST['_mepr_product_signup_button_text']))
                 : $product->attrs['signup_button_text'];
-            $product->limit_cycles               = isset($_mepr_product_limit_cycles);
-            $product->limit_cycles_num           = (isset($_mepr_product_limit_cycles_num))
-                ? sanitize_text_field($_mepr_product_limit_cycles_num)
+            $product->limit_cycles               = isset($_POST['_mepr_product_limit_cycles']);
+            $product->limit_cycles_num           = (isset($_POST['_mepr_product_limit_cycles_num']))
+                ? sanitize_text_field($_POST['_mepr_product_limit_cycles_num'])
                 : $product->attrs['limit_cycles_num'];
-            $product->limit_cycles_action        = (isset($_mepr_product_limit_cycles_action)
-                ? sanitize_text_field($_mepr_product_limit_cycles_action)
+            $product->limit_cycles_action        = (isset($_POST['_mepr_product_limit_cycles_action'])
+                ? sanitize_text_field($_POST['_mepr_product_limit_cycles_action'])
                 : $product->attrs['limit_cycles_action']);
-            $product->limit_cycles_expires_after = (isset($_mepr_product_limit_cycles_expires_after)
-                ? sanitize_text_field($_mepr_product_limit_cycles_expires_after)
+            $product->limit_cycles_expires_after = (isset($_POST['_mepr_product_limit_cycles_expires_after'])
+                ? sanitize_text_field($_POST['_mepr_product_limit_cycles_expires_after'])
                 : $product->attrs['limit_cycles_expires_after']);
-            $product->limit_cycles_expires_type  = (isset($_mepr_product_limit_cycles_expires_type)
-                ? sanitize_text_field($_mepr_product_limit_cycles_expires_type)
+            $product->limit_cycles_expires_type  = (isset($_POST['_mepr_product_limit_cycles_expires_type'])
+                ? sanitize_text_field($_POST['_mepr_product_limit_cycles_expires_type'])
                 : $product->attrs['limit_cycles_expires_type']);
-            $product->trial                      = isset($_mepr_product_trial);
-            $product->trial_days                 = (isset($_mepr_product_trial_days))
-                ? sanitize_text_field($_mepr_product_trial_days)
+            $product->trial                      = isset($_POST['_mepr_product_trial']);
+            $product->trial_days                 = (isset($_POST['_mepr_product_trial_days']))
+                ? sanitize_text_field($_POST['_mepr_product_trial_days'])
                 : $product->attrs['trial_days'];
 
             // Make sure the number of trial days is always set to at least 1 day.
@@ -329,81 +344,84 @@ class MeprProductsCtrl extends MeprCptCtrl
                 $product->trial_days = 1;
             }
 
-            $product->trial_amount       = (isset($_mepr_product_trial_amount))
-                ? MeprUtils::format_currency_us_float(sanitize_text_field($_mepr_product_trial_amount))
+            $product->trial_amount       = (isset($_POST['_mepr_product_trial_amount']))
+                ? MeprUtils::format_currency_us_float(sanitize_text_field($_POST['_mepr_product_trial_amount']))
                 : $product->attrs['trial_amount'];
-            $product->trial_once         = isset($_mepr_product_trial_once);
-            $product->who_can_purchase   = self::get_who_can_purchase_array();
-            $product->is_highlighted     = isset($_mepr_product_is_highlighted);
-            $product->pricing_title      = (isset($_mepr_product_pricing_title))
-                ? wp_kses_post(trim($_mepr_product_pricing_title))
+            $product->trial_once         = isset($_POST['_mepr_product_trial_once']);
+            $product->who_can_purchase   = self::get_who_can_purchase_array($_POST);
+            $product->is_highlighted     = isset($_POST['_mepr_product_is_highlighted']);
+            $product->pricing_title      = (isset($_POST['_mepr_product_pricing_title']))
+                ? wp_kses_post(trim($_POST['_mepr_product_pricing_title']))
                 : $product->attrs['pricing_title'];
-            $product->pricing_show_price = isset($_mepr_product_pricing_show_price);
-            $product->plan_code          = isset($_mepr_plan_code)
-                ? sanitize_user($_mepr_plan_code, true)
+            $product->pricing_show_price = isset($_POST['_mepr_product_pricing_show_price']);
+            $product->plan_code          = isset($_POST['_mepr_plan_code'])
+                ? sanitize_user($_POST['_mepr_plan_code'], true)
                 : $product->attrs['plan_code'];
 
-            $product->pricing_display = isset($_mepr_product_pricing_display)
-                ? sanitize_text_field($_mepr_product_pricing_display)
+            $product->pricing_display = isset($_POST['_mepr_product_pricing_display'])
+                ? sanitize_text_field($_POST['_mepr_product_pricing_display'])
                 : $product->attrs['pricing_display'];
 
-            $product->custom_price      = isset($_mepr_product_custom_price)
-                ? sanitize_text_field($_mepr_product_custom_price)
+            $product->custom_price      = isset($_POST['_mepr_product_custom_price'])
+                ? sanitize_text_field($_POST['_mepr_product_custom_price'])
                 : $product->attrs['custom_price'];
-            $product->custom_price_term = isset($_mepr_product_custom_price_term)
-                ? sanitize_text_field($_mepr_product_custom_price_term)
+            $product->custom_price_term = isset($_POST['_mepr_product_custom_price_term'])
+                ? sanitize_text_field($_POST['_mepr_product_custom_price_term'])
                 : $product->attrs['custom_price_term'];
 
-            $product->pricing_heading_txt     = (isset($_mepr_product_pricing_heading_text))
-                ? wp_kses_post($_mepr_product_pricing_heading_text)
-                : $product->attrs['pricing_heading_text'];
-            $product->pricing_footer_txt      = (isset($_mepr_product_pricing_footer_text))
-                ? wp_kses_post($_mepr_product_pricing_footer_text)
+            $product->pricing_heading_txt     = (isset($_POST['_mepr_product_pricing_heading_text']))
+                ? wp_kses_post($_POST['_mepr_product_pricing_heading_text'])
+                : $product->attrs['pricing_heading_txt'];
+            $product->pricing_footer_txt      = (isset($_POST['_mepr_product_pricing_footer_text']))
+                ? wp_kses_post($_POST['_mepr_product_pricing_footer_text'])
                 : $product->attrs['pricing_footer_txt'];
-            $product->pricing_button_txt      = (isset($_mepr_product_pricing_button_text))
-                ? wp_kses_post(trim($_mepr_product_pricing_button_text))
+            $product->pricing_button_txt      = (isset($_POST['_mepr_product_pricing_button_text']))
+                ? wp_kses_post(trim($_POST['_mepr_product_pricing_button_text']))
                 : $product->attrs['pricing_button_txt'];
-            $product->pricing_badge_txt       = (isset($_mepr_product_pricing_badge_text))
-                ? sanitize_text_field(trim($_mepr_product_pricing_badge_text))
+            $product->pricing_badge_txt       = (isset($_POST['_mepr_product_pricing_badge_text']))
+                ? sanitize_text_field(trim($_POST['_mepr_product_pricing_badge_text']))
                 : $product->attrs['pricing_badge_txt'];
-            $product->pricing_button_position = (isset($_mepr_product_pricing_button_position))
-                ? sanitize_text_field($_mepr_product_pricing_button_position)
+            $product->pricing_button_position = (isset($_POST['_mepr_product_pricing_button_position']))
+                ? sanitize_text_field($_POST['_mepr_product_pricing_button_position'])
                 : $product->attrs['pricing_button_position'];
-            $product->pricing_benefits        = (isset($_mepr_product_pricing_benefits))
+            $product->pricing_benefits        = (isset($_POST['_mepr_product_pricing_benefits']))
                 ? array_map(function ($benefit) {
                     return trim(sanitize_text_field($benefit));
-                }, $_mepr_product_pricing_benefits)
+                }, $_POST['_mepr_product_pricing_benefits'])
                 : $product->attrs['pricing_benefits'];
-            $product->register_price_action   = (isset($_mepr_register_price_action))
-                ? sanitize_text_field($_mepr_register_price_action)
+            $product->register_price_action   = (isset($_POST['_mepr_register_price_action']))
+                ? sanitize_text_field($_POST['_mepr_register_price_action'])
                 : $product->attrs['register_price_action'];
-            $product->register_price          = (isset($_mepr_register_price))
-                ? sanitize_text_field($_mepr_register_price)
+            $product->register_price          = (isset($_POST['_mepr_register_price']))
+                ? sanitize_text_field($_POST['_mepr_register_price'])
                 : $product->attrs['register_price'];
-            $product->thank_you_page_enabled  = isset($_mepr_thank_you_page_enabled);
-            $product->thank_you_message       = (isset($meprproductthankyoumessage) && !empty($meprproductthankyoumessage))
-                ? wp_kses_post(wp_unslash($meprproductthankyoumessage))
+            $product->thank_you_page_enabled  = isset($_POST['_mepr_thank_you_page_enabled']);
+            $product->thank_you_message       = (!empty($_POST['meprproductthankyoumessage']))
+                ? wp_kses_post(wp_unslash($_POST['meprproductthankyoumessage']))
                 : $product->attrs['thank_you_message'];
-            $product->thank_you_page_type     = (isset($_mepr_thank_you_page_type)
-                ? sanitize_text_field($_mepr_thank_you_page_type)
+            $product->thank_you_page_type     = (isset($_POST['_mepr_thank_you_page_type'])
+                ? sanitize_text_field($_POST['_mepr_thank_you_page_type'])
                 : $product->attrs['thank_you_page_type']);
             $product->thank_you_page_id       = (
-                isset($_mepr_product_thank_you_page_id)
-                && is_numeric($_mepr_product_thank_you_page_id)
-                && (int) $_mepr_product_thank_you_page_id > 0
+                isset($_POST['_mepr_product_thank_you_page_id'])
+                && is_numeric($_POST['_mepr_product_thank_you_page_id'])
+                && (int) $_POST['_mepr_product_thank_you_page_id'] > 0
             )
-                ? (int) $_mepr_product_thank_you_page_id
+                ? (int) $_POST['_mepr_product_thank_you_page_id']
                 : $product->attrs['thank_you_page_id'];
 
             /**
             * Sets thank_you_page_id to the id from the POST or Adds the new page.
             */
-            if ($product->thank_you_page_type === 'page' && isset($_mepr_product_thank_you_page_id)) {
-                if (is_numeric($_mepr_product_thank_you_page_id) && (int)$_mepr_product_thank_you_page_id > 0) {
-                    $product->thank_you_page_id = (int)$_mepr_product_thank_you_page_id;
+            if ($product->thank_you_page_type === 'page' && isset($_POST['_mepr_product_thank_you_page_id'])) {
+                if (
+                    is_numeric($_POST['_mepr_product_thank_you_page_id'])
+                    && (int)$_POST['_mepr_product_thank_you_page_id'] > 0
+                ) {
+                    $product->thank_you_page_id = (int)$_POST['_mepr_product_thank_you_page_id'];
                 } elseif (
                     $product->thank_you_page_enabled
-                    && preg_match('#^__auto_page:(.*?)$#', $_mepr_product_thank_you_page_id, $matches)
+                    && preg_match('#^__auto_page:(.*?)$#', $_POST['_mepr_product_thank_you_page_id'], $matches)
                 ) {
                     $product->thank_you_page_id = MeprAppHelper::auto_add_page(
                         $matches[1],
@@ -414,19 +432,19 @@ class MeprProductsCtrl extends MeprCptCtrl
                 }
             }
 
-            $product->simultaneous_subscriptions = isset($_mepr_allow_simultaneous_subscriptions);
-            $product->use_custom_template        = isset($_mepr_use_custom_template);
-            $product->custom_template            = isset($_mepr_custom_template)
-                ? sanitize_text_field($_mepr_custom_template)
+            $product->simultaneous_subscriptions = isset($_POST['_mepr_allow_simultaneous_subscriptions']);
+            $product->use_custom_template        = isset($_POST['_mepr_use_custom_template']);
+            $product->custom_template            = isset($_POST['_mepr_custom_template'])
+                ? sanitize_text_field($_POST['_mepr_custom_template'])
                 : $product->attrs['custom_template'];
-            $product->customize_payment_methods  = isset($_mepr_customize_payment_methods);
-            $product->customize_profile_fields   = isset($_mepr_customize_profile_fields);
+            $product->customize_payment_methods  = isset($_POST['_mepr_customize_payment_methods']);
+            $product->customize_profile_fields   = isset($_POST['_mepr_customize_profile_fields']);
             $product->custom_profile_fields      = []; // We'll populate it below if we need to.
             $custom_payment_methods              = json_decode(
                 sanitize_text_field(wp_unslash($_POST['mepr-product-payment-methods-json'] ?? ''))
             );
             $product->custom_payment_methods     = is_array($custom_payment_methods) ? $custom_payment_methods : [];
-            $product->custom_login_urls_enabled  = isset($_mepr_custom_login_urls_enabled);
+            $product->custom_login_urls_enabled  = isset($_POST['_mepr_custom_login_urls_enabled']);
             $product->expire_type                = isset($_POST[MeprProduct::$expire_type_str])
                 ? sanitize_text_field(wp_unslash($_POST[MeprProduct::$expire_type_str]))
                 : $product->attrs['expire_type'];
@@ -439,10 +457,6 @@ class MeprProductsCtrl extends MeprCptCtrl
             $product->expire_fixed               = isset($_POST[MeprProduct::$expire_fixed_str])
                 ? sanitize_text_field(wp_unslash($_POST[MeprProduct::$expire_fixed_str]))
                 : $product->attrs['expire_fixed'];
-            $product->tax_exempt                 = isset($_POST[MeprProduct::$tax_exempt_str]);
-            $product->tax_class                  = isset($_POST[MeprProduct::$tax_class_str])
-                ? sanitize_text_field(wp_unslash($_POST[MeprProduct::$tax_class_str]))
-                : $product->attrs['tax_class'];
             $product->allow_renewal              = (
                 ($product->period_type === 'lifetime' || (float) $product->price === 0.00)
                 && (
@@ -450,37 +464,63 @@ class MeprProductsCtrl extends MeprCptCtrl
                     || ($product->expire_type === 'fixed' && isset($_POST[MeprProduct::$allow_renewal_str . '-fixed']))
                 )
             );
-            $product->access_url                 = isset($_mepr_access_url)
-                ? sanitize_text_field(wp_unslash(trim($_mepr_access_url)))
+            $product->access_url                 = isset($_POST['_mepr_access_url'])
+                ? sanitize_text_field(wp_unslash(trim($_POST['_mepr_access_url'])))
                 : $product->attrs['access_url'];
-            $product->disable_address_fields     = (isset($_mepr_disable_address_fields) && $product->price <= 0.00);
-            $product->cannot_purchase_message    = (!empty($meprcannotpurchasemessage))
-                ? wp_kses_post(wp_unslash($meprcannotpurchasemessage))
+            $product->cannot_purchase_message    = (!empty($_POST['meprcannotpurchasemessage']))
+                ? wp_kses_post(wp_unslash($_POST['meprcannotpurchasemessage']))
                 : $product->cannot_purchase_message;
+
+            // Read each of these under the same condition the form uses to draw
+            // it: an absent field means the control was never shown, not that
+            // the user unchecked it. Keep in sync with the matching conditions
+            // in app/views/admin/products/registration.php.
+            if (get_option('mepr_calculate_taxes')) {
+                $product->tax_exempt = isset($_POST[MeprProduct::$tax_exempt_str]);
+
+                if (!get_option('mepr_tax_stripe_enabled')) {
+                    $product->tax_class = isset($_POST[MeprProduct::$tax_class_str])
+                        ? sanitize_text_field(wp_unslash($_POST[MeprProduct::$tax_class_str]))
+                        : $product->tax_class;
+                }
+            }
+
+            $mepr_options = MeprOptions::fetch();
+
+            // Only free memberships can disable the address fields, so a price
+            // clears the flag whether or not the toggle was on screen.
+            if ($product->price > 0.00) {
+                $product->disable_address_fields = false;
+            } elseif ($mepr_options->show_address_fields && $mepr_options->require_address_fields) {
+                $product->disable_address_fields = isset($_POST['_mepr_disable_address_fields']);
+            }
 
             // Notification Settings.
             $emails = [];
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-            foreach (wp_unslash($_POST[MeprProduct::$emails_str] ?? []) as $email => $vals) {
-                $emails[$email] = [
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized below.
+            foreach ((array) wp_unslash($_POST[MeprProduct::$emails_str] ?? []) as $email => $vals) {
+                if (!is_array($vals)) {
+                    continue;
+                }
+
+                $emails[sanitize_text_field($email)] = [
                     'enabled'      => isset($vals['enabled']),
                     'use_template' => isset($vals['use_template']),
-                    'subject'      => sanitize_text_field($vals['subject']),
-                    'body'         => MeprUtils::maybe_wpautop(wp_kses_post($vals['body'])),
+                    'subject'      => sanitize_text_field($vals['subject'] ?? ''),
+                    'body'         => MeprUtils::maybe_wpautop(wp_kses_post($vals['body'] ?? '')),
                 ];
             }
             $product->emails = $emails;
 
             if ($product->custom_login_urls_enabled) {
-                $product = self::set_custom_login_urls($product);
+                $product = self::set_custom_login_urls($product, $_POST);
             }
 
             // Setup the custom profile fields.
             if ($product->customize_profile_fields && isset($_POST['product-profile-fields'])) {
                 $slugs = [];
 
-                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-                $profile_fields = wp_unslash($_POST['product-profile-fields'] ?? []);
+                $profile_fields = (array) map_deep(wp_unslash($_POST['product-profile-fields']), 'sanitize_text_field');
                 foreach ($profile_fields as $key => $value) {
                     $slugs[] = sanitize_title_with_dashes($key);
                 }
@@ -491,10 +531,54 @@ class MeprProductsCtrl extends MeprCptCtrl
             $product = self::validate_product($product);
             $product->store_meta(); // Only storing metadata here.
 
+            // Save per-currency prices (multi-currency support).
+            if (MeprOptions::cart_enabled()) {
+                $mp_enabled = MeprCurrencyService::get_enabled_currencies();
+                $mp_primary = MeprOptions::fetch()->currency_code;
+                $mp_errors  = [];
+                foreach ($mp_enabled as $mp_code) {
+                    if ($mp_code === $mp_primary) {
+                        continue;
+                    }
+                    // Price field.
+                    $mp_price_key = "mepr_product_price_{$mp_code}";
+                    if (isset($_POST[$mp_price_key])) {
+                        $mp_price_raw = sanitize_text_field(wp_unslash($_POST[$mp_price_key]));
+                        if (self::is_zero_currency_amount($mp_price_raw)) {
+                            // Translators: %s: currency code (e.g. EUR).
+                            $mp_errors[] = sprintf(__('Price for %s cannot be zero.', 'memberpress'), $mp_code);
+                        } else {
+                            update_post_meta($post_id, MeprProduct::$price_str . "_{$mp_code}", $mp_price_raw);
+                            $mp_source = isset($_POST["{$mp_price_key}_source"]) ? sanitize_text_field(wp_unslash($_POST["{$mp_price_key}_source"])) : 'manual';
+                            update_post_meta($post_id, MeprProduct::$price_str . "_{$mp_code}_source", $mp_source);
+                        }
+                    }
+                    // Trial amount field — reject zero only when trial is enabled (column shown).
+                    $mp_trial_key = "mepr_product_trial_amount_{$mp_code}";
+                    if (isset($_POST[$mp_trial_key])) {
+                        $mp_trial_raw = sanitize_text_field(wp_unslash($_POST[$mp_trial_key]));
+                        if ($product->trial && self::is_zero_currency_amount($mp_trial_raw)) {
+                            // Translators: %s: currency code (e.g. EUR).
+                            $mp_errors[] = sprintf(__('Trial amount for %s cannot be zero.', 'memberpress'), $mp_code);
+                        } else {
+                            update_post_meta($post_id, "_mepr_product_trial_amount_{$mp_code}", $mp_trial_raw);
+                            $mp_trial_source = isset($_POST["{$mp_trial_key}_source"]) ? sanitize_text_field(wp_unslash($_POST["{$mp_trial_key}_source"])) : 'manual';
+                            update_post_meta($post_id, "_mepr_product_trial_amount_{$mp_code}_source", $mp_trial_source);
+                        }
+                    }
+                }
+
+                if (!empty($mp_errors)) {
+                    set_transient('mepr_product_currency_price_errors_' . get_current_user_id(), $mp_errors, 45);
+                }
+
+                MeprOptionsCtrl::auto_fill_product_price((int) $post_id);
+            }
+
             // Some themes rely on this meta key to be set to use the custom template, and they don't use locate_template.
             if ($product->use_custom_template && !empty($product->custom_template)) {
                 update_post_meta($product->ID, '_wp_page_template', $product->custom_template);
-            } else {
+            } elseif (apply_filters('mepr_cpt_allow_resetting_to_default_template', true, $product)) {
                 update_post_meta($product->ID, '_wp_page_template', '');
             }
 
@@ -504,29 +588,75 @@ class MeprProductsCtrl extends MeprCptCtrl
     }
 
     /**
+     * Whether a posted secondary-currency amount is a numeric zero (0, 0.0, 0.00).
+     * Empty values are allowed (auto-fill / exchange-rate fallback).
+     *
+     * @param string $value Raw sanitized posted value.
+     */
+    public static function is_zero_currency_amount($value)
+    {
+        if ($value === '' || $value === null) {
+            return false;
+        }
+
+        if (!is_numeric($value)) {
+            return false;
+        }
+
+        return (float) $value === 0.0;
+    }
+
+    /**
+     * Display admin notice when secondary currency zero prices were rejected on save.
+     */
+    public static function display_currency_price_validation_notice()
+    {
+        $transient_key = 'mepr_product_currency_price_errors_' . get_current_user_id();
+        $errors        = get_transient($transient_key);
+
+        if (empty($errors) || !is_array($errors)) {
+            return;
+        }
+
+        delete_transient($transient_key);
+        ?>
+        <div class="notice notice-error is-dismissible">
+            <p>
+                <strong><?php esc_html_e('ERROR', 'memberpress'); ?></strong>:
+                <?php esc_html_e('Secondary currency amounts cannot be zero. Zero values were not saved.', 'memberpress'); ?>
+            </p>
+            <ul>
+                <?php foreach ($errors as $error) : ?>
+                    <li><?php echo esc_html($error); ?></li>
+                <?php endforeach; ?>
+            </ul>
+        </div>
+        <?php
+    }
+
+    /**
      * Set custom login URLs for a product.
      *
      * @param  MeprProduct $product The product object.
+     * @param  array       $posted  The submitted product form data.
      * @return MeprProduct
      */
-    public static function set_custom_login_urls($product)
+    public static function set_custom_login_urls($product, $posted)
     {
-        extract($_POST, EXTR_SKIP);
-
         $custom_login_urls = [];
 
         $product->custom_login_urls_default = (
-            isset($_mepr_custom_login_urls_default) && !empty($_mepr_custom_login_urls_default)
+            isset($posted['_mepr_custom_login_urls_default']) && !empty($posted['_mepr_custom_login_urls_default'])
         )
-            ? stripslashes(trim($_mepr_custom_login_urls_default))
+            ? stripslashes(trim($posted['_mepr_custom_login_urls_default']))
             : '';
 
-        if (isset($_mepr_custom_login_urls) && !empty($_mepr_custom_login_urls)) {
-            foreach ($_mepr_custom_login_urls as $i => $url) {
+        if (isset($posted['_mepr_custom_login_urls']) && !empty($posted['_mepr_custom_login_urls'])) {
+            foreach ($posted['_mepr_custom_login_urls'] as $i => $url) {
                 if (!empty($url)) {
                     $custom_login_urls[] = (object)[
                         'url'   => stripslashes(trim($url)),
-                        'count' => (int)$_mepr_custom_login_urls_count[$i],
+                        'count' => (int)$posted['_mepr_custom_login_urls_count'][$i],
                     ];
                 }
             }
@@ -540,27 +670,28 @@ class MeprProductsCtrl extends MeprCptCtrl
     /**
      * Get the array of users who can purchase the product.
      *
+     * @param  array $posted The submitted product form data.
      * @return array
      */
-    public static function get_who_can_purchase_array()
+    public static function get_who_can_purchase_array($posted)
     {
         $rows = [];
 
-        if (empty($_POST[MeprProduct::$who_can_purchase_str . '-user_type'])) {
+        if (empty($posted[MeprProduct::$who_can_purchase_str . '-user_type'])) {
             return $rows;
         }
 
-        $count = count($_POST[MeprProduct::$who_can_purchase_str . '-user_type']) - 1;
+        $count = count($posted[MeprProduct::$who_can_purchase_str . '-user_type']) - 1;
 
         for ($i = 0; $i < $count; $i++) {
             $user_type     = sanitize_text_field(
-                wp_unslash($_POST[MeprProduct::$who_can_purchase_str . '-user_type'][$i] ?? '')
+                wp_unslash($posted[MeprProduct::$who_can_purchase_str . '-user_type'][$i] ?? '')
             );
             $product_id    = sanitize_text_field(
-                wp_unslash($_POST[MeprProduct::$who_can_purchase_str . '-product_id'][$i] ?? '')
+                wp_unslash($posted[MeprProduct::$who_can_purchase_str . '-product_id'][$i] ?? '')
             );
             $purchase_type = sanitize_text_field(
-                wp_unslash($_POST[MeprProduct::$have_or_had_str . '-type'][$i] ?? '')
+                wp_unslash($posted[MeprProduct::$have_or_had_str . '-type'][$i] ?? '')
             );
             $rows[]        = (object)[
                 'user_type'     => $user_type,
@@ -688,6 +819,8 @@ class MeprProductsCtrl extends MeprCptCtrl
             }
         }
 
+        MeprHooks::do_action('mepr_product_terms_before', $product);
+
         // Render product terms form.
         MeprView::render('/admin/products/form', get_defined_vars());
     }
@@ -721,6 +854,54 @@ class MeprProductsCtrl extends MeprCptCtrl
         $product = $args['args']['product'];
 
         MeprView::render('/admin/products/custom_page_template_form', get_defined_vars());
+    }
+
+    /**
+     * Suppress theme/FSE post content on cart single product pages when FSE or ReadyLaunch is on.
+     *
+     * Cart product pages re-render the description inside `.mepr-product-page__description`.
+     * With FSE, `readylaunch-membership` still outputs `core/post-content`, and with classic
+     * ReadyLaunch the theme `entry-content` wrapper can leave a duplicate. Empty the_content
+     * early so only the MemberPress description remains; `display_registration_form` (priority
+     * 10) still replaces content with the cart product page when that filter is active.
+     *
+     * @param  string $content The existing content.
+     * @return string
+     */
+    public static function maybe_suppress_duplicate_product_content($content)
+    {
+        if (is_admin() || !MeprOptions::cart_enabled()) {
+            return $content;
+        }
+
+        if (!is_singular(MeprProduct::$cpt)) {
+            return $content;
+        }
+
+        $fse_on = class_exists('MeprFseHelper') && MeprFseHelper::is_fse_mode_active();
+        $cl_on  = class_exists('MeprReadyLaunchCtrl') && MeprReadyLaunchCtrl::template_active('checkout');
+
+        if (!$fse_on && !$cl_on) {
+            return $content;
+        }
+
+        $post_id = get_queried_object_id();
+        if (!$post_id) {
+            return $content;
+        }
+
+        $prd = new MeprProduct($post_id);
+        if ($prd->ID === null || $prd->get_enable_registration_page()) {
+            return $content;
+        }
+
+        // Classic ReadyLaunch replaces the_content via display_registration_form unless
+        // manual append is on; emptying here would blank those pages.
+        if (!$fse_on && $prd->manual_append_signup()) {
+            return $content;
+        }
+
+        return '';
     }
 
     /**
@@ -790,26 +971,27 @@ class MeprProductsCtrl extends MeprCptCtrl
             // We want to render this form after processing the signup form unless
             // there were errors and when trying to process the paymet form.
             if (
+                // phpcs:disable WordPress.Security.NonceVerification -- read-only detection of the checkout step being rendered.
                 isset($_REQUEST) and
-                ((isset($_POST['mepr_process_signup_form']) and !isset($_POST['errors'])) or
+                ((isset($_POST['mepr_process_signup_form']) and !MeprRequestErrors::has('checkout')) or
                 isset($_POST['mepr_process_payment_form']) or
                 (isset($_GET['action']) and $_GET['action'] === 'checkout' and isset($_GET['txn'])))
+                // phpcs:enable WordPress.Security.NonceVerification
             ) {
-                ob_start();
-                try {
-                    $checkout_ctrl = MeprCtrlFactory::fetch('checkout');
-                    $checkout_ctrl->display_payment_form();
-                } catch (Exception $e) {
-                    ?>
-                    <div class="mepr_error">
-                        <?php // phpcs:ignore Generic.Files.LineLength.TooLong ?>
-                        <?php esc_html_e('There was a problem with our payment system. Please come back soon and try again.', 'memberpress'); ?>
-                    </div>
-                    <?php
-                }
+                $new_content[$current_post->ID] = MeprView::capture(static function () {
+                    try {
+                        $checkout_ctrl = MeprCtrlFactory::fetch('checkout');
+                        $checkout_ctrl->display_payment_form();
+                    } catch (Exception $e) {
+                        ?>
+                        <div class="mepr_error">
+                            <?php // phpcs:ignore Generic.Files.LineLength.TooLong ?>
+                            <?php esc_html_e('There was a problem with our payment system. Please come back soon and try again.', 'memberpress'); ?>
+                        </div>
+                        <?php
+                    }
+                });
 
-                // See notes above.
-                $new_content[$current_post->ID] = ob_get_clean();
                 return $new_content[$current_post->ID];
             }
 
@@ -853,51 +1035,144 @@ class MeprProductsCtrl extends MeprCptCtrl
             }
         }
 
-        ob_start();
-        // If the user can't purchase this let's show a message.
-        if (!$prd->can_you_buy_me()) {
-            $enabled = false;
-            if (!empty($product_access_str)) {
-                $cant_purchase_str = $product_access_str;
-            } else {
-                $cant_purchase_str = wpautop(do_shortcode($prd->cannot_purchase_message));
-            }
-
-            $cant_purchase_str = MeprHooks::apply_filters(
-                'mepr_product_cant_purchase_string',
-                $cant_purchase_str,
-                $prd
-            ); // DEPRECATED.
-            // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-            echo MeprHooks::apply_filters('mepr_membership_cant_purchase_string', $cant_purchase_str, $prd);
-        } else {
-            $pm   = isset($_GET['pmt'])
-                ? $mepr_options->payment_method(sanitize_text_field(wp_unslash($_GET['pmt'])))
-                : null;
-            $msgp = ($pm && isset($_GET['action']))
-                ? $pm->message_page(sanitize_text_field(wp_unslash($_GET['action'])))
-                : null;
-            if ($pm && $msgp) {
+        $enabled = false;
+        $content = MeprView::capture(static function () use ($prd, $product_access_str, $mepr_options, &$enabled) {
+            // Cart product page owns its ATC / cant-purchase UI (ignores gift can_you_buy_me override).
+            // Classic registration keeps can_you_buy_me() so legacy gift override still applies there.
+            if (!$prd->get_enable_registration_page()) {
+                $enabled          = false;
+                $session          = MeprCartSessionService::current_session();
+                $items            = $session ? MeprCartSessionService::get_items($session) : [];
+                $cart_product_ids = array_map('intval', array_keys($items));
+                $cart_items       = $items;
+                $product          = $prd;
+                echo wp_kses($product_access_str, MeprAppHelper::kses_form_tags());
+                // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Cart product page view output includes the admin-authored description.
+                echo MeprView::get_string('/shared/cart-product-page', compact('product', 'cart_product_ids', 'cart_items'));
+            } elseif (!$prd->can_you_buy_me()) {
                 $enabled = false;
-                call_user_func([$pm, $msgp]);
+                if (!empty($product_access_str)) {
+                    $cant_purchase_str = $product_access_str;
+                } else {
+                    $cant_purchase_str = wpautop(do_shortcode($prd->cannot_purchase_message));
+                }
+
+                $cant_purchase_str = MeprHooks::apply_filters(
+                    'mepr_product_cant_purchase_string',
+                    $cant_purchase_str,
+                    $prd
+                ); // DEPRECATED.
+                echo wp_kses(
+                    MeprHooks::apply_filters('mepr_membership_cant_purchase_string', $cant_purchase_str, $prd),
+                    MeprAppHelper::kses_form_tags()
+                );
             } else {
-                $enabled = true;
-                try {
-                    $checkout_ctrl = MeprCtrlFactory::fetch('checkout');
-                    echo $product_access_str; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-                    $checkout_ctrl->display_signup_form($prd);
-                } catch (Exception $e) {
-                    ?>
-                    <div class="mepr_error">
-                      <?php esc_html_e('There was a problem with our payment system. Please come back soon and try again.', 'memberpress'); ?>
-                    </div>
-                    <?php
+                // phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only payment message page parameters.
+                $pm   = isset($_GET['pmt'])
+                    ? $mepr_options->payment_method(sanitize_text_field(wp_unslash($_GET['pmt'])))
+                    : null;
+                $msgp = ($pm && isset($_GET['action']))
+                    ? $pm->message_page(sanitize_text_field(wp_unslash($_GET['action'])))
+                    : null;
+                // phpcs:enable WordPress.Security.NonceVerification.Recommended
+                if ($pm && $msgp) {
+                    $enabled = false;
+                    call_user_func([$pm, $msgp]);
+                } else {
+                    $enabled = true;
+                    echo wp_kses($product_access_str, MeprAppHelper::kses_form_tags());
+                    try {
+                        $checkout_ctrl = MeprCtrlFactory::fetch('checkout');
+                        $checkout_ctrl->display_signup_form($prd);
+                    } catch (Exception $e) {
+                        ?>
+                        <div class="mepr_error">
+                          <?php esc_html_e('There was a problem with our payment system. Please come back soon and try again.', 'memberpress'); ?>
+                        </div>
+                        <?php
+                    }
                 }
             }
+        });
+
+        return (object)compact('enabled', 'content');
+    }
+
+    /**
+     * Enqueue shop JS/CSS on cart-flow product pages (singular CPT, Registration
+     * block, or registration shortcode) when standalone registration is off.
+     *
+     * @return void
+     */
+    public static function enqueue_product_page_scripts()
+    {
+        // Shop assets are cart-only.
+        if (!MeprOptions::cart_enabled()) {
+            return;
         }
 
-        $content = ob_get_clean();
-        return (object)compact('enabled', 'content');
+        global $post;
+
+        if (!isset($post)) {
+            return;
+        }
+
+        // Singular product CPT, or page/post embedding the Registration block/shortcode.
+        $prd = MeprProduct::is_product_page($post);
+
+        if (!$prd instanceof MeprProduct || !$prd->ID || $prd->get_enable_registration_page()) {
+            return;
+        }
+
+        self::enqueue_cart_product_page_assets();
+    }
+
+    /**
+     * Enqueue CSS/JS for the cart product (add-to-cart) view.
+     *
+     * Safe to call from frontend or the block editor. Styles alone are enough for
+     * the editor SSR preview; shop.js is still enqueued so ATC works on the frontend.
+     *
+     * @return void
+     */
+    public static function enqueue_cart_product_page_assets()
+    {
+        if (!MeprOptions::cart_enabled()) {
+            return;
+        }
+
+        MeprBaseCartCtrl::register_cart_design_styles();
+
+        $options = MeprOptions::fetch();
+
+        wp_enqueue_style('mp-pro-shop', MEPR_CSS_URL . '/shop.css', ['mepr-cart-tokens', 'mepr-ds-components'], MEPR_VERSION);
+        wp_enqueue_style('mepr-product-page', MEPR_CSS_URL . '/readylaunch/cart/product-page.css', ['mepr-cart-tokens', 'mepr-ds-components'], MEPR_VERSION);
+        wp_enqueue_script('mepr-shopjs', MEPR_JS_URL . '/readylaunch/shop.js', ['jquery'], MEPR_VERSION, true);
+        wp_localize_script('mepr-shopjs', 'MeprShop', [
+            'ajax_url'     => admin_url('admin-ajax.php'),
+            'nonce'        => wp_create_nonce('mepr_cart_nonce'),
+            'cart_url'     => $options->cart_page_url(),
+            'checkout_url' => $options->checkout_page_url(),
+            'i18n'         => MeprHooks::apply_filters('mepr_shop_js_i18n', [
+                'in_cart'             => __('In Cart', 'memberpress'),
+                'add_to_cart'         => __('Add To Cart', 'memberpress'),
+                // Translators: %s: product name.
+                'add_to_cart_named'   => __('Add "%s" to cart', 'memberpress'),
+                // Translators: %s: product name.
+                'in_cart_named'       => __('"%s" is in your cart', 'memberpress'),
+                'adding'              => __('Adding...', 'memberpress'),
+                'added_to_cart'       => __('Added to Cart', 'memberpress'),
+                // Translators: %d = the corrected quantity.
+                'qty_adjusted'        => __('Quantity adjusted to %d', 'memberpress'),
+                'continue_shopping'   => __('Continue Shopping', 'memberpress'),
+                'proceed_to_checkout' => __('Proceed to Checkout', 'memberpress'),
+                // Translators: %count% is replaced with the cart item count in JS.
+                'cart_subtotal'       => __('Cart subtotal (%count% items):', 'memberpress'),
+                'close'               => __('Close', 'memberpress'),
+                'sort_by'             => _x('Sort By', 'shop sort', 'memberpress'),
+                'error_generic'       => __('An error occurred. Please try again.', 'memberpress'),
+            ]),
+        ]);
     }
 
     /**
@@ -1027,6 +1302,35 @@ class MeprProductsCtrl extends MeprCptCtrl
 
             wp_localize_script('mepr-products-js', 'MeprProducts', $options);
 
+            // Matches the condition MeprOptionsCtrl::currencies_product_tab_content() renders on.
+            $mepr_enabled_currencies   = MeprCurrencyService::get_enabled_currencies();
+            $mepr_primary_currency     = MeprOptions::fetch()->currency_code;
+            $mepr_secondary_currencies = array_filter(
+                $mepr_enabled_currencies,
+                function ($c) use ($mepr_primary_currency) {
+                    return $c !== $mepr_primary_currency;
+                }
+            );
+
+            if (!empty($mepr_secondary_currencies)) {
+                wp_enqueue_script(
+                    'mepr-currencies-js',
+                    MEPR_JS_URL . '/admin_currencies.js',
+                    ['jquery'],
+                    MEPR_VERSION,
+                    true
+                );
+                wp_localize_script('mepr-currencies-js', 'MeprCurrencies', [
+                    'reg_checkbox_id'   => '#' . MeprProduct::$enable_registration_page_str,
+                    'trial_checkbox_id' => '#' . MeprProduct::$trial_str,
+                    // Translators: %s: currency code.
+                    'price_zero_msg'    => __('Price for %s cannot be zero.', 'memberpress'),
+                    // Translators: %s: currency code.
+                    'trial_zero_msg'    => __('Trial amount for %s cannot be zero.', 'memberpress'),
+                    'reset_to_auto'     => __('Reset to auto', 'memberpress'),
+                ]);
+            }
+
             MeprHooks::do_action('mepr_product_admin_enqueue_script', $hook); // DEPRECATED.
             MeprHooks::do_action('mepr_membership_admin_enqueue_script', $hook);
         }
@@ -1082,6 +1386,32 @@ class MeprProductsCtrl extends MeprCptCtrl
 
         $prd = ($membership_id > 0) ? new MeprProduct($membership_id) : false;
 
+        // After signup or on the checkout action, render the gateway's payment form instead of
+        // the signup form so the two-step flow works when the signup form is rendered from a
+        // block/shortcode (e.g. the FSE membership template) rather than via the_content.
+        $is_payment_step =
+            // phpcs:disable WordPress.Security.NonceVerification -- read-only detection of the checkout step being rendered.
+            (isset($_POST['mepr_process_signup_form']) && !MeprRequestErrors::has('checkout')) ||
+            isset($_POST['mepr_process_payment_form']) ||
+            (isset($_GET['action'], $_GET['txn']) && $_GET['action'] === 'checkout');
+            // phpcs:enable WordPress.Security.NonceVerification
+
+        if ($is_payment_step) {
+            $payment_form_content = MeprView::capture(static function () {
+                try {
+                    $checkout_ctrl = MeprCtrlFactory::fetch('checkout');
+                    $checkout_ctrl->display_payment_form();
+                } catch (Exception $e) {
+                    ?>
+                    <div class="mepr_error">
+                        <?php esc_html_e('There was a problem with our payment system. Please come back soon and try again.', 'memberpress'); ?>
+                    </div>
+                    <?php
+                }
+            });
+            return $payment_form_content;
+        }
+
         if ($prd !== false && isset($prd->ID) && $prd->ID > 0) {
             $res = self::get_registration_form($prd);
             return $res->content;
@@ -1103,12 +1433,14 @@ class MeprProductsCtrl extends MeprCptCtrl
         if (
             !isset($atts['id']) or
             !is_numeric($atts['id']) or
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only lookup, input sanitized.
             !isset($_REQUEST['trans_num'])
         ) {
             return '';
         }
 
-        $txn  = new MeprTransaction();
+        $txn = new MeprTransaction();
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only lookup, input sanitized.
         $data = MeprTransaction::get_one_by_trans_num(sanitize_text_field(wp_unslash($_REQUEST['trans_num'])));
         $txn->load_data($data);
 
@@ -1126,6 +1458,7 @@ class MeprProductsCtrl extends MeprCptCtrl
      */
     public static function maybe_get_thank_you_page_message()
     {
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only lookup, input sanitized.
         if (isset($_REQUEST['membership_id'])) {
             $product = new MeprProduct(intval($_REQUEST['membership_id']));
         } else {
@@ -1143,6 +1476,7 @@ class MeprProductsCtrl extends MeprCptCtrl
 
             $product = $txn->product();
         }
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended
 
         if ($product->ID === null || !$product->thank_you_page_enabled || empty($product->thank_you_message)) {
             return '';
@@ -1203,6 +1537,7 @@ class MeprProductsCtrl extends MeprCptCtrl
         }
 
         $is_login_page = (
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing -- read-only login page flag.
             (isset($_POST['mepr_is_login_page']) && $_POST['mepr_is_login_page'] === 'true')
             || $is_wp_login_page
         );
@@ -1262,6 +1597,8 @@ class MeprProductsCtrl extends MeprCptCtrl
      */
     public static function get_price_str_ajax()
     {
+        check_ajax_referer(MEPR_PLUGIN_SLUG, 'wpnonce');
+
         if (!isset($_POST['product_id']) || !is_numeric($_POST['product_id'])) {
             die(esc_html__('An unknown error has occurred', 'memberpress'));
         }
@@ -1371,50 +1708,28 @@ class MeprProductsCtrl extends MeprCptCtrl
      * - Coupon 'param': validates from request parameter
      * - Direct coupon code: validates and optionally falls back to auto-apply
      *
+     * The nullable return type is declaration-only and never triggers
+     * autoloading, so this stays safe in stripped builds.
+     * Annotation: mepr:coupon-surface.
+     *
      * @param  array       $atts       Shortcode attributes.
      * @param  MeprProduct $membership Product instance.
      * @return MeprCoupon|null Resolved coupon object, or null if none found.
      */
     private static function resolve_price_shortcode_coupon_code(array $atts, MeprProduct $membership): ?MeprCoupon
     {
-        $coupon = false;
-
-        // Handle case when coupon attribute is not set - use auto-apply coupons only, unless with_auto_coupon is false.
-        if (!isset($atts['coupon'])) {
-            $coupon_code = ($atts['with_auto_coupon'] ?? true) !== 'false' ?
-                $membership->get_applicable_coupon_code(false) : null;
-        } else {
-            // Extract and sanitize coupon value once.
-            $coupon_value     = sanitize_text_field($atts['coupon']);
-            $with_auto_coupon = ($atts['with_auto_coupon'] ?? true) !== 'false';
-            $is_param_coupon  = $coupon_value === 'param';
-
-            if ($is_param_coupon) {
-                // Coupon from request parameter.
-                $coupon_code = $with_auto_coupon
-                    ? $membership->get_applicable_coupon_code(true, 'REQUEST')
-                    : MeprCouponsHelper::validate_coupon_param($membership->ID, 'REQUEST');
-            } else {
-                // Direct coupon code provided.
-                $coupon_code = $coupon_value;
-                if ($with_auto_coupon) {
-                    // Validate direct coupon and fall back to auto-apply if invalid.
-                    $coupon = MeprCoupon::get_one_from_code($coupon_code);
-                    if ($coupon === false || ! $coupon->is_valid($membership->ID)) {
-                        $coupon_code = $membership->get_applicable_coupon_code(false);
-                        $coupon      = false;
-                    }
-                }
-            }
-        }
-
-        // Fetch coupon object once at the end.
-        if (empty($coupon_code)) {
-            return null;
-        }
-
-        $coupon = $coupon === false ? MeprCoupon::get_one_from_code($coupon_code) : $coupon;
-        return $coupon !== false ? $coupon : null;
+        /**
+         * Resolves the coupon for a price shortcode.
+         *
+         * The resolution logic (auto-apply lookup, request parameter, and
+         * direct code with auto-apply fallback) lives in the coupons module,
+         * so builds without the feature always resolve to null.
+         *
+         * @param MeprCoupon|null $coupon     The resolved coupon (default null).
+         * @param array           $atts       Shortcode attributes.
+         * @param MeprProduct     $membership The product.
+         */
+        return MeprHooks::apply_filters('mepr_price_shortcode_coupon', null, $atts, $membership);
     }
 
     /**
@@ -1427,7 +1742,7 @@ class MeprProductsCtrl extends MeprCptCtrl
     {
         if ($post_type === MeprProduct::$cpt) {
             $taxonomy      = MeprProduct::$taxonomy_product_category;
-            $selected      = isset($_GET[$taxonomy]) ? sanitize_text_field(wp_unslash($_GET[$taxonomy])) : '';
+            $selected      = MeprAppCtrl::get_param($taxonomy);
             $info_taxonomy = get_taxonomy($taxonomy);
 
             if (false === $info_taxonomy) {
@@ -1521,7 +1836,7 @@ class MeprProductsCtrl extends MeprCptCtrl
      */
     public static function render_categories_button()
     {
-        if (empty($_GET['post_type']) || MeprProduct::$cpt !== $_GET['post_type']) {
+        if (MeprProduct::$cpt !== MeprAppCtrl::get_param('post_type')) {
             return;
         }
 
@@ -1546,12 +1861,16 @@ class MeprProductsCtrl extends MeprCptCtrl
                 'target' => [],
             ],
         ];
-        ?>
-        <script>
-            jQuery(document).ready(function($) {
-                $('.wrap .wp-header-end').before(`<?php echo wp_kses($content, $allowed_html); ?>`);
-            });
-        </script>
-        <?php
+
+        $safe_content = wp_kses($content, $allowed_html);
+
+        wp_register_script('mepr-products-categories-button', false, ['jquery'], MEPR_VERSION);
+        wp_add_inline_script(
+            'mepr-products-categories-button',
+            'jQuery(document).ready(function($) {' .
+            ' $(\'.wrap .wp-header-end\').before(' . wp_json_encode($safe_content) . ');' .
+            ' });'
+        );
+        wp_print_scripts(['jquery', 'mepr-products-categories-button']);
     }
 }

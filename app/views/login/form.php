@@ -4,12 +4,18 @@
 
 <div class="mp_wrapper mp_login_form">
   <?php if (MeprUtils::is_user_logged_in()) : ?>
-        <?php if (!isset($_GET['mepr-unauth-page']) && (!isset($_GET['action']) || $_GET['action'] !== 'mepr_unauthorized')) : ?>
-            <?php if (is_page($login_page_id) && isset($redirect_to) && !empty($redirect_to)) : ?>
-        <script type="text/javascript">
-          window.location.href="<?php echo esc_js(esc_url_raw(urldecode($redirect_to))); ?>";
-        </script>
-            <?php else : ?>
+        <?php if (!isset($_GET['mepr-unauth-page']) && (!isset($_GET['action']) || $_GET['action'] !== 'mepr_unauthorized')) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display condition. ?>
+            <?php if (is_page($login_page_id) && isset($redirect_to) && !empty($redirect_to)) :
+                /*
+                 * Redirects mid-render, so the inline script is registered and printed
+                 * immediately here rather than queued for the footer, which would let
+                 * the rest of the page render before the browser navigates away.
+                 */
+                MeprUtils::print_inline_redirect_script(
+                    'mepr-login-redirect',
+                    'window.location.href = ' . wp_json_encode(esc_url_raw(urldecode($redirect_to))) . ';'
+                );
+            else : ?>
         <div class="mepr-already-logged-in">
                 <?php printf(
                     // Translators: %1$s: opening anchor tag, %2$s: closing anchor tag.
@@ -28,14 +34,13 @@
       <?php MeprHooks::do_action('mepr_before_login_form', $atts ?? []); ?>
     <!-- mp-login-form-start --> <?php // DON'T GET RID OF THIS HTML COMMENT PLEASE IT'S USEFUL FOR SOME REGEX WE'RE DOING. ?>
     <form name="mepr_loginform" id="mepr_loginform" class="mepr-form" action="<?php echo esc_url($login_url); ?>" method="post">
-      <?php // Nonce not necessary on this form seeing as the user isn't logged in yet. ?>
       <div class="mp-form-row mepr_username">
         <div class="mp-form-label">
           <?php $uname_or_email_str = MeprHooks::apply_filters('mepr_login_uname_or_email_str', _x('Username or E-mail', 'ui', 'memberpress')); ?>
           <?php $uname_str = MeprHooks::apply_filters('mepr_login_uname_str', _x('Username', 'ui', 'memberpress')); ?>
           <label for="user_login"><?php echo esc_html($mepr_options->username_is_email ? $uname_or_email_str : $uname_str); ?></label>
         </div>
-        <input type="text" name="log" id="user_login" value="<?php echo (isset($_REQUEST['log']) ? esc_attr(sanitize_text_field(wp_unslash($_REQUEST['log']))) : ''); ?>" />
+        <input type="text" name="log" id="user_login" value="<?php echo (isset($_REQUEST['log']) ? esc_attr(sanitize_text_field(wp_unslash($_REQUEST['log']))) : ''); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only redisplay of the submitted login name. ?>" />
       </div>
       <div class="mp-form-row mepr_password">
         <div class="mp-form-label">
@@ -50,7 +55,7 @@
       </div>
       <?php MeprHooks::do_action('mepr_login_form_before_submit'); ?>
       <div>
-        <label><input name="rememberme" type="checkbox" id="rememberme" value="forever"<?php checked(isset($_REQUEST['rememberme'])); ?> /> <?php echo esc_html_x('Remember Me', 'ui', 'memberpress'); ?></label>
+        <label><input name="rememberme" type="checkbox" id="rememberme" value="forever"<?php checked(isset($_REQUEST['rememberme'])); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only redisplay of the checkbox state. ?> /> <?php echo esc_html_x('Remember Me', 'ui', 'memberpress'); ?></label>
       </div>
       <div class="mp-spacer">&nbsp;</div>
       <div class="submit">

@@ -14,7 +14,9 @@ class MeprMothershipPluginConnector extends AbstractPluginConnection
      */
     public function __construct()
     {
-        $this->pluginId     = 'memberpress';
+        $this->productId    = MEPR_EDITION;
+        $this->pluginId     = MEPR_PLUGIN_NAME;
+        $this->pluginFile   = MEPR_PLUGIN_SLUG;
         $this->pluginPrefix = 'MEPR_';
     }
 
@@ -25,7 +27,7 @@ class MeprMothershipPluginConnector extends AbstractPluginConnection
      */
     public function getLicenseActivationStatus(): bool
     {
-        return class_exists('MeprUpdateCtrl') && MeprUpdateCtrl::is_activated();
+        return (bool) get_option('mepr_activated', false);
     }
 
     /**
@@ -33,39 +35,97 @@ class MeprMothershipPluginConnector extends AbstractPluginConnection
      *
      * @param boolean $status The status to update.
      */
-    public function updateLicenseActivationStatus(bool $status): void
+    public function setLicenseActivationStatus(bool $status): bool
     {
-        update_option('mepr_activated', $status);
+        return update_option('mepr_activated', $status);
     }
 
     /**
-     * Gets the license key option.
+     * Whether to include prerelease versions when checking for updates.
+     *
+     * @return boolean
+     */
+    public function allowPrereleaseVersions(): bool
+    {
+        $options = MeprOptions::fetch();
+        $allow   = $options->edge_updates || (defined('MEMBERPRESS_EDGE') && MEMBERPRESS_EDGE);
+
+        /**
+         * Filters whether prerelease versions are included when checking for updates.
+         *
+         * @param bool $allow Whether to allow prerelease versions.
+         */
+        return (bool) apply_filters("{$this->pluginId}_allow_prerelease_versions", $allow);
+    }
+
+    /**
+     * Controls which updates are applied automatically during WordPress background updates.
+     *
+     * @return string
+     */
+    public function automaticUpdates(): string
+    {
+        $options = MeprOptions::fetch();
+
+        switch ($options->auto_updates) {
+            case 'minor':
+                $level = self::AUTOMATIC_UPDATE_MINOR;
+                break;
+            case 'none':
+                $level = self::AUTOMATIC_UPDATE_NONE;
+                break;
+            default:
+                $level = self::AUTOMATIC_UPDATE_ALL;
+        }
+
+        /**
+         * Filters the automatic update level for the plugin.
+         *
+         * @param string $level The automatic update level.
+         */
+        return (string) apply_filters("{$this->pluginId}_automatic_updates", $level);
+    }
+
+    /**
+     * Gets the account URL.
+     *
+     * @return string The account URL.
+     */
+    public function getAccountUrl(): string
+    {
+        return MeprUtils::get_link_url('account');
+    }
+
+    /**
+     * Resolves the license key.
      *
      * @return string The license key.
      */
-    public function getLicenseKey(): string
+    public function resolveLicenseKey(): string
     {
         return MeprOptions::fetch()->mothership_license;
     }
 
     /**
-     * Updates the license key option.
+     * Stores the license key option.
      *
      * @param string $licenseKey The license key to update.
      */
-    public function updateLicenseKey(string $licenseKey): void
+    public function storeLicenseKey(string $licenseKey): bool
     {
         $opts                     = MeprOptions::fetch();
         $opts->mothership_license = $licenseKey;
         $opts->store(false);
+
+        return true;
     }
 
     /**
-     * Gets the domain option.
+     * Resolves the activation domain.
      *
-     * @return string The domain.
+     * @return string The activation domain.
      */
-    public function getDomain(): string
+    public function resolveDomain(): string
     {
         return MeprUtils::site_domain();
     }

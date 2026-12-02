@@ -11,7 +11,7 @@ class MeprReminder extends MeprCptModel
      *
      * @var string
      */
-    public static $trigger_length_str   = 'mepr_trigger_length';
+    public static $trigger_length_str = 'mepr_trigger_length';
 
     /**
      * Meta key for the trigger interval.
@@ -25,42 +25,42 @@ class MeprReminder extends MeprCptModel
      *
      * @var string
      */
-    public static $trigger_timing_str   = 'mepr_trigger_timing';
+    public static $trigger_timing_str = 'mepr_trigger_timing';
 
     /**
      * Meta key for the trigger event.
      *
      * @var string
      */
-    public static $trigger_event_str    = 'mepr_trigger_event';
+    public static $trigger_event_str = 'mepr_trigger_event';
 
     /**
      * Meta key for the product filter flag.
      *
      * @var string
      */
-    public static $filter_products_str  = '_mepr_reminder_filter_products_str';
+    public static $filter_products_str = '_mepr_reminder_filter_products_str';
 
     /**
      * Meta key for the products list.
      *
      * @var string
      */
-    public static $products_str         = '_mepr_reminder_products';
+    public static $products_str = '_mepr_reminder_products';
 
     /**
      * Meta key for the emails list.
      *
      * @var string
      */
-    public static $emails_str           = '_mepr_emails';
+    public static $emails_str = '_mepr_emails';
 
     /**
      * Nonce string for reminders form.
      *
      * @var string
      */
-    public static $nonce_str    = 'mepr_reminders_nonce';
+    public static $nonce_str = 'mepr_reminders_nonce';
 
     /**
      * Option name for the last cleanup run timestamp.
@@ -125,6 +125,9 @@ class MeprReminder extends MeprCptModel
             ]
         );
 
+        // Round saved decimal lengths so the send time, email text and title agree.
+        $this->trigger_length = self::sanitize_trigger_length($this->trigger_length);
+
         $this->trigger_intervals = ['hours','days','weeks','months','years'];
         $this->trigger_timings   = ['before','after'];
         $this->trigger_events    = [
@@ -162,6 +165,26 @@ class MeprReminder extends MeprCptModel
         $this->validate_is_bool($this->filter_products, 'filter_products');
         $this->validate_is_array($this->products, 'products');
         $this->validate_is_array($this->emails, 'emails');
+    }
+
+    /**
+     * Turn a trigger length into a whole number of units, never negative.
+     *
+     * MySQL rounds a decimal INTERVAL to the nearest whole unit, so decimals
+     * are rounded the same way here.
+     *
+     * @param mixed   $value    The raw trigger length.
+     * @param integer $fallback Returned when the value isn't numeric.
+     *
+     * @return integer
+     */
+    public static function sanitize_trigger_length($value, $fallback = 1)
+    {
+        if (!is_numeric($value)) {
+            return (int) $fallback;
+        }
+
+        return max(0, (int) round((float) $value));
     }
 
     /**
@@ -219,7 +242,10 @@ class MeprReminder extends MeprCptModel
         $skip_name_override = false;
         $id                 = $this->ID;
 
-        if (isset($_POST['post_title']) && !empty($_POST['post_title'])) {
+        // Writes like load_from_array() skip the save handler, so normalise here too.
+        $this->trigger_length = self::sanitize_trigger_length($this->trigger_length);
+
+        if (!empty(MeprAppCtrl::get_param('post_title'))) {
             $skip_name_override = true;
         }
 
@@ -236,7 +262,8 @@ class MeprReminder extends MeprCptModel
             // Direct SQL so we don't issue any actions / filters
             // in WP itself that could get us in an infinite loop.
             $wpdb->query($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-                "UPDATE {$wpdb->posts} SET post_title=%s WHERE ID=%d",
+                'UPDATE %i SET post_title=%s WHERE ID=%d',
+                $wpdb->posts,
                 $title,
                 $id
             ));
@@ -248,17 +275,33 @@ class MeprReminder extends MeprCptModel
         update_post_meta($id, self::$trigger_event_str, $this->trigger_event);
         update_post_meta($id, self::$filter_products_str, $this->filter_products);
         update_post_meta($id, self::$products_str, $this->products);
-        update_post_meta($id, self::$emails_str, $this->emails);
+        $emails = $this->emails;
+        MeprUtils::encode_emoji_recursive($emails);
+        update_post_meta($id, self::$emails_str, $emails);
     }
 
     /**
      * Convert the trigger interval to database format.
      *
-     * @return string Uppercase singular form of the interval.
+     * @return string Uppercase singular form of the interval, limited to the units the queries can use.
      */
     private function db_trigger_interval()
     {
-        return strtoupper(substr($this->trigger_interval, 0, -1));
+        $unit = strtoupper(substr($this->trigger_interval, 0, -1));
+
+        return in_array($unit, ['HOUR', 'DAY', 'WEEK', 'MONTH', 'YEAR'], true) ? $unit : 'DAY';
+    }
+
+    /**
+     * Get the trigger length as a whole number for binding to an INTERVAL.
+     *
+     * Fractional lengths are rounded to the nearest whole number, as MySQL does for INTERVAL values.
+     *
+     * @return integer
+     */
+    private function db_trigger_length()
+    {
+        return self::sanitize_trigger_length($this->trigger_length);
     }
 
     /**
@@ -279,7 +322,7 @@ class MeprReminder extends MeprCptModel
                 }
             }
         } else { // If empty, then All products.
-            $formatted_array[] = __('All Memberships', 'memberpress');
+            $formatted_array[] = __('All Products', 'memberpress');
         }
 
         return $formatted_array;
@@ -288,14 +331,16 @@ class MeprReminder extends MeprCptModel
     /**
      * Get the query string for filtering products.
      *
+     * The product IDs are cast to integers, so the result contains no placeholder characters
+     * and is safe to splice into a query that is passed to $wpdb->prepare().
+     *
      * @param  string $join_name The name of the join table.
      * @return string
      */
     public function get_query_products($join_name)
     {
         if ($this->filter_products && is_array($this->products) && !empty($this->products)) {
-            $product_ids = implode(',', $this->products);
-            return "AND {$join_name} IN({$product_ids})";
+            return "AND {$join_name} IN(" . MeprUtils::prepare_ids_in_sql($this->products) . ')';
         }
 
         return '';
@@ -317,10 +362,16 @@ class MeprReminder extends MeprCptModel
         // If $this->products is empty, then we should send for all product_id's.
         $and_products = $this->get_query_products('tr.product_id');
 
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $query = $wpdb->prepare(
+        // Make sure that if our timing is beforehand
+        // then we don't send after the expiration.
+        $and_not_after = '';
+        if ($this->trigger_timing === 'before') {
+            $and_not_after = $wpdb->prepare('AND tr.expires_at >= %s', MeprUtils::db_now());
+        }
+
+        return $wpdb->get_row($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
             // Get all info about expiring transactions.
-            "SELECT tr.* FROM {$wpdb->mepr_transactions} AS tr\n" .
+            "SELECT tr.* FROM %i AS tr\n" .
 
             // Lifetimes don't expire.
             "WHERE tr.expires_at <> %s\n" .
@@ -333,39 +384,28 @@ class MeprReminder extends MeprCptModel
             "AND ( tr.status = %s
                 OR ( tr.status = %s
                      AND ( SELECT sub.trial
-                             FROM {$wpdb->mepr_subscriptions} AS sub
+                             FROM %i AS sub
                             WHERE sub.id = tr.subscription_id AND sub.trial_amount = 0.00 ) = 1 ) )\n" .
 
             // Determine if expiration is accurate based on the subscription
             // If sub_id is 0 then treat as expiration.
             "AND ( tr.subscription_id = 0 OR
                      ( SELECT sub.status
-                         FROM {$wpdb->mepr_subscriptions} AS sub
+                         FROM %i AS sub
                         WHERE sub.id = tr.subscription_id ) IN (%s, %s) )\n" .
 
             // Ensure that we're in the 2 day window after the expiration / trigger.
-            "AND {$op}( tr.expires_at, INTERVAL {$this->trigger_length} {$unit} ) <= %s
-             AND DATE_ADD(
-                {$op}( tr.expires_at, INTERVAL {$this->trigger_length} {$unit} ),
-                INTERVAL 2 DAY ) >= %s\n",
-            MeprUtils::db_lifetime(),
-            MeprTransaction::$complete_str,
-            MeprTransaction::$confirmed_str,
-            MeprSubscription::$cancelled_str,
-            MeprSubscription::$suspended_str,
-            MeprUtils::db_now(),
-            MeprUtils::db_now(),
-        );
+            "AND {$op}( tr.expires_at, INTERVAL %d {$unit} ) <= %s\n" . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            "AND DATE_ADD(\n" .
+            "{$op}( tr.expires_at, INTERVAL %d {$unit} ),\n" . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            "INTERVAL 2 DAY ) >= %s\n" .
 
-        // Make sure that if our timing is beforehand
-        // then we don't send after the expiration.
-        $query .= ($this->trigger_timing === 'before' ? $wpdb->prepare("AND tr.expires_at >= %s\n", MeprUtils::db_now()) : '');
+            "{$and_not_after}\n" . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fragment is prepared above.
 
-        $query .= $wpdb->prepare(
             // Let's make sure the reminder event hasn't already fired ...
             // This will ensure that we don't send a second reminder.
             "AND ( SELECT ev.id
-                  FROM {$wpdb->mepr_events} AS ev
+                  FROM %i AS ev
                  WHERE ev.evt_id=tr.id
                    AND ev.evt_id_type='transactions'
                    AND ev.event=%s
@@ -375,7 +415,7 @@ class MeprReminder extends MeprCptModel
             // Let's make sure we're not sending expire reminders
             // when your subscription is being upgraded or downgraded.
             "AND ( SELECT ev2.id
-                  FROM {$wpdb->mepr_events} AS ev2
+                  FROM %i AS ev2
                  WHERE ev2.evt_id=tr.id
                    AND ev2.evt_id_type='transactions'
                    AND ev2.event='subscription-changed'
@@ -385,23 +425,33 @@ class MeprReminder extends MeprCptModel
             // in case there is a more recent transaction that expires later.
             "AND ( tr.subscription_id = 0
                 OR tr.id = ( SELECT tr2.id
-                             FROM {$wpdb->mepr_transactions} AS tr2
+                             FROM %i AS tr2
                              WHERE tr2.subscription_id = tr.subscription_id
                              ORDER BY tr2.expires_at DESC
                              LIMIT 1 ) )\n" .
 
-            "{$and_products} " .
+            "{$and_products} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Product IDs are bound as integers.
 
             // We're just getting one of these at a time ... we need the oldest one first.
             "ORDER BY tr.expires_at LIMIT 1\n",
+            $wpdb->mepr_transactions,
+            MeprUtils::db_lifetime(),
+            MeprTransaction::$complete_str,
+            MeprTransaction::$confirmed_str,
+            $wpdb->mepr_subscriptions,
+            $wpdb->mepr_subscriptions,
+            MeprSubscription::$cancelled_str,
+            MeprSubscription::$suspended_str,
+            $this->db_trigger_length(),
+            MeprUtils::db_now(),
+            $this->db_trigger_length(),
+            MeprUtils::db_now(),
+            $wpdb->mepr_events,
             "{$this->trigger_timing}-{$this->trigger_event}-reminder",
-            $this->ID
-        );
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-
-        $res = $wpdb->get_row($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-
-        return $res;
+            $this->ID,
+            $wpdb->mepr_events,
+            $wpdb->mepr_transactions
+        ));
     }
 
     /**
@@ -419,10 +469,9 @@ class MeprReminder extends MeprCptModel
         // If $this->products is empty, then we should send for all product_id's.
         $and_products = $this->get_query_products('tr.product_id');
 
-        $query = $wpdb->prepare(
+        $res = $wpdb->get_row($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
         // Get all info about renewing transactions.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT tr.* FROM {$wpdb->mepr_transactions} AS tr\n" .
+            "SELECT tr.* FROM %i AS tr\n" .
 
             // Lifetimes don't renew.
             "WHERE tr.expires_at <> %s\n" .
@@ -439,36 +488,38 @@ class MeprReminder extends MeprCptModel
 
             // Ensure that we're defined timeframe
             // Giving it a 2 days buffer to the past.
-            "AND DATE_ADD( tr.created_at, INTERVAL {$this->trigger_length} {$unit} ) <= %s AND DATE_ADD(
-        DATE_ADD( tr.created_at, INTERVAL {$this->trigger_length} {$unit} ), INTERVAL 2 DAY) >= %s\n" .
+            "AND DATE_ADD( tr.created_at, INTERVAL %d {$unit} ) <= %s\n" . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            "AND DATE_ADD( DATE_ADD( tr.created_at, INTERVAL %d {$unit} ), INTERVAL 2 DAY ) >= %s\n" . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
 
             "AND tr.created_at <= %s\n " .
 
             // Let's make sure the reminder event hasn't already fired ...
             // This will ensure that we don't send a second reminder.
             "AND ( SELECT ev.id
-                  FROM {$wpdb->mepr_events} AS ev
+                  FROM %i AS ev
                  WHERE ev.evt_id=tr.id
                    AND ev.evt_id_type='transactions'
                    AND ev.event=%s
                    AND ev.args=%d
                  LIMIT 1 ) IS NULL\n" .
 
-            "{$and_products} " .
+            "{$and_products} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Product IDs are bound as integers.
 
             // We're just getting one of these at a time ... we need the oldest one first.
             "ORDER BY tr.created_at
         LIMIT 1\n",
+            $wpdb->mepr_transactions,
             MeprUtils::db_lifetime(),
             MeprTransaction::$complete_str,
+            $this->db_trigger_length(),
+            MeprUtils::db_now(),
+            $this->db_trigger_length(),
             MeprUtils::db_now(),
             MeprUtils::db_now(),
-            MeprUtils::db_now(),
+            $wpdb->mepr_events,
             "{$this->trigger_timing}-{$this->trigger_event}-reminder",
             $this->ID
-        ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-
-        $res = $wpdb->get_row($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        ));
 
         return $res;
     }
@@ -488,10 +539,9 @@ class MeprReminder extends MeprCptModel
         // If $this->products is empty, then we should send for all product_id's.
         $and_products = $this->get_query_products('tr.product_id');
 
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $query = $wpdb->prepare(
+        $res = $wpdb->get_row($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
         // Get all info about renewing transactions.
-            "SELECT tr.* FROM {$wpdb->mepr_transactions} AS tr\n" .
+            "SELECT tr.* FROM %i AS tr\n" .
 
             // Lifetimes don't renew.
             "WHERE tr.expires_at <> %s\n" .
@@ -507,20 +557,20 @@ class MeprReminder extends MeprCptModel
             "AND ( tr.status = %s
                 OR ( tr.status = %s
                      AND ( SELECT sub.trial
-                             FROM {$wpdb->mepr_subscriptions} AS sub
+                             FROM %i AS sub
                             WHERE sub.id = tr.subscription_id AND sub.trial_amount = 0.00 ) = 1 ) )\n" .
 
             // Determine if renewal is accurate based on the subscription.
             "AND ( SELECT sub.status
-                  FROM {$wpdb->mepr_subscriptions} AS sub
+                  FROM %i AS sub
                   WHERE sub.id = tr.subscription_id ) = %s\n" .
 
             // Ensure that we're in the 2 day window after the renewal / trigger.
-            "AND DATE_SUB( tr.expires_at, INTERVAL {$this->trigger_length} {$unit} ) <= %s
-          AND DATE_ADD(
-                DATE_SUB( tr.expires_at, INTERVAL {$this->trigger_length} {$unit} ),
-                INTERVAL 2 DAY
-              ) >= %s\n" .
+            "AND DATE_SUB( tr.expires_at, INTERVAL %d {$unit} ) <= %s\n" . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            "AND DATE_ADD(\n" .
+            "DATE_SUB( tr.expires_at, INTERVAL %d {$unit} ),\n" . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            "INTERVAL 2 DAY\n" .
+            ") >= %s\n" .
 
             // Make sure that if our timing is beforehand
             // then we don't send after the renewal.
@@ -529,7 +579,7 @@ class MeprReminder extends MeprCptModel
             // Let's make sure the reminder event hasn't already fired ...
             // This will ensure that we don't send a second reminder.
             "AND ( SELECT ev.id
-                  FROM {$wpdb->mepr_events} AS ev
+                  FROM %i AS ev
                  WHERE ev.evt_id=tr.id
                    AND ev.evt_id_type='transactions'
                    AND ev.event=%s
@@ -539,7 +589,7 @@ class MeprReminder extends MeprCptModel
             // Let's make sure we're not sending renewal reminders
             // when your subscription is being upgraded or downgraded.
             "AND ( SELECT ev2.id
-                  FROM {$wpdb->mepr_events} AS ev2
+                  FROM %i AS ev2
                  WHERE ev2.evt_id=tr.id
                    AND ev2.evt_id_type='transactions'
                    AND ev2.event='subscription-changed'
@@ -548,28 +598,34 @@ class MeprReminder extends MeprCptModel
             // Let's make sure this is the latest transaction for the subscription
             // in case there is a more recent transaction that expires later.
             "AND tr.id = ( SELECT tr2.id
-                        FROM {$wpdb->mepr_transactions} AS tr2
+                        FROM %i AS tr2
                         WHERE tr2.subscription_id = tr.subscription_id
                         ORDER BY tr2.expires_at DESC
                         LIMIT 1 )\n" .
 
-            "{$and_products} " .
+            "{$and_products} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Product IDs are bound as integers.
 
             // We're just getting one of these at a time ... we need the oldest one first.
             "ORDER BY tr.expires_at
         LIMIT 1\n",
+            $wpdb->mepr_transactions,
             MeprUtils::db_lifetime(),
             MeprTransaction::$complete_str,
             MeprTransaction::$confirmed_str,
+            $wpdb->mepr_subscriptions,
+            $wpdb->mepr_subscriptions,
             MeprSubscription::$active_str,
+            $this->db_trigger_length(),
+            MeprUtils::db_now(),
+            $this->db_trigger_length(),
             MeprUtils::db_now(),
             MeprUtils::db_now(),
-            MeprUtils::db_now(),
+            $wpdb->mepr_events,
             "{$this->trigger_timing}-{$this->trigger_event}-reminder",
-            $this->ID
-        ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-
-        $res = $wpdb->get_row($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $this->ID,
+            $wpdb->mepr_events,
+            $wpdb->mepr_transactions
+        ));
 
         return $res;
     }
@@ -597,53 +653,47 @@ class MeprReminder extends MeprCptModel
         // Find transactions where
         // status = complete or confirmed
         // no other complete & unexpired txns for this user.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $query = $wpdb->prepare(
+        return $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
         // Just select the actual transaction id.
-            "SELECT txn.id FROM {$wpdb->mepr_transactions} AS txn " .
+            'SELECT txn.id FROM %i AS txn ' .
 
             // Make sure that only transactions that are
             // complete or (confirmed and in a free trial) get picked up.
-            "WHERE ( txn.status = %s
+            'WHERE ( txn.status = %s
                 OR ( txn.status = %s
                      AND ( SELECT sub.trial
-                             FROM {$wpdb->mepr_subscriptions} AS sub
-                            WHERE sub.id = txn.subscription_id AND sub.trial_amount = 0.00 ) = 1 ) ) " .
+                             FROM %i AS sub
+                            WHERE sub.id = txn.subscription_id AND sub.trial_amount = 0.00 ) = 1 ) ) ' .
 
             // We don't send on fallback txn.
             ' AND txn.txn_type <> %s ' .
             // Ensure we grab transactions that are after the trigger period.
-            "AND DATE_ADD(
-                txn.created_at,
-                INTERVAL {$this->trigger_length} {$unit}
-              ) <= %s " .
+            'AND DATE_ADD( txn.created_at, ' .
+            "INTERVAL %d {$unit} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            ') <= %s ' .
 
             // Give it a 2 day buffer period so we don't send for really old transactions.
-            "AND DATE_ADD(
-                DATE_ADD(
-                  txn.created_at,
-                  INTERVAL {$this->trigger_length} {$unit}
-                ),
-                INTERVAL 2 DAY
-              ) >= %s " .
+            'AND DATE_ADD( DATE_ADD( txn.created_at, ' .
+            "INTERVAL %d {$unit} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            '), INTERVAL 2 DAY ) >= %s ' .
 
             // Make sure this is the *first* complete transaction.
-            "AND ( SELECT txn2.id
-                  FROM {$wpdb->mepr_transactions} AS txn2
+            'AND ( SELECT txn2.id
+                  FROM %i AS txn2
                  WHERE txn2.user_id = txn.user_id
                    AND ( txn2.status = %s
                     OR ( txn2.status = %s
                          AND ( SELECT sub.trial
-                                 FROM {$wpdb->mepr_subscriptions} AS sub
+                                 FROM %i AS sub
                                 WHERE sub.id = txn2.subscription_id AND sub.trial_amount = 0.00 ) = 1 ) )
-                   " . $this->get_query_products('txn2.product_id') // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+                   ' . $this->get_query_products('txn2.product_id') // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Product IDs are bound as integers.
                    . ' AND txn2.created_at < txn.created_at
                  LIMIT 1
               ) IS NULL ' .
 
             // Don't send this twice yo ... for this user.
             "AND ( SELECT ev.id
-                  FROM {$wpdb->mepr_events} AS ev
+                  FROM %i AS ev
                  WHERE ev.evt_id=txn.id
                    AND ev.evt_id_type='transactions'
                    AND ev.event=%s
@@ -651,22 +701,27 @@ class MeprReminder extends MeprCptModel
                  LIMIT 1
               ) IS NULL " .
 
-            "{$and_products} " .
+            "{$and_products} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Product IDs are bound as integers.
 
             // Select the oldest transaction.
             'ORDER BY txn.created_at ASC LIMIT 1',
+            $wpdb->mepr_transactions,
             MeprTransaction::$complete_str,
             MeprTransaction::$confirmed_str,
+            $wpdb->mepr_subscriptions,
             MeprTransaction::$fallback_str,
+            $this->db_trigger_length(),
             MeprUtils::db_now(),
+            $this->db_trigger_length(),
             MeprUtils::db_now(),
+            $wpdb->mepr_transactions,
             MeprTransaction::$complete_str,
             MeprTransaction::$confirmed_str,
+            $wpdb->mepr_subscriptions,
+            $wpdb->mepr_events,
             "{$this->trigger_timing}-{$this->trigger_event}-reminder",
             $this->ID
-        ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-
-        return $wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        ));
     }
 
     /**
@@ -692,54 +747,47 @@ class MeprReminder extends MeprCptModel
         // Find transactions where
         // status = pending
         // no other complete & unexpired membership for this user.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-        $query = $wpdb->prepare(
+        return $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
         // Just grab the transaction id.
-            "SELECT txn.id FROM {$wpdb->mepr_transactions} AS txn " .
+            'SELECT txn.id FROM %i AS txn ' .
 
             // Ensure that we only select 'pending' transactions.
             'WHERE txn.status=%s ' .
 
             // Make sure the alotted time has passed
             // before allowing to be selected.
-            "AND DATE_ADD(
-                txn.created_at,
-                INTERVAL {$this->trigger_length} {$unit}
-              ) <= %s " .
+            'AND DATE_ADD( txn.created_at, ' .
+            "INTERVAL %d {$unit} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            ') <= %s ' .
 
             // Add in the 2 day buffer period.
-            "AND DATE_ADD(
-                DATE_ADD(
-                  txn.created_at,
-                  INTERVAL {$this->trigger_length} {$unit}
-                ),
-                INTERVAL 2 DAY
-              ) >= %s " .
+            'AND DATE_ADD( DATE_ADD( txn.created_at, ' .
+            "INTERVAL %d {$unit} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            '), INTERVAL 2 DAY ) >= %s ' .
 
             // Ensure that there's no completed or confirmed transaction that
             // was created after the pending one ... if they came back and
             // completed their transaction then it's not abandoned ... hahaha.
-            "AND ( SELECT txn2.id
-                  FROM {$wpdb->mepr_transactions} AS txn2
+            'AND ( SELECT txn2.id
+                  FROM %i AS txn2
                  WHERE txn2.user_id = txn.user_id
                    AND txn2.product_id = txn.product_id
                    AND txn2.status IN (%s,%s)
-                   " . $this->get_query_products('txn2.product_id') // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+                   ' . $this->get_query_products('txn2.product_id') // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Product IDs are bound as integers.
                    . ' AND txn2.created_at > txn.created_at
                  LIMIT 1
               ) IS NULL ' .
 
             // Ensure that this reminder is only sent for the primary transaction for multi-item purchases.
-            "AND (
+            'AND (
            txn.order_id = 0 OR
-           txn.id = ( SELECT ord.primary_transaction_id FROM {$wpdb->mepr_orders} AS ord WHERE ord.id = txn.order_id )
-         )" .
+           txn.id = ( SELECT ord.primary_transaction_id FROM %i AS ord WHERE ord.id = txn.order_id )
+         )' .
 
             // Don't want to send this reminder twice so make sure there's no
             // reminder that has already been sent for this bro.
             "AND ( SELECT ev.id
-                  FROM {$wpdb->mepr_events} AS ev
+                  FROM %i AS ev
                  WHERE ev.evt_id=txn.id
                    AND ev.evt_id_type='transactions'
                    AND ev.event=%s
@@ -747,20 +795,24 @@ class MeprReminder extends MeprCptModel
                  LIMIT 1
               ) IS NULL " .
 
-            "{$and_products} " .
+            "{$and_products} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Product IDs are bound as integers.
 
             // Get the *oldest* applicable transaction.
             'ORDER BY txn.created_at ASC LIMIT 1',
+            $wpdb->mepr_transactions,
             MeprTransaction::$pending_str,
+            $this->db_trigger_length(),
             MeprUtils::db_now(),
+            $this->db_trigger_length(),
             MeprUtils::db_now(),
+            $wpdb->mepr_transactions,
             MeprTransaction::$complete_str,
             MeprTransaction::$confirmed_str,
+            $wpdb->mepr_orders,
+            $wpdb->mepr_events,
             "{$this->trigger_timing}-{$this->trigger_event}-reminder",
             $this->ID
-        ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-
-        return $wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        ));
     }
 
     /**
@@ -782,55 +834,47 @@ class MeprReminder extends MeprCptModel
         // If $this->products is empty, then we should send for all product_id's.
         $and_products = $this->get_query_products('sub.product_id');
 
-        // Expiring Transactions.
-        $query =
-        // Just grab the sub.id for any subscription with an expiring transaction.
-        "SELECT sub.id FROM {$wpdb->mepr_subscriptions} AS sub " .
-
-         // Make sure we only send out reminders for folks with ACTIVE subscriptions.
-         'WHERE sub.status = %s ' .
-
-         // Subtract or add if the reminder is before or after
-         // The concat is just to piece together the date
-         // The add_date is because we actually want the first
-         // day of the month *after* the expiration month
-         // LPAD is just there to ensure the month is a
-         // 2 digit zero padded number.
-         "AND {$op}(
-                DATE_ADD(
-                  CONCAT(
-                    sub.cc_exp_year, '-',
-                    LPAD(sub.cc_exp_month, 2, '0'),
-                    '-01 00:00:00'
-                  ),
-                  INTERVAL 1 MONTH
-                ),
-                INTERVAL {$this->trigger_length} {$unit}
-              ) <= %s " .
-
-         // Basically the same thing as we're doing here but let's give it
-         // an entire month period to send these reminders ... seeing as
-         // there will probably be fewer of these emails and they're pretty
-         // dang critical so that people's subscriptions don't lapse.
-         "AND DATE_ADD(
-                {$op}(
-                  DATE_ADD(
-                    CONCAT(
-                      sub.cc_exp_year, '-',
-                      LPAD(sub.cc_exp_month, 2, '0'),
-                      '-01 00:00:00'
-                    ),
-                    INTERVAL 1 MONTH
-                  ),
-                  INTERVAL {$this->trigger_length} {$unit}
+        /*
+         * The first day of the month *after* the card's expiration month.
+         * The CONCAT pieces the date together and the SUBSTR of the '00'
+         * prefixed month ensures the month is a 2 digit zero padded number.
+         */
+        $cc_expires_at = "DATE_ADD(
+                CONCAT(
+                  sub.cc_exp_year, '-',
+                  SUBSTR(CONCAT('00', sub.cc_exp_month), -2),
+                  '-01 00:00:00'
                 ),
                 INTERVAL 1 MONTH
-              ) >= %s " .
+              )";
 
-         // Check that we haven't already sent a reminder for this
-         // subscription *and* specific expiration date.
-         "AND ( SELECT ev.id
-                  FROM {$wpdb->mepr_events} AS ev
+        // Expiring Transactions.
+        return $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // Just grab the sub.id for any subscription with an expiring transaction.
+            'SELECT sub.id FROM %i AS sub ' .
+
+            // Make sure we only send out reminders for folks with ACTIVE subscriptions.
+            'WHERE sub.status = %s ' .
+
+            // Subtract or add if the reminder is before or after.
+            "AND {$op}( " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed SQL expression.
+            "{$cc_expires_at}, " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed SQL expression.
+            "INTERVAL %d {$unit} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            ') <= %s ' .
+
+            // Basically the same thing as we're doing here but let's give it
+            // an entire month period to send these reminders ... seeing as
+            // there will probably be fewer of these emails and they're pretty
+            // dang critical so that people's subscriptions don't lapse.
+            "AND DATE_ADD( {$op}( " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            "{$cc_expires_at}, " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed SQL expression.
+            "INTERVAL %d {$unit} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            '), INTERVAL 1 MONTH ) >= %s ' .
+
+            // Check that we haven't already sent a reminder for this
+            // subscription *and* specific expiration date.
+            "AND ( SELECT ev.id
+                  FROM %i AS ev
                  WHERE ev.evt_id=sub.id
                    AND ev.evt_id_type='subscriptions'
                    AND ev.event=%s
@@ -838,25 +882,20 @@ class MeprReminder extends MeprCptModel
                  LIMIT 1
               ) IS NULL " .
 
-         "{$and_products} " .
+            "{$and_products} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Product IDs are bound as integers.
 
-         // Just ignore subs with no cc_exp date.
-         'AND sub.cc_exp_month IS NOT NULL
-          AND sub.cc_exp_month <> ""
-          AND sub.cc_exp_year IS NOT NULL
-          AND sub.cc_exp_year <> ""
-         ';
-
-         // Get the *oldest* valid cc expiration first.
-         'ORDER BY CAST(sub.cc_exp_year AS UNSIGNED) ASC,
-                 CAST(sub.cc_exp_month AS UNSIGNED) ASC
-        LIMIT 1';
-
-        return $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $query, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            // Just ignore subs with no cc_exp date.
+            'AND sub.cc_exp_month IS NOT NULL
+             AND sub.cc_exp_month <> ""
+             AND sub.cc_exp_year IS NOT NULL
+             AND sub.cc_exp_year <> ""',
+            $wpdb->mepr_subscriptions,
             MeprSubscription::$active_str,
+            $this->db_trigger_length(),
             MeprUtils::db_now(),
+            $this->db_trigger_length(),
             MeprUtils::db_now(),
+            $wpdb->mepr_events,
             "{$this->trigger_timing}-{$this->trigger_event}-reminder",
             $this->ID
         ));
@@ -882,32 +921,31 @@ class MeprReminder extends MeprCptModel
         // If $this->products is empty, then we should send for all product_id's.
         $and_products = $this->get_query_products('sub.product_id');
 
-        // Make sure we only send out reminders for folks with the following status:.
-        $subs_statuses = [MeprSubscription::$active_str, MeprSubscription::$cancelled_str, MeprSubscription::$suspended_str];
-        $in_sub_status = implode("','", $subs_statuses);
-
         // Expiring Trial Subscriptions.
-        $query =
-        // Just grab the trial_days sub.id for any subscription with an expiring transaction.
-        "SELECT sub.id FROM {$wpdb->mepr_subscriptions} AS sub " .
+        return $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // Just grab the trial_days sub.id for any subscription with an expiring transaction.
+            'SELECT sub.id FROM %i AS sub ' .
 
-        // Calculate trial end date with trial days for comparison.
-        "WHERE sub.status IN ('{$in_sub_status}') " .
+            // Make sure we only send out reminders for folks with the following status.
+            'WHERE sub.status IN (%s,%s,%s) ' .
 
-        // Ensure that we're in the 2 day window.
-        "AND DATE_ADD(
-                {$op}(  DATE_ADD( sub.created_at, INTERVAL trial_days DAY), INTERVAL {$this->trigger_length} {$unit} ),
-                INTERVAL 2 DAY
-        ) >= %s" .
-        "AND {$op}( DATE_ADD( sub.created_at, INTERVAL trial_days DAY), INTERVAL {$this->trigger_length} {$unit} ) <= %s " .
+            // Ensure that we're in the 2 day window.
+            "AND DATE_ADD( {$op}( " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            'DATE_ADD( sub.created_at, INTERVAL trial_days DAY), ' .
+            "INTERVAL %d {$unit} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            '), INTERVAL 2 DAY ) >= %s ' .
+            "AND {$op}( " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            'DATE_ADD( sub.created_at, INTERVAL trial_days DAY), ' .
+            "INTERVAL %d {$unit} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Keywords come from fixed lists.
+            ') <= %s ' .
 
-        // Trials not expired yet.
-        'AND DATE_ADD( sub.created_at, INTERVAL trial_days DAY) >= %s ' .
+            // Trials not expired yet.
+            'AND DATE_ADD( sub.created_at, INTERVAL trial_days DAY) >= %s ' .
 
-         // Check that we haven't already sent a reminder for this
-         // subscription *and* specific expiration date.
-         "AND ( SELECT ev.id
-                  FROM {$wpdb->mepr_events} AS ev
+            // Check that we haven't already sent a reminder for this
+            // subscription *and* specific expiration date.
+            "AND ( SELECT ev.id
+                  FROM %i AS ev
                  WHERE ev.evt_id=sub.id
                    AND ev.evt_id_type='subscriptions'
                    AND ev.event=%s
@@ -915,25 +953,27 @@ class MeprReminder extends MeprCptModel
                  LIMIT 1
               ) IS NULL " .
 
-         "{$and_products} " .
+            "{$and_products} " . // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Product IDs are bound as integers.
 
-         // Just trials subs.
-         'AND sub.trial = 1 AND sub.trial_days > 0 AND sub.prorated_trial = 0 ' .
+            // Just trials subs.
+            'AND sub.trial = 1 AND sub.trial_days > 0 AND sub.prorated_trial = 0 ' .
 
-        // Get the *oldest* valid trial subs first.
-        'ORDER BY sub.created_at ASC
-        LIMIT 1';
-
-        $query = $wpdb->prepare(
-            $query, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            // Get the *oldest* valid trial subs first.
+            'ORDER BY sub.created_at ASC
+            LIMIT 1',
+            $wpdb->mepr_subscriptions,
+            MeprSubscription::$active_str,
+            MeprSubscription::$cancelled_str,
+            MeprSubscription::$suspended_str,
+            $this->db_trigger_length(),
+            MeprUtils::db_now(),
+            $this->db_trigger_length(),
             MeprUtils::db_now(),
             MeprUtils::db_now(),
-            MeprUtils::db_now(),
+            $wpdb->mepr_events,
             "{$this->trigger_timing}-{$this->trigger_event}-reminder",
             $this->rec->ID
-        );
-
-        return $wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        ));
     }
 
     // Used for drips and expirations

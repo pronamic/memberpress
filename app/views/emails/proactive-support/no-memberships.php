@@ -13,7 +13,7 @@ if (!defined('ABSPATH')) {
     <?php
     printf(
         // Translators: 1: site name, 2: site url.
-        esc_html__('Onboarding is complete on %1$s (%2$s), but there still aren’t any memberships defined. Creating even a placeholder membership product unlocks the registration experiences and paywall rules.', 'memberpress'),
+        esc_html__('Onboarding is complete on %1$s (%2$s), but there still aren’t any products defined. Creating even a placeholder product unlocks the registration experiences and paywall rules.', 'memberpress'),
         esc_html($site_name),
         esc_url($site_url)
     );
@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
 
 <p>
     <a href="<?php echo esc_url($cta_url); ?>" target="_blank" rel="noopener">
-        <?php esc_html_e('Create your first membership', 'memberpress'); ?>
+        <?php esc_html_e('Create your first product', 'memberpress'); ?>
     </a>
 </p>
 

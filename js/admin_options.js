@@ -3,19 +3,28 @@ jQuery(document).ready(function($) {
     maxWidth: 300
   });
 
+  // Build an admin-ajax URL for a PayPal Connect gateway action. These handlers
+  // write to the gateway settings, so they require the nonce checked by
+  // MeprPayPalConnectCtrl::verify_gateway_action_request().
+  function meprPayPalConnectActionUrl(action, methodId, extraArgs) {
+    return ajaxurl +
+      '?action=' + encodeURIComponent(action) +
+      '&method-id=' + encodeURIComponent(methodId) +
+      (extraArgs || '') +
+      '&_wpnonce=' + encodeURIComponent(MeprOptions.paypal_connect_action_nonce);
+  }
+
   $('[data-mepr-disconnect-paypal]').on('click', function () {
     let methodId = $(this).data('method-id');
     let sandbox = $(this).data('paypal-sandbox');
     let disconnectConfirmMessage = $(this).data('disconnect-confirm-msg');
 
-    if (sandbox == true) {
-      if (window.confirm(disconnectConfirmMessage)) {
-        window.location.href = ajaxurl + '?action=mepr_paypal_connect_disconnect&sandbox=1&method-id=' + methodId;
-      }
-    } else {
-      if (window.confirm(disconnectConfirmMessage)) {
-        window.location.href = ajaxurl + '?action=mepr_paypal_connect_disconnect&method-id=' + methodId;
-      }
+    if (window.confirm(disconnectConfirmMessage)) {
+      window.location.href = meprPayPalConnectActionUrl(
+        'mepr_paypal_connect_disconnect',
+        methodId,
+        sandbox == true ? '&sandbox=1' : ''
+      );
     }
   });
 
@@ -24,7 +33,7 @@ jQuery(document).ready(function($) {
     let disconnectConfirmMessage = $(this).data('disconnect-confirm-msg');
 
     if (window.confirm(disconnectConfirmMessage)) {
-      window.location.href = ajaxurl + '?action=mepr_paypal_connect_upgrade_standard_gateway&method-id=' + methodId;
+      window.location.href = meprPayPalConnectActionUrl('mepr_paypal_connect_upgrade_standard_gateway', methodId);
     }
   });
 
@@ -90,7 +99,7 @@ jQuery(document).ready(function($) {
     $.post(ajaxurl, data, function(response) {
       if( response.error === undefined ) {
         $(response.form).hide().appendTo('#integrations-list').slideDown('fast');
-        $("select.mepr-gateways-dropdown").val("MeprStripeGateway").trigger('change');
+        $('#mepr-integration-' + response.id + ' select.mepr-gateways-dropdown').val('MeprStripeGateway').trigger('change');
         mepr_setup_clipboard();
       }
       else {
@@ -113,9 +122,72 @@ jQuery(document).ready(function($) {
     return false;
   });
 
+  /*
+   * Fields carried by every gateway pane, matched on the name suffix so the
+   * integration ID in the middle of the name does not have to be rebuilt.
+   */
+  var mepr_shared_integration_fields = ['label', 'desc', 'use_label', 'use_icon', 'use_desc'];
+
+  /*
+   * Read the shared fields off an integration pane.
+   *
+   * Only fields actually present are recorded, so a gateway that omits one
+   * does not contribute an undefined value for the next pane to apply.
+   */
+  function mepr_read_shared_integration_fields($pane) {
+    var values = {};
+
+    if (!$pane.length) {
+      return values;
+    }
+
+    $.each(mepr_shared_integration_fields, function(index, field) {
+      var $input = $pane.find('[name$="[' + field + ']"]');
+
+      if (!$input.length) {
+        return;
+      }
+
+      values[field] = $input.is(':checkbox') ? $input.is(':checked') : $input.val();
+    });
+
+    return values;
+  }
+
+  /*
+   * Apply previously read shared fields to a freshly rendered pane.
+   */
+  function mepr_write_shared_integration_fields($pane, values) {
+    if (!$pane.length) {
+      return;
+    }
+
+    $.each(values, function(field, value) {
+      var $input = $pane.find('[name$="[' + field + ']"]');
+
+      if (!$input.length) {
+        return;
+      }
+
+      if ($input.is(':checkbox')) {
+        $input.prop('checked', value);
+      }
+      else {
+        $input.val(value);
+      }
+    });
+  }
+
   $('div#integration').on('change', 'select.mepr-gateways-dropdown', function() {
     var data_id = $(this).attr('data-id');
     var gateway = $(this).val();
+    /*
+     * The pane comes back from the server under a new integration ID, so any
+     * value the admin typed into the old pane is discarded with it. Read the
+     * fields every gateway shares off the current pane first, then write them
+     * back once the replacement is in the DOM.
+     */
+    var shared = mepr_read_shared_integration_fields($('#mepr-integration-'+data_id));
     var data = {
       action: 'mepr_gateway_form',
       option_nonce: MeprOptions.option_nonce,
@@ -124,6 +196,7 @@ jQuery(document).ready(function($) {
     $.post(ajaxurl, data, function(response) {
       if( response.error === undefined ) {
         $('#mepr-integration-'+data_id).replaceWith(response.form);
+        mepr_write_shared_integration_fields($('#mepr-integration-'+response.id), shared);
         mepr_setup_clipboard();
         if( gateway === 'MeprStripeGateway' ) {
           $('#mepr-stripe-live-keys-'+response.id).slideDown('fast');
@@ -161,6 +234,23 @@ jQuery(document).ready(function($) {
       $('#mepr-stripe-live-keys-'+integration).show();
       $('#mepr-stripe-test-keys-'+integration).hide();
     }
+  });
+
+  // The cart always uses Stripe Elements regardless of the gateway's Elements/Checkout choice —
+  // that choice is a shared, legacy-signup setting, so we do NOT disable or force it. Just show an
+  // informational note when this Stripe gateway is enabled for the cart.
+  function mepr_sync_cart_elements_note($integration) {
+    var $note = $integration.find('.mepr-cart-elements-note');
+    if (!$note.length) { return; } // Not a Stripe gateway.
+    $note.toggleClass('mepr-hidden', !$integration.find('input[id$="-enable_for_cart"]').is(':checked'));
+  }
+
+  $('div#integration').on('change', 'input[id$="-enable_for_cart"]', function() {
+    mepr_sync_cart_elements_note($(this).closest('.mepr-integration'));
+  });
+
+  $('.mepr-integration').each(function() {
+    mepr_sync_cart_elements_note($(this));
   });
 
   function  get_new_line() {
@@ -312,6 +402,38 @@ jQuery(document).ready(function($) {
     $('ol#custom_profile_fields').sortable({ handle: 'span.mp-icon-drag-target' });
   });
 
+  // Required <-> Show at Signup/Checkout bond — legacy behavior, restored only while the cart is OFF.
+  // Breaking this bond is a cart feature; with the cart on the two checkboxes stay independent.
+  if (!MeprOptions.cart_enabled) {
+    $('.mepr-custom-field').each(function() {
+      var field_id = $(this).find('input[name="mepr-custom-fields-index[]"]').val();
+      if (!field_id) {
+        return;
+      }
+      if ($('#mepr-custom-fields-required-' + field_id).is(':checked')) {
+        $('#mepr-custom-fields-signup-' + field_id).prop('checked', true);
+        $('#mepr-custom-fields-signup-' + field_id).prop('disabled', true);
+      }
+    });
+
+    $('#custom_profile_fields').on('change', function(e) {
+      // Ignore text/select fields and the "Show in Account" checkbox.
+      if ($(e.target).is('input[type="text"]') || $(e.target).is('select') || e.target.id.indexOf('account') >= 0) {
+        return;
+      }
+      var field_id = e.target.id.split('-').pop();
+      if (!field_id) {
+        return;
+      }
+      if (e.target.id.indexOf('required') >= 0 && $(e.target).is('input[type="checkbox"]') && $(e.target).is(':checked')) {
+        $('#mepr-custom-fields-signup-' + field_id).prop('checked', true);
+        $('#mepr-custom-fields-signup-' + field_id).prop('disabled', true);
+      } else {
+        $('#mepr-custom-fields-signup-' + field_id).prop('disabled', false);
+      }
+    });
+  }
+
   //Hide/Show SEO Unauthorized Noindex stuff
   if($('#mepr-authorize-seo-views').is(":checked")) {
     $('div#mepr-seo-noindex-area').hide();
@@ -371,19 +493,6 @@ jQuery(document).ready(function($) {
     $('#mepr-show-fname-lname').prop('disabled', true);
   }
 
-  $('.mepr-custom-field').each(function() {
-    var field_id = $(this).find('input[name="mepr-custom-fields-index[]"]').val();
-
-    if(!field_id) {
-      return;
-    }
-
-    if($('#mepr-custom-fields-required-' + field_id).is(':checked')) {
-      $('#mepr-custom-fields-signup-' + field_id).prop('checked', true);
-      $('#mepr-custom-fields-signup-' + field_id).prop('disabled', true);
-    }
-  });
-
   $('#mepr-require-address-fields').on('click', function() {
     if($('#mepr-require-address-fields').is(':checked')) {
       $('#mepr-show-address-fields').prop('checked', true);
@@ -417,26 +526,6 @@ jQuery(document).ready(function($) {
       $('#mepr-show-fname-lname').prop('disabled', true);
     } else {
       $('#mepr-show-fname-lname').prop('disabled', false);
-    }
-  });
-
-  $('#custom_profile_fields').on('change', function(e) {
-    // If this is a text, select field, or the "Show in Account" checkbox, then let's bail.
-    if($(e.target).is('input[type="text"]') || $(e.target).is('select') || e.target.id.indexOf('account') >= 0) {
-      return;
-    }
-
-    var field_id = e.target.id.split('-').pop();
-
-    if(!field_id) {
-      return;
-    }
-
-    if(e.target.id.indexOf('required') >= 0 && $(e.target).is('input[type="checkbox"]') && $(e.target).is(':checked')) {
-      $('#mepr-custom-fields-signup-' + field_id).prop('checked', true);
-      $('#mepr-custom-fields-signup-' + field_id).prop('disabled', true);
-    } else {
-      $('#mepr-custom-fields-signup-' + field_id).prop('disabled', false);
     }
   });
 
@@ -523,113 +612,6 @@ jQuery(document).ready(function($) {
     }
   });
 
-  var $licenseContainer = $('#mepr-license-container'),
-    loadingHtml = '<i class="mp-icon mp-icon-spinner animate-spin" aria-hidden="true"></i>',
-    activating = false,
-    licenseError = function (message) {
-      $licenseContainer.prepend(
-        $('<div class="notice notice-error">').append(
-          $('<p>').html(message)
-        )
-      );
-    };
-
-  $('body').on('click', '#mepr-activate-license-key', function () {
-    var $button = $(this),
-      buttonWidth = $button.width(),
-      buttonHtml = $button.html(),
-      key = $('#mepr-license-key').val();
-
-    if (activating || !key) {
-      return;
-    }
-
-    activating = true;
-    $button.width(buttonWidth).html(loadingHtml);
-    $licenseContainer.find('> .notice').remove();
-
-    $.ajax({
-      url: ajaxurl,
-      method: 'POST',
-      dataType: 'json',
-      data: {
-        action: 'mepr_activate_license',
-        _ajax_nonce: MeprOptions.activate_license_nonce,
-        key: key
-      }
-    })
-    .done(function (response) {
-      if (!response || typeof response != 'object' || typeof response.success != 'boolean') {
-        licenseError(MeprOptions.activation_error.replace('%s', MeprOptions.invalid_response));
-      } else if (!response.success) {
-        licenseError(response.data);
-      } else {
-        $('.mepr-notice-dismiss-24hour').hide();
-        if(response.data === true) {
-          window.location.reload();
-        } else {
-          $licenseContainer.html(response.data);
-        }
-      }
-    })
-    .fail(function () {
-      licenseError(MeprOptions.activation_error.replace('%s', MeprOptions.ajax_error));
-    })
-    .always(function () {
-      activating = false;
-      $button.html(buttonHtml).width('auto');
-    });
-  });
-
-  $('body').on('keypress', '#mepr-license-key', function (e) {
-    if(e.which === 13) {
-      e.preventDefault();
-      $('#mepr-activate-license-key').trigger('click');
-    }
-  });
-
-  var deactivating = false;
-
-  $('body').on('click', '#mepr-deactivate-license-key', function () {
-    var $button = $(this),
-      buttonWidth = $button.width(),
-      buttonHtml = $button.html();
-
-    if (deactivating || !confirm(MeprOptions.deactivate_confirm)) {
-      return;
-    }
-
-    deactivating = true;
-    $button.width(buttonWidth).html(loadingHtml);
-    $licenseContainer.find('> .notice').remove();
-
-    $.ajax({
-      url: ajaxurl,
-      method: 'POST',
-      dataType: 'json',
-      data: {
-        action: 'mepr_deactivate_license',
-        _ajax_nonce: MeprOptions.deactivate_license_nonce
-      }
-    })
-    .done(function (response) {
-      if (!response || typeof response != 'object' || typeof response.success != 'boolean') {
-        licenseError(MeprOptions.deactivation_error.replace('%s', MeprOptions.invalid_response));
-      } else if (!response.success) {
-        licenseError(response.data);
-      } else {
-        $licenseContainer.html(response.data);
-      }
-    })
-    .fail(function () {
-      licenseError(MeprOptions.deactivation_error.replace('%s', MeprOptions.ajax_error));
-    })
-    .always(function () {
-      deactivating = false;
-      $button.html(buttonHtml).width('auto');
-    });
-  });
-
   $('body').on('click', '#mepr-edge-updates', function(e) {
     e.preventDefault();
     var wpnonce = $(this).attr('data-nonce');
@@ -687,6 +669,7 @@ jQuery(document).ready(function($) {
       dataType: 'json',
       data: {
         action: 'mepr_anti_card_testing_get_ip',
+        _ajax_nonce: MeprOptions.anti_card_testing_ip_nonce,
         method: $(this).val()
       }
     })
@@ -744,6 +727,9 @@ jQuery(document).ready(function($) {
     if($('#mepr_tax_stripe_enabled').is(':checked')) {
       $('#mepr_tax_taxjar_enabled, #mepr_tax_quaderno_enabled').prop('checked', false);
       $('#mepr_tax_taxjar_box, #mepr_tax_quaderno_box').hide();
+      // Stripe Tax forces these two options at the options-read layer; the
+      // selects mirror the effective values and their rows are hidden via
+      // the class.
       $('div#taxes').addClass('mepr-stripe-tax-enabled');
       $('select[name="mepr_tax_calc_location"]').val('customer');
       $('select[name="mepr_tax_default_address"]').val('none');
@@ -754,6 +740,81 @@ jQuery(document).ready(function($) {
 
   $('#mepr_tax_stripe_enabled').on('change', set_stripe_tax_options_visibility);
   set_stripe_tax_options_visibility();
+
+  // The master "Enable Stripe Tax" switch turns automatic_tax on for every
+  // Stripe gateway site-wide, so validate that every connected Stripe account
+  // has Stripe Tax active the moment the merchant ticks it.
+  var validating_stripe_tax_enable = false;
+  var $stripe_tax_enable_loader    = $('#mepr-loader-validate-stripe-tax-enable');
+  var stripe_tax_enable_el         = document.getElementById('mepr_tax_stripe_enabled');
+
+  if (stripe_tax_enable_el) {
+    // Capture-phase listener so we run before settings_table.js's
+    // .mepr-toggle-checkbox click handler (which would otherwise reveal the
+    // picker box before validation completes). stopImmediatePropagation
+    // blocks every bubble-phase handler entirely; on success we manually
+    // commit the check, slide the box down, and fire `change` so the
+    // dependent visibility handlers run.
+    stripe_tax_enable_el.addEventListener('click', function (e) {
+      var $checkbox = $(stripe_tax_enable_el);
+
+      if (validating_stripe_tax_enable) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+
+      // Only validate when the user is checking ON. Unchecking is a disable
+      // — let the default toggle and the mepr-toggle-checkbox/change
+      // handlers run as normal.
+      if (!stripe_tax_enable_el.checked) {
+        return;
+      }
+
+      e.preventDefault();
+      e.stopImmediatePropagation();
+
+      validating_stripe_tax_enable = true;
+      $stripe_tax_enable_loader.show();
+
+      $.ajax({
+        method: 'POST',
+        url: ajaxurl,
+        data: {
+          action: 'mepr_validate_stripe_tax_all_gateways',
+          _ajax_nonce: MeprOptions.validate_stripe_tax_all_nonce
+        }
+      })
+      .done(function (response) {
+        if (response && typeof response.success === 'boolean' && response.success) {
+          if (response.data === true) {
+            $checkbox.prop('checked', true);
+            $('.mepr_tax_stripe_box').slideDown();
+            $checkbox.trigger('change');
+          }
+          else {
+            $.meprDialog.open({
+              mainClass: 'mepr-shared-dialog',
+              items: {
+                src: '#mepr-stripe-tax-inactive-popup',
+                type: 'inline'
+              }
+            });
+          }
+        }
+        else {
+          alert(MeprOptions.unable_to_verify_stripe_tax);
+        }
+      })
+      .fail(function () {
+        alert(MeprOptions.unable_to_verify_stripe_tax);
+      })
+      .always(function () {
+        validating_stripe_tax_enable = false;
+        $stripe_tax_enable_loader.hide();
+      });
+    }, true);
+  }
 
   $('#mepr-currency-code').on('change', function () {
     var $currency = $(this);
@@ -845,7 +906,7 @@ jQuery(document).ready(function($) {
     function onError (message) {
       $heading.after(
         $('<div class="notice notice-error">').append(
-          $('<p>').html(message)
+          $('<p>').text(message)
         )
       );
     }
@@ -917,6 +978,9 @@ jQuery(document).ready(function($) {
     }
   });
 
+  // The picker selects the gateway used as the site-level Stripe Tax recorder
+  // for non-Stripe charges, so validate that the chosen gateway has Stripe Tax
+  // active on its account.
   var $stripe_tax_payment_method = $('#mepr_tax_stripe_payment_method'),
       old_stripe_tax_payment_method = $stripe_tax_payment_method.val();
 
@@ -948,8 +1012,8 @@ jQuery(document).ready(function($) {
           else {
             $stripe_tax_payment_method.val(old_stripe_tax_payment_method);
 
-            $.magnificPopup.open({
-              mainClass: 'mepr-shared-mfp',
+            $.meprDialog.open({
+              mainClass: 'mepr-shared-dialog',
               items: {
                 src: '#mepr-stripe-tax-inactive-popup',
                 type: 'inline'
@@ -1044,6 +1108,42 @@ jQuery(document).ready(function($) {
   $('#integrations-list').on('click', '.mepr-paypal-vaulting-disconnect', function(e) {
     if (!confirm(MeprOptions.paypal_vaulting_disconnect_confirm)) {
       e.preventDefault();
+    }
+  });
+
+  // Enable Cart — confirm via modal before the checkbox sticks; Checkout Settings only
+  // reveals on the modal's Enable button. The box is reverted on open, so every dismiss
+  // path (cancel, close, overlay, ESC) needs no uncheck logic. When the cart is already
+  // enabled the modal isn't rendered and the toggle behaves plainly.
+  var $cartModal  = $('#mepr-cart-enable-modal');
+  var $cartToggle = $('#mepr-cart-enabled');
+
+  $cartToggle.on('change', function() {
+    if (this.checked) {
+      if ($cartModal.length) {
+        this.checked = false;
+        $cartModal.addClass('show').show();
+      } else {
+        $('#mepr-section-checkout-wizard').show();
+      }
+    } else {
+      $('#mepr-section-checkout-wizard').hide();
+    }
+  });
+
+  $('#mepr-cart-enable-confirm').on('click', function() {
+    $cartToggle.prop('checked', true);
+    $cartModal.removeClass('show').hide();
+    $('#mepr-section-checkout-wizard').show();
+  });
+
+  $cartModal.on('click', '#mepr-cart-enable-cancel, .mepr_modal__close, .mepr_modal__overlay', function() {
+    $cartModal.removeClass('show').hide();
+  });
+
+  $(document).on('keydown', function(e) {
+    if (e.key === 'Escape' && $cartModal.length) {
+      $cartModal.removeClass('show').hide();
     }
   });
 });

@@ -26,6 +26,24 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
     private const PRODUCTION_BN_CODE = 'Memberpress_SP_PPCP';
 
     /**
+     * The payment methods the Payments Service accepts.
+     */
+    private const PAYMENT_METHODS = ['paypal', 'venmo', 'card', 'apple_pay', 'google_pay'];
+
+    /**
+     * The funding sources that pay through a PayPal account.
+     */
+    private const PAYPAL_FUNDED_METHODS = ['paylater', 'credit'];
+
+    /**
+     * Seconds allowed for a Payments Service request, including connection setup.
+     *
+     * A capture moves money before the response returns, so the budget is declared
+     * here rather than left to the `http_request_timeout` default.
+     */
+    public const HTTP_TIMEOUT = 25;
+
+    /**
      * Constructor - Initialize gateway properties.
      */
     public function __construct()
@@ -64,14 +82,14 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
 
         $this->settings = (object) array_merge(
             [
-                'gateway'                => 'MeprPayPalVaultingGateway',
-                'id'                     => $this->generate_id(),
-                'label'                  => '',
-                'use_label'              => true,
-                'icon'                   => MEPR_IMAGES_URL . '/checkout/paypal.png',
-                'use_icon'               => true,
-                'desc'                   => __('Pay securely via PayPal', 'memberpress'),
-                'use_desc'               => true,
+                'gateway'                     => 'MeprPayPalVaultingGateway',
+                'id'                          => $this->generate_id(),
+                'label'                       => '',
+                'use_label'                   => true,
+                'icon'                        => MEPR_IMAGES_URL . '/checkout/paypal.png',
+                'use_icon'                    => true,
+                'desc'                        => __('Pay securely via PayPal', 'memberpress'),
+                'use_desc'                    => true,
                 'sandbox'                     => false,
                 'production_connected'        => false,
                 'production_merchant_id'      => '',
@@ -88,15 +106,15 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
                 'sandbox_public_id'           => '',
                 'sandbox_secret_key'          => '',
                 'saved'                       => false,
-                'debug'                  => false,
-                'enable_paypal'          => true,
-                'enable_paylater'        => true,
-                'enable_credit'          => true,
-                'enable_venmo'           => false,
-                'enable_card'            => false,
-                'enable_advanced_cards'  => true,
-                'enable_apple_pay'       => false,
-                'enable_google_pay'      => false,
+                'debug'                       => false,
+                'enable_paypal'               => true,
+                'enable_paylater'             => true,
+                'enable_credit'               => true,
+                'enable_venmo'                => false,
+                'enable_card'                 => false,
+                'enable_advanced_cards'       => true,
+                'enable_apple_pay'            => false,
+                'enable_google_pay'           => false,
             ],
             (array) $this->settings
         );
@@ -171,6 +189,27 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
+     * Resolve a payment method from a request.
+     *
+     * Pay Later and Credit are PayPal-funded flows, and the checkout resolves them to PayPal
+     * before it posts. The collapse is repeated here so that a browser running an older cached
+     * script sends the same payment method when an order is created and when it is completed.
+     * Every entry point that forwards a payment method to the Payments Service resolves it here,
+     * so all of them accept one set.
+     *
+     * @param  string $payment_method The payment method from the request.
+     * @return string|null The payment method to forward. Null when it is unsupported.
+     */
+    public static function resolve_payment_method(string $payment_method): ?string
+    {
+        if (in_array($payment_method, self::PAYPAL_FUNDED_METHODS, true)) {
+            $payment_method = 'paypal';
+        }
+
+        return in_array($payment_method, self::PAYMENT_METHODS, true) ? $payment_method : null;
+    }
+
+    /**
      * Retrieves the merchant ID based on the current environment (sandbox or production).
      *
      * @return string The merchant ID corresponding to the active environment.
@@ -192,10 +231,10 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
      */
     protected function should_show_paylater_messages(): bool
     {
-        $mepr_options      = MeprOptions::fetch();
-        $environment       = $this->is_test_mode() ? 'sandbox' : 'production';
-        $primary_currency  = strtoupper($this->settings->{"{$environment}_primary_currency"});
-        $site_currency     = strtoupper($mepr_options->currency_code);
+        $mepr_options     = MeprOptions::fetch();
+        $environment      = $this->is_test_mode() ? 'sandbox' : 'production';
+        $primary_currency = strtoupper($this->settings->{"{$environment}_primary_currency"});
+        $site_currency    = strtoupper($mepr_options->currency_code);
 
         // Only show messages if the primary currency matches the site currency.
         return $primary_currency === $site_currency;
@@ -289,11 +328,7 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
      */
     public function connect_auth_url(string $environment): string
     {
-        $account_email = get_option('mepr_authenticator_account_email');
-        $secret        = get_option('mepr_authenticator_secret_token');
-        $site_uuid     = get_option('mepr_authenticator_site_uuid');
-
-        if ($account_email && $secret && $site_uuid) {
+        if (MeprAuthenticatorCtrl::is_connected()) {
             return $this->connect_url($environment);
         } else {
             $return_url = add_query_arg(
@@ -627,10 +662,11 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
 
         $args = [
             'method'  => $method,
+            'timeout' => self::HTTP_TIMEOUT,
             'headers' => [
-                'Accept'            => 'application/json',
-                'Authorization'     => 'Basic ' . base64_encode("$public_id:$secret_key"), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
-                'Content-Type'      => 'application/json',
+                'Accept'           => 'application/json',
+                'Authorization'    => 'Basic ' . base64_encode("$public_id:$secret_key"), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
+                'Content-Type'     => 'application/json',
                 'X-License-Domain' => MeprUtils::site_domain(),
                 'X-License-Key'    => MeprOptions::fetch()->mothership_license,
             ],
@@ -655,7 +691,7 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             );
         }
 
-        $code = wp_remote_retrieve_response_code($response);
+        $code = (int) wp_remote_retrieve_response_code($response);
         $body = wp_remote_retrieve_body($response);
 
         // Handle successful responses (2xx).
@@ -683,7 +719,11 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
                 )
             );
 
-            throw new MeprRemoteException(__('Payment processor returned invalid response.', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            throw new MeprRemoteException(
+                wp_kses(__('Payment processor returned invalid response.', 'memberpress'), []),
+                '',
+                (int) $code
+            );
         }
 
         // Log error responses for debugging.
@@ -698,11 +738,19 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         );
 
         // Throw an exception for flow control (message not shown to the user).
-        throw new MeprRemoteException(__('Payment processor request failed.', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+        throw new MeprRemoteException(
+            wp_kses(__('Payment processor request failed.', 'memberpress'), []),
+            '',
+            (int) $code
+        );
     }
 
     /**
      * Process a payment via Ajax.
+     *
+     * Nullable coupon hints and instanceof checks in this gateway never
+     * autoload, and coupon objects only arrive from module-owned filters.
+     * Annotation: mepr:coupon-surface.
      *
      * @param MeprProduct           $prd The product.
      * @param MeprUser              $usr The user.
@@ -714,29 +762,41 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         MeprProduct $prd,
         MeprUser $usr,
         MeprTransaction $txn,
-        MeprSubscription $sub = null,
-        MeprCoupon $cpn = null
+        ?MeprSubscription $sub = null,
+        ?MeprCoupon $cpn = null
     ) {
         try {
-            // Validate payment method from the frontend.
-            $payment_method          = sanitize_text_field(wp_unslash($_POST['mepr_paypal_payment_method'] ?? ''));
-            $allowed_payment_methods = ['paypal', 'paylater', 'credit', 'venmo', 'card', 'apple_pay', 'google_pay'];
+            // Resolve the payment method from the frontend: the checkout sends the payment source
+            // the order needs, and the Payments Service accepts the resolved set.
+            $payment_method = self::resolve_payment_method(
+                sanitize_text_field(wp_unslash($_POST['mepr_paypal_payment_method'] ?? ''))
+            );
 
-            if (!in_array($payment_method, $allowed_payment_methods, true)) {
+            if ($payment_method === null) {
                 wp_send_json_error(__('Invalid payment method selected.', 'memberpress'));
             }
 
-            if (in_array($payment_method, ['paylater', 'credit'], true)) {
-                $payment_method = 'paypal';
-            }
-
             // Validate and format return URL for App Switch.
-            $current_url = sanitize_url(wp_unslash($_POST['mepr_current_url'] ?? ''));
-            $return_url  = $this->validate_and_format_return_url($current_url, $payment_method);
+            $return_url = $this->payment_return_url($txn, $payment_method);
+
+            $this->reject_stale_sdk_context($prd, $txn, $sub, $cpn instanceof MeprCoupon ? $cpn->post_title : '');
 
             // Process order bumps and build order data for the PayPal API.
             list($ob_transactions) = $this->process_order_bumps($prd, $usr, $txn, $sub);
-            $request_data          = $this->build_order_data($prd, $usr, $txn, $sub, $cpn, $payment_method, $ob_transactions, $return_url);
+
+            // One fresh submit-stage quote prices the order, and its lines
+            // land on the very instances the order data reads below, so
+            // the per-item breakdown PayPal validates and the order total
+            // agree by construction. A pricing failure aborts the attempt
+            // (the catch below), never charging a number no surface
+            // displayed.
+            $quote = (new MeprOrderQuoteBuilder())->price_order($txn, $sub, $ob_transactions);
+
+            if ($quote instanceof MeprOrderQuote) {
+                $this->reject_stale_mounted_amount($quote);
+            }
+
+            $request_data = $this->build_order_data($prd, $usr, $txn, $sub, $cpn, $payment_method, $ob_transactions, $return_url);
 
             // Choose the endpoint based on whether payment is required.
             $endpoint = $request_data['total'] > 0.00
@@ -750,8 +810,13 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             $txn->trans_num = $data['id'];
             $txn->store();
 
-            // Return the order ID/setup token ID to the frontend.
-            wp_send_json_success($data['id']);
+            // Return the order ID/setup token ID to the frontend, along with the
+            // checkout token that authorizes the completion request for this
+            // transaction (see MeprPayPalVaultingCtrl::complete_transaction()).
+            wp_send_json_success([
+                'id'             => $data['id'],
+                'checkout_token' => $txn->checkout_token(),
+            ]);
         } catch (MeprGatewayException $e) {
             // Gateway exceptions have user-facing messages.
             wp_send_json_error($e->getMessage());
@@ -759,6 +824,126 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             // Error already logged in api_request() - show generic message to the user.
             wp_send_json_error(__('There was an issue processing your payment. Please try again.', 'memberpress'));
         }
+    }
+
+    /**
+     * Reject a submission whose reported SDK context no longer matches
+     * the current checkout state.
+     *
+     * The mounted SDK options and the submit-time state can diverge (a
+     * preview pricing failure that later recovers, or a checkout-state
+     * change the client missed), and the charge would then differ from
+     * the amount the buttons displayed. The form reports the exact SDK
+     * options it last applied; the server recomputes them and rejects
+     * the submission on any mismatch, so the form refreshes its
+     * checkout state and the member re-confirms with the correct
+     * terms. The `recurringPaymentRequest` config is excluded: the
+     * client consumes it for the wallet sheet.
+     *
+     * @param MeprProduct           $prd         The product.
+     * @param MeprTransaction       $txn         The transaction.
+     * @param MeprSubscription|null $sub         The subscription.
+     * @param string                $coupon_code The coupon code.
+     */
+    private function reject_stale_sdk_context(MeprProduct $prd, MeprTransaction $txn, ?MeprSubscription $sub, string $coupon_code): void
+    {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing
+        // The raw JSON is decoded and compared, never stored or output.
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- decoded context is only compared with the server context and logged.
+        $client_context = isset($_POST['mepr_paypal_sdk_context']) && is_string($_POST['mepr_paypal_sdk_context']) ? json_decode(wp_unslash($_POST['mepr_paypal_sdk_context']), true) : null;
+
+        if (!is_array($client_context)) {
+            return;
+        }
+
+        try {
+            $order_bump_product_ids = isset($_POST['mepr_order_bumps']) && is_array($_POST['mepr_order_bumps']) ? array_map('intval', $_POST['mepr_order_bumps']) : [];
+            $order_bump_products    = MeprCheckoutCtrl::get_order_bump_products($prd->ID, $order_bump_product_ids);
+            $server_context         = $this->get_sdk_options($prd, $txn, $sub, $coupon_code, $order_bump_products);
+        } catch (Exception $e) {
+            // Invalid checkout state is reported by the payment processing itself.
+            return;
+        }
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+
+        unset($server_context['recurringPaymentRequest'], $client_context['recurringPaymentRequest']);
+
+        // Neutralize key order, which can differ after the client-side JSON round trip.
+        ksort($client_context);
+        ksort($server_context);
+
+        if ($client_context !== $server_context) {
+            MeprUtils::debug_log(sprintf(
+                '[PayPal] Rejected a stale SDK context. Client: %s. Server: %s.',
+                wp_json_encode($client_context),
+                wp_json_encode($server_context)
+            ));
+
+            wp_send_json_error(['checkout_state_changed' => true]);
+        }
+    }
+
+    /**
+     * Reject a submission whose mounted SDK amount no longer matches the
+     * submit quote's total.
+     *
+     * The SDK buttons mount with the render quote's total, and the
+     * submit quote prices the same state fresh. A mismatch therefore
+     * means the pricing changed inside the preview window: a price, tax,
+     * or product change the cached render quote cannot see. The
+     * submission is rejected so the form refreshes its checkout state,
+     * and the member re-confirms with the correct terms. The cached render
+     * quote is dropped on the way out, so that refresh prices fresh and
+     * mounts the total the next submission charges. An absent or
+     * unparseable context passes through.
+     *
+     * @param MeprOrderQuote $quote The submit quote.
+     */
+    private function reject_stale_mounted_amount(MeprOrderQuote $quote): void
+    {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing
+        // The raw JSON is decoded and compared, never stored or output.
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- decoded context is only compared with the server context and logged.
+        $client_context = isset($_POST['mepr_paypal_sdk_context']) && is_string($_POST['mepr_paypal_sdk_context']) ? json_decode(wp_unslash($_POST['mepr_paypal_sdk_context']), true) : null;
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+
+        if (!is_array($client_context) || !isset($client_context['amount'])) {
+            return;
+        }
+
+        $total = number_format((float) $quote->totals['total'], self::is_zero_decimal_currency() ? 0 : 2, '.', '');
+
+        if ((string) $client_context['amount'] !== $total) {
+            MeprUtils::debug_log(sprintf(
+                '[PayPal] Rejected a stale mounted amount. Mounted: %s. Submit quote: %s.',
+                $client_context['amount'],
+                $total
+            ));
+
+            (new MeprOrderQuoteBuilder())->forget_preview_quote($quote);
+
+            wp_send_json_error(['checkout_state_changed' => true]);
+        }
+    }
+
+    /**
+     * Build the return URL for a checkout payment request.
+     *
+     * Validates the browser-supplied current URL and appends the transaction's
+     * checkout token, so the token survives an App Switch round trip and is
+     * available to the completion request on the resumed page.
+     *
+     * @param  MeprTransaction $txn            The checkout transaction.
+     * @param  string          $payment_method The payment method type.
+     * @return string The validated return URL including the checkout token.
+     * @throws MeprGatewayException If the return URL is not provided, invalid, or external.
+     */
+    protected function payment_return_url(MeprTransaction $txn, string $payment_method): string
+    {
+        $current_url = sanitize_url(wp_unslash($_POST['mepr_current_url'] ?? ''));
+        $return_url  = $this->validate_and_format_return_url($current_url, $payment_method);
+
+        return add_query_arg('mepr_checkout_token', rawurlencode($txn->checkout_token()), $return_url);
     }
 
     /**
@@ -773,13 +958,13 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
     {
         // Check if a URL is provided.
         if (empty($return_url)) {
-            throw new MeprGatewayException(__('A valid return URL is required.', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            throw new MeprGatewayException(wp_kses(__('A valid return URL is required.', 'memberpress'), []));
         }
 
         // Validate that the URL belongs to this site (throws exception if invalid/external).
         $validated_url = wp_validate_redirect($return_url, false);
         if ($validated_url === false) {
-            throw new MeprGatewayException(__('Invalid or external return URL provided.', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            throw new MeprGatewayException(wp_kses(__('Invalid or external return URL provided.', 'memberpress'), []));
         }
 
         // Remove fragment identifier and build return URL with payment method query param.
@@ -841,16 +1026,8 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             // Check payment requirement.
             $is_payment_required = $product->is_payment_required($coupon);
 
-            // Truncate the product name to 127 characters, with fallback for empty titles.
-            $product_name = trim($product->post_title);
-            if (empty($product_name)) {
-                $product_name = sprintf(
-                    // Translators: %d: the product ID.
-                    __('Product %d', 'memberpress'),
-                    $product->ID
-                );
-            }
-            $product_name = mb_substr($product_name, 0, 127);
+            // Truncate the product name to 127 characters.
+            $product_name = mb_substr($product->display_name(), 0, 127);
 
             // Handle one-time payments and free products first.
             if ($product->is_one_time_payment() || !$is_payment_required) {
@@ -898,10 +1075,13 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
                 } else {
                     $item['trial'] = false;
 
-                    // For the initial payment, use recurring amounts.
-                    $item['subtotal'] = $item['recurring_subtotal'];
-                    $item['tax']      = $item['recurring_tax'];
-                    $item['total']    = $item['recurring_total'];
+                    // The initial payment charges the allocation stamped on
+                    // the transaction row at submission, the figures every
+                    // surface displayed; the recurring figures stay the
+                    // subscription's own renewal terms.
+                    $item['subtotal'] = $this->to_base_currency_unit((float) $transaction->amount);
+                    $item['tax']      = $this->to_base_currency_unit((float) $transaction->tax_amount);
+                    $item['total']    = $this->to_base_currency_unit((float) $transaction->total);
                 }
 
                 // Add billing cycle limit if product has a limit.
@@ -917,7 +1097,7 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         }
 
         // Build and return the request data.
-        return [
+        return array_merge([
             'items'          => $items,
             'subtotal'       => $total_subtotal,
             'tax'            => $total_tax,
@@ -927,7 +1107,35 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             'customer_email' => $usr->user_email,
             'return_url'     => $return_url,
             'cancel_url'     => $prd->url(),
-        ];
+        ], $this->customer_name_fields($usr));
+    }
+
+    /**
+     * Build the customer name fields for a payments service request.
+     *
+     * The service maps these onto payment_source.card.name, so they are sent
+     * separately and omitted entirely when the member has no value.
+     *
+     * @param  MeprUser $usr The member.
+     * @return array<string, string>
+     */
+    protected function customer_name_fields(MeprUser $usr): array
+    {
+        $fields = [];
+
+        // Names edited in wp-admin skip the checkout sanitizer, so clean them here too.
+        $first_name = MeprUtils::sanitize_name_field((string) $usr->first_name);
+        $last_name  = MeprUtils::sanitize_name_field((string) $usr->last_name);
+
+        if ($first_name !== '') {
+            $fields['customer_first_name'] = $first_name;
+        }
+
+        if ($last_name !== '') {
+            $fields['customer_last_name'] = $last_name;
+        }
+
+        return $fields;
     }
 
     /**
@@ -958,18 +1166,76 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         return $mepr_options->thankyou_page_url($thank_you_page_args);
     }
 
+    /**
+     * The message shown when completing a payment failed.
+     *
+     * @return string The message.
+     */
+    public static function payment_failed_message(): string
+    {
+        return __('There was an issue completing your payment. Please try again.', 'memberpress');
+    }
+
+    /**
+     * The message shown when completing a subscription without a payment failed.
+     *
+     * @return string The message.
+     */
+    public static function subscription_failed_message(): string
+    {
+        return __('There was an issue completing your subscription. Please try again.', 'memberpress');
+    }
+
+    /**
+     * The message shown when updating a subscription's payment method failed.
+     *
+     * @return string The message.
+     */
+    public static function payment_method_update_failed_message(): string
+    {
+        return __('There was an issue updating your payment method. Please try again.', 'memberpress');
+    }
+
+    /**
+     * The message shown when saving a payment method for a subscription could not be confirmed.
+     *
+     * @return string The message.
+     */
+    public static function subscription_unconfirmed_message(): string
+    {
+        return __("We couldn't confirm your subscription. Please contact us before signing up again.", 'memberpress');
+    }
+
+    /**
+     * The message shown when a payment may have been taken but could not be confirmed.
+     *
+     * @return string The message.
+     */
+    public static function payment_unconfirmed_message(): string
+    {
+        return __(
+            "We couldn't confirm your payment. Please check whether you've been charged, or contact us, before trying again.",
+            'memberpress'
+        );
+    }
+
     // phpcs:disable Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
     /**
      * Complete a PayPal transaction (capture payment or confirm setup token).
+     *
+     * When the capture or confirmation request goes unanswered, gets an answer
+     * the site cannot use other than a refusal (a 4xx), or fails while it is
+     * being recorded, the outcome is reported as unconfirmed. The payment may
+     * have been taken, or the payment method saved and its billing subscription
+     * created.
      *
      * @param string $id             The PayPal order ID or setup token ID.
      * @param string $payment_method The payment method type.
      * @param string $type           The transaction type: 'payment' or 'setup'.
      *
      * @return string The 'Thank You' page URL.
-     * @throws MeprGatewayException If completion fails or required data is missing.
-     * @throws MeprHttpException If there is an HTTP error (e.g., timeout or unreachable host).
-     * @throws MeprRemoteException If the API request failed.
+     * @throws MeprGatewayException If completion fails, required data is missing, or the result could not be confirmed.
+     * @throws MeprRemoteException If the service refused the request.
      */
     public function complete_transaction(string $id, string $payment_method, string $type): string
     {
@@ -977,19 +1243,19 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         $txn = MeprTransaction::get_instance_by_trans_num($id);
 
         if (!$txn instanceof MeprTransaction) {
-            throw new MeprGatewayException(__('Transaction not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            throw new MeprGatewayException(wp_kses(__('Transaction not found', 'memberpress'), []));
         }
 
         $prd = $txn->product();
 
         if (!$prd instanceof MeprProduct) {
-            throw new MeprGatewayException(__('Product not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            throw new MeprGatewayException(wp_kses(__('Product not found', 'memberpress'), []));
         }
 
         $usr = $txn->user();
 
         if (!$usr instanceof MeprUser) {
-            throw new MeprGatewayException(__('User not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            throw new MeprGatewayException(wp_kses(__('User not found', 'memberpress'), []));
         }
 
         $sub = $txn->subscription();
@@ -1014,116 +1280,162 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             ? "api/v1/memberpress/paypal/payments/$id/capture"
             : "api/v1/memberpress/paypal/setup-tokens/$id/confirm";
 
-        // Make the API request.
-        $response = $this->api_request(
-            'POST',
-            $endpoint,
-            $this->build_order_data(
-                $prd,
-                $usr,
-                $txn,
-                $sub,
-                $cpn,
-                $payment_method,
-                $ob_transactions,
-                $return_url
-            )
+        $order_data = $this->build_order_data(
+            $prd,
+            $usr,
+            $txn,
+            $sub,
+            $cpn,
+            $payment_method,
+            $ob_transactions,
+            $return_url
         );
 
-        // Extract the capture ID from the response if this is a payment.
-        if ($is_payment) {
-            $response_id = $response['capture_id'] ?? null;
+        try {
+            $response = $this->api_request('POST', $endpoint, $order_data);
+        } catch (MeprRemoteException $e) {
+            // Only a refusal (a 4xx answer) shows nothing was taken or set up. A 5xx can come from a
+            // proxy in front of the service while the service carries on and completes the request.
+            $status = $e->get_http_status();
 
-            if (empty($response_id)) {
-                throw new MeprGatewayException(__('Capture ID not found in response', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            if ($status >= 400 && $status < 500) {
+                throw $e;
             }
-        } else {
-            $response_id = '';
+
+            throw $this->unconfirmed_completion($type, $id, $e); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+        } catch (Exception $e) {
+            throw $this->unconfirmed_completion($type, $id, $e); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
         }
 
-        // Extract subscriptions and card details from the response.
-        $subscriptions = $response['subscriptions'] ?? [];
-        $card          = $response['card'] ?? [];
+        // The service has answered, so a failure from here on can follow a payment taken or a subscription created.
+        try {
+            // Extract the capture ID from the response if this is a payment.
+            if ($is_payment) {
+                $response_id = $response['capture_id'] ?? null;
 
-        // Handle transaction numbering and recording.
-        if ($order instanceof MeprOrder && count($ob_transactions)) {
-            // Multi-item purchase: use mi_ numbers for transactions and response ID for order.
-            $trans_num = sprintf('mi_%d_%s', $order->id, uniqid());
-
-            // Record the main transaction.
-            if ($prd->is_one_time_payment()) {
-                $this->record_one_time_payment($txn, $trans_num);
+                if (empty($response_id)) {
+                    throw new MeprGatewayException(wp_kses(__('Capture ID not found in response', 'memberpress'), []));
+                }
             } else {
-                if (!$sub instanceof MeprSubscription) {
-                    throw new MeprGatewayException(__('Subscription not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-                }
-
-                $subscr_id = $subscriptions[$sub->id] ?? null;
-                if (empty($subscr_id)) {
-                    throw new MeprGatewayException(__('Subscription not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-                }
-
-                $this->handle_subscription_capture($sub, $subscr_id, $card, $trans_num, (int) $order->id);
+                $response_id = '';
             }
 
-            // Process order bump transactions.
-            foreach ($ob_transactions as $ob_txn) {
-                $ob_trans_num = sprintf('mi_%d_%s', $order->id, uniqid());
-                $ob_product   = $ob_txn->product();
+            // Extract subscriptions and card details from the response.
+            $subscriptions = $response['subscriptions'] ?? [];
+            $card          = $response['card'] ?? [];
 
-                if (!$ob_product instanceof MeprProduct) {
-                    throw new MeprGatewayException(__('Product not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-                }
+            // Handle transaction numbering and recording.
+            if ($order instanceof MeprOrder && count($ob_transactions)) {
+                // Multi-item purchase: use mi_ numbers for transactions and response ID for order.
+                $trans_num = sprintf('mi_%d_%s', $order->id, uniqid());
 
-                if (!$ob_txn->is_payment_required()) {
-                    MeprTransaction::create_free_transaction($ob_txn, false, $ob_trans_num);
-                    continue;
-                }
-
-                if ($ob_product->is_one_time_payment()) {
-                    $this->record_one_time_payment($ob_txn, $ob_trans_num);
+                // Record the main transaction. A membership with nothing to pay (a
+                // coupon-zeroed recurring price) was requested as a one-time item,
+                // so the response carries no subscription for it: record it free.
+                if (!$txn->is_payment_required()) {
+                    MeprTransaction::create_free_transaction($txn, false, $trans_num);
+                } elseif ($prd->is_one_time_payment()) {
+                    $this->record_one_time_payment($txn, $trans_num);
                 } else {
-                    $ob_sub = $ob_txn->subscription();
-                    if (!$ob_sub instanceof MeprSubscription) {
-                        throw new MeprGatewayException(__('Subscription not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                    if (!$sub instanceof MeprSubscription) {
+                        throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
                     }
 
-                    $ob_subscr_id = $subscriptions[$ob_sub->id] ?? null;
-                    if (empty($ob_subscr_id)) {
-                        throw new MeprGatewayException(__('Subscription not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                    $subscr_id = $subscriptions[$sub->id] ?? null;
+                    if (empty($subscr_id)) {
+                        throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
                     }
 
-                    $this->handle_subscription_capture($ob_sub, $ob_subscr_id, $card, $ob_trans_num, (int) $order->id);
+                    $this->handle_subscription_capture($sub, $subscr_id, $card, $trans_num, (int) $order->id);
                 }
-            }
 
-            // Set the order trans_num to response ID if we have one.
-            if (!empty($response_id)) {
-                $order->trans_num = $response_id;
-            }
-            $order->status = MeprOrder::$complete_str;
-            $order->store();
-        } else {
-            // Single item purchase: use response ID directly for transaction.
-            if ($prd->is_one_time_payment()) {
-                $this->record_one_time_payment($txn, $response_id);
+                // Process order bump transactions.
+                foreach ($ob_transactions as $ob_txn) {
+                    $ob_trans_num = sprintf('mi_%d_%s', $order->id, uniqid());
+                    $ob_product   = $ob_txn->product();
+
+                    if (!$ob_product instanceof MeprProduct) {
+                        throw new MeprGatewayException(wp_kses(__('Product not found', 'memberpress'), []));
+                    }
+
+                    if (!$ob_txn->is_payment_required()) {
+                        MeprTransaction::create_free_transaction($ob_txn, false, $ob_trans_num);
+                        continue;
+                    }
+
+                    if ($ob_product->is_one_time_payment()) {
+                        $this->record_one_time_payment($ob_txn, $ob_trans_num);
+                    } else {
+                        $ob_sub = $ob_txn->subscription();
+                        if (!$ob_sub instanceof MeprSubscription) {
+                            throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
+                        }
+
+                        $ob_subscr_id = $subscriptions[$ob_sub->id] ?? null;
+                        if (empty($ob_subscr_id)) {
+                            throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
+                        }
+
+                        $this->handle_subscription_capture(
+                            $ob_sub,
+                            $ob_subscr_id,
+                            $card,
+                            $ob_trans_num,
+                            (int) $order->id
+                        );
+                    }
+                }
+
+                // Set the order trans_num to response ID if we have one.
+                if (!empty($response_id)) {
+                    $order->trans_num = $response_id;
+                }
+                $order->status = MeprOrder::$complete_str;
+                $order->store();
             } else {
-                if (!$sub instanceof MeprSubscription) {
-                    throw new MeprGatewayException(__('Subscription not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-                }
+                // Single item purchase: use response ID directly for transaction.
+                if ($prd->is_one_time_payment()) {
+                    $this->record_one_time_payment($txn, $response_id);
+                } else {
+                    if (!$sub instanceof MeprSubscription) {
+                        throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
+                    }
 
-                $subscr_id = $subscriptions[$sub->id] ?? null;
-                if (empty($subscr_id)) {
-                    throw new MeprGatewayException(__('Subscription not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-                }
+                    $subscr_id = $subscriptions[$sub->id] ?? null;
+                    if (empty($subscr_id)) {
+                        throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
+                    }
 
-                $this->handle_subscription_capture($sub, $subscr_id, $card, $response_id);
+                    $this->handle_subscription_capture($sub, $subscr_id, $card, $response_id);
+                }
             }
-        }
 
-        return $this->build_thank_you_url($prd, $txn, $sub);
+            return $this->build_thank_you_url($prd, $txn, $sub);
+        } catch (Exception $e) {
+            throw $this->unconfirmed_completion($type, $id, $e); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+        }
     }
     // phpcs:enable Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
+
+    /**
+     * Log a completion whose result could not be confirmed, and build the error the buyer sees.
+     *
+     * @param string    $type The transaction type: 'payment' or 'setup'.
+     * @param string    $id   The PayPal order ID or setup token ID.
+     * @param Exception $e    The failure that left the result unknown.
+     *
+     * @return MeprGatewayException The error reporting the payment or subscription as unconfirmed.
+     */
+    private function unconfirmed_completion(string $type, string $id, Exception $e): MeprGatewayException
+    {
+        MeprUtils::debug_log("PayPal Vaulting $type $id could not be confirmed.", [$e]);
+
+        return new MeprGatewayException(
+            $type === 'payment' ? self::payment_unconfirmed_message() : self::subscription_unconfirmed_message(),
+            0,
+            $e
+        );
+    }
 
     /**
      * Normalize the billing period from MemberPress format to PayPal API format.
@@ -1185,7 +1497,13 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         }
 
         if ($total > 0) {
-            $this->record_sub_payment($sub, $total, $trans_num, $card, $txn_expires_at_override, $order_id);
+            // The first-period payment records the allocation stamped on
+            // the confirmation row at submission, the figures every
+            // surface displayed, rather than re-deriving from the total.
+            $first_txn        = $sub->first_txn();
+            $amount_breakdown = $first_txn instanceof MeprTransaction ? $first_txn->amount_breakdown() : null;
+
+            $this->record_sub_payment($sub, $total, $trans_num, $card, $txn_expires_at_override, $order_id, $amount_breakdown);
         }
     }
 
@@ -1244,16 +1562,16 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         $sub = new MeprSubscription($subscription_id);
 
         if (!($sub->id > 0)) {
-            throw new MeprGatewayException(__('Subscription not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
         }
 
         if ($sub->status === MeprSubscription::$suspended_str) {
-            throw new MeprGatewayException(__('This subscription has already been paused.', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            throw new MeprGatewayException(wp_kses(__('This subscription has already been paused.', 'memberpress'), []));
         }
 
         if (!MeprUtils::is_mepr_admin() && $sub->in_free_trial()) {
             throw new MeprGatewayException(
-                __('Sorry, subscriptions cannot be paused during a free trial.', 'memberpress') // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                wp_kses(__('Sorry, subscriptions cannot be paused during a free trial.', 'memberpress'), [])
             );
         }
 
@@ -1280,21 +1598,102 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         $sub = new MeprSubscription($subscription_id);
 
         if (!($sub->id > 0)) {
-            throw new MeprGatewayException(__('Subscription not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
         }
 
         if ($sub->status === MeprSubscription::$active_str) {
-            throw new MeprGatewayException(__('This subscription has already been resumed.', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            throw new MeprGatewayException(
+                wp_kses(__('This subscription has already been resumed.', 'memberpress'), [])
+            );
         }
 
-        $this->api_request('POST', "api/v1/memberpress/paypal/subscriptions/$sub->subscr_id/resume");
+        $response = $this->api_request('POST', "api/v1/memberpress/paypal/subscriptions/$sub->subscr_id/resume");
 
         $sub->status = MeprSubscription::$active_str;
         $sub->store();
 
-        MeprUtils::send_resumed_sub_notices($sub);
+        MeprUtils::send_resumed_sub_notices($sub, $this->build_resume_event_args($response));
     }
     // phpcs:enable Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
+
+    /**
+     * Build the `subscription-resumed` event args from the resume API response.
+     *
+     * The Payments Service returns the subscription's `next_billing_at` as an
+     * ISO 8601 string. It is stored in the event args as a UTC MySQL datetime,
+     * so get_renewal_base_date() can anchor expiration calculations to the
+     * schedule the service actually bills on.
+     *
+     * @param array<string, mixed>|null $response The resume API response.
+     *
+     * @return array<string, string>|string The event args, or an empty string
+     *                                      if the date is unavailable.
+     */
+    protected function build_resume_event_args(?array $response)
+    {
+        if (empty($response['next_billing_at']) || !is_string($response['next_billing_at'])) {
+            return '';
+        }
+
+        try {
+            $date = new DateTimeImmutable($response['next_billing_at']);
+        } catch (Exception $e) {
+            MeprUtils::debug_log(
+                sprintf(
+                    'PayPal Vaulting resume returned an unparseable next_billing_at: %s',
+                    $response['next_billing_at']
+                )
+            );
+
+            return '';
+        }
+
+        return [
+            'next_billing_at' => $date->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s'),
+        ];
+    }
+
+    /**
+     * Get the renewal base date for a given subscription. This is the date
+     * MemberPress will use to calculate expiration dates.
+     *
+     * The Payments Service owns the billing schedule and re-anchors it when a
+     * subscription is resumed after its billing date. The resume event args
+     * store the service's `next_billing_at`, so expirations stay
+     * aligned with the day (and month, for yearly periods) the service
+     * actually charges. Events recorded without args fall back to the resume
+     * time itself, then to the subscription's creation date.
+     *
+     * @param MeprSubscription $sub The subscription.
+     *
+     * @return string The renewal base date.
+     */
+    public function get_renewal_base_date(MeprSubscription $sub): string
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $event = $wpdb->get_row(
+            $wpdb->prepare(
+                "SELECT e.created_at, e.args FROM $wpdb->mepr_events AS e WHERE e.event = 'subscription-resumed' AND e.evt_id_type = 'subscriptions' AND e.evt_id = %d ORDER BY e.created_at DESC LIMIT 1",
+                $sub->id
+            )
+        );
+
+        if (empty($event)) {
+            return parent::get_renewal_base_date($sub);
+        }
+
+        if (!empty($event->args)) {
+            $args = json_decode($event->args, true);
+
+            if (is_array($args) && !empty($args['next_billing_at']) && is_string($args['next_billing_at'])) {
+                return $args['next_billing_at'];
+            }
+        }
+
+        return $event->created_at;
+    }
 
     // phpcs:disable Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
     /**
@@ -1310,21 +1709,24 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         $sub = new MeprSubscription($subscription_id);
 
         if (!($sub->id > 0)) {
-            throw new MeprGatewayException(__('Subscription not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
         }
 
         if ($sub->status === MeprSubscription::$cancelled_str) {
-            throw new MeprGatewayException(__('This subscription has already been cancelled.', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            throw new MeprGatewayException(
+                wp_kses(__('This subscription has already been cancelled.', 'memberpress'), [])
+            );
         }
 
         if ($sub->status === MeprSubscription::$suspended_str) {
             throw new MeprGatewayException(
-                __('This subscription is paused. Please resume it before cancelling.', 'memberpress') // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                wp_kses(__('This subscription is paused. Please resume it before cancelling.', 'memberpress'), [])
             );
         }
 
         // If called from limit_payment_cycles, let it expire naturally in the Payments Service.
-        if (!isset($_REQUEST['expire'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- request callers verify a nonce; the flag is also set in-process.
+        if (!isset($_REQUEST['expire'])) {
             $this->api_request('POST', "api/v1/memberpress/paypal/subscriptions/$sub->subscr_id/cancel");
         }
 
@@ -1348,11 +1750,12 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         $sub->status = MeprSubscription::$cancelled_str;
         $sub->store();
 
-        if (isset($_REQUEST['expire'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- request callers verify a nonce; the flag is also set in-process.
+        if (isset($_REQUEST['expire'])) {
             $sub->limit_reached_actions();
         }
 
-        if (!isset($_REQUEST['silent']) || !sanitize_text_field(wp_unslash($_REQUEST['silent']))) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        if (!isset($_REQUEST['silent']) || !sanitize_text_field(wp_unslash($_REQUEST['silent']))) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- request callers verify a nonce; the flag is also set in-process.
             MeprUtils::send_cancelled_sub_notices($sub);
         }
     }
@@ -1376,11 +1779,13 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             true
         );
 
+        wp_enqueue_script('mepr-safe-message', MEPR_JS_URL . '/safe-message.js', [], MEPR_VERSION, false);
+
         // Enqueue custom PayPal Vaulting integration script.
         wp_enqueue_script(
             'mepr-paypal-vaulting',
             MEPR_GATEWAYS_URL . '/paypal-vaulting/paypal-vaulting.js',
-            ['jquery', 'paypal-js-loader'],
+            ['jquery', 'paypal-js-loader', 'mepr-safe-message'],
             MEPR_VERSION,
             true
         );
@@ -1415,12 +1820,32 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             'ajax_url'                 => admin_url('admin-ajax.php'),
             'userinfo'                 => $userinfo,
             'currency_code'            => strtoupper($options->currency_code),
-            'request_failed'           => __('Request failed', 'memberpress'),
-            'invalid_response'         => __('Invalid response', 'memberpress'),
+            'request_failed'           => __(
+                "We couldn't connect, so you haven't been charged. Please check your connection and try again.",
+                'memberpress'
+            ),
+            'invalid_response'         => __(
+                "Something went wrong and you haven't been charged. Please try again.",
+                'memberpress'
+            ),
+            'checkout_state_changed'   => __('Your order details have changed. Please review the updated total and try again.', 'memberpress'),
             'card_field_style'         => $this->get_card_field_style(),
             'card_fields_invalid'      => __('Please fill in all card fields correctly.', 'memberpress'),
             'card_payment_failed'      => __('Card payment failed. Please try again.', 'memberpress'),
+            'payment_failed'           => self::payment_failed_message(),
+            'payment_unconfirmed'      => self::payment_unconfirmed_message(),
+            'verification_incomplete'  => __(
+                "Card verification wasn't completed, so you haven't been charged. Please try again.",
+                'memberpress'
+            ),
+            'subscription_failed'      => self::subscription_failed_message(),
+            'subscription_unconfirmed' => self::subscription_unconfirmed_message(),
+            'update_failed'            => self::payment_method_update_failed_message(),
             'use_paypal_buttons'       => __('Please use one of the buttons above to pay via PayPal.', 'memberpress'),
+            'payment_methods_failed'   => __(
+                'Payment options could not be loaded. Please refresh the page and try again.',
+                'memberpress'
+            ),
             'apple_pay_total_label'    => __('Total', 'memberpress'),
             'google_pay_merchant_name' => MeprUtils::business_name('google_pay'),
             'button_height'            => (int) MeprHooks::apply_filters('mepr_paypal_vaulting_button_height', 45),
@@ -1478,17 +1903,24 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         }
 
         if (count($order_bumps)) {
-            echo MeprTransactionsHelper::get_invoice_order_bumps($txn, '', $order_bumps); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            echo wp_kses(
+                MeprTransactionsHelper::get_invoice_order_bumps($txn, '', $order_bumps),
+                MeprAppHelper::kses_form_tags()
+            );
         } else {
-            echo MeprTransactionsHelper::get_invoice($txn); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            echo wp_kses(MeprTransactionsHelper::get_invoice($txn), MeprAppHelper::kses_form_tags());
         }
 
         try {
-            $cpn                    = $txn->coupon();
-            $coupon_code            = $cpn instanceof MeprCoupon ? $cpn->post_title : '';
-            $order_bump_product_ids = isset($_GET['obs']) && is_array($_GET['obs']) ? $_GET['obs'] : []; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            $order_bump_product_ids = array_map('intval', $order_bump_product_ids);
-            $order_bump_products    = MeprCheckoutCtrl::get_order_bump_products($prd->ID, $order_bump_product_ids);
+            $cpn         = $txn->coupon();
+            $coupon_code = $cpn instanceof MeprCoupon ? $cpn->post_title : '';
+
+            // phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only parameter.
+            $order_bump_product_ids = isset($_GET['obs']) && is_array($_GET['obs'])
+                ? array_map('intval', $_GET['obs'])
+                : [];
+            // phpcs:enable WordPress.Security.NonceVerification.Recommended
+            $order_bump_products = MeprCheckoutCtrl::get_order_bump_products($prd->ID, $order_bump_product_ids);
 
             $sdk_options = $this->get_sdk_options(
                 $prd,
@@ -1511,9 +1943,9 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             <form method="post" class="mepr-paypal-vaulting-payment-form" data-type="payment">
                 <input type="hidden" name="mepr_process_payment_form" value="Y" />
                 <input type="hidden" name="mepr_transaction_id" value="<?php echo esc_attr($txn->id); ?>" />
+                <?php MeprTransactionsHelper::checkout_token_field($txn); ?>
                 <?php
-                // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-                echo $this->get_elements_html($sdk_options);
+                echo wp_kses($this->get_elements_html($sdk_options), MeprAppHelper::kses_form_tags());
                 ?>
                 <?php MeprHooks::do_action('mepr_render_order_bump_hidden_fields'); ?>
                 <div class="mepr_spacer">&nbsp;</div>
@@ -1567,13 +1999,15 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
     {
         try {
             if (!$product instanceof MeprProduct) {
-                throw new Exception(__('Product not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                throw new Exception(wp_kses(__('Product not found', 'memberpress'), []));
             }
 
             $user        = MeprUtils::is_user_logged_in() ? MeprUtils::get_currentuserinfo() : null;
-            $coupon_code = isset($_GET['coupon']) ? sanitize_text_field(wp_unslash($_GET['coupon'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            $cpn         = MeprCoupon::get_one_from_code($coupon_code);
-            $coupon_code = $cpn instanceof MeprCoupon ? $cpn->post_title : '';
+            $coupon_code = isset($_GET['coupon']) ? sanitize_text_field(wp_unslash($_GET['coupon'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only parameter.
+            $cpn         = $coupon_code !== ''
+                ? MeprHooks::apply_filters('mepr_coupon_from_code', false, $coupon_code)
+                : false;
+            $coupon_code = $cpn !== false ? $cpn->post_title : '';
 
             list($txn, $sub) = MeprCheckoutCtrl::prepare_transaction(
                 $product,
@@ -1584,7 +2018,13 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
                 false
             );
 
-            $sdk_options = $this->get_sdk_options($product, $txn, $sub, $coupon_code);
+            $sdk_options = $this->get_sdk_options(
+                $product,
+                $txn,
+                $sub,
+                $coupon_code,
+                MeprCheckoutCtrl::get_required_order_bump_products($product, $coupon_code)
+            );
         } catch (Exception $e) {
             MeprUtils::debug_log('[PayPal Vaulting] Exception during get_sdk_options: ' . $e->getMessage());
 
@@ -1618,52 +2058,30 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         // Initialize vault requirement.
         $vault = null;
 
-        // Calculate the initial amount based on the product type.
-        if ($prd->is_one_time_payment() || !$prd->is_payment_required($coupon_code)) {
-            $amount = $prd->is_payment_required($coupon_code) ? (float) $txn->total : 0.00;
-        } else {
+        if (!$prd->is_one_time_payment() && $prd->is_payment_required($coupon_code)) {
             if (!isset($sub) || !($sub instanceof MeprSubscription)) {
-                throw new Exception(__('Subscription not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                throw new Exception(wp_kses(__('Subscription not found', 'memberpress'), []));
             }
 
-            $amount = (float) ($sub->trial && $sub->trial_days > 0 ? $sub->trial_total : $sub->total);
-            $vault  = true;
+            $vault = true;
         }
 
-        // Add order bump amounts and check for recurring bumps.
-        $has_subscription_order_bump = false;
+        // Collect the order bumps and check for recurring bumps.
+        $order_bumps                 = MeprCheckoutCtrl::prepare_order_bumps($order_bump_products, $this->id, (int) $txn->user_id);
+        $has_subscription_order_bump = !empty(array_filter(array_column($order_bumps, 1)));
 
-        foreach ($order_bump_products as $product) {
-            list($transaction, $subscription) = MeprCheckoutCtrl::prepare_transaction(
-                $product,
-                0,
-                get_current_user_id(),
-                $this->id,
-                false,
-                false
-            );
-
-            if ($product->is_one_time_payment()) {
-                $amount += (float) $transaction->total;
-            } else {
-                if (!($subscription instanceof MeprSubscription)) {
-                    throw new Exception(__('Subscription not found', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-                }
-
-                if ($subscription->trial && $subscription->trial_days > 0) {
-                    $amount += (float) $subscription->trial_total;
-                } else {
-                    $amount += (float) $subscription->total;
-                }
-
-                $has_subscription_order_bump = true;
-                $vault = true;
-            }
+        if ($has_subscription_order_bump) {
+            $vault = true;
         }
+
+        // The SDK amount is the quote's total: the number the invoice
+        // renders and the order charges.
+        $quote  = (new MeprOrderQuoteBuilder())->build_preview_quote($txn, $sub, $order_bumps);
+        $amount = $quote instanceof MeprOrderQuote ? (float) $quote->totals['total'] : 0.00;
 
         // Build SDK options array.
         // Format amount as a string with correct decimal places (0 for zero-decimal currencies, 2 otherwise).
-        $options = ['amount' => number_format($amount, MeprUtils::is_zero_decimal_currency() ? 0 : 2, '.', '')];
+        $options = ['amount' => number_format($amount, self::is_zero_decimal_currency() ? 0 : 2, '.', '')];
 
         if ($amount > 0.00) {
             $options['intent'] = 'capture';
@@ -1679,7 +2097,7 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             $options['recurringPaymentRequest'] = MeprApplePayHelper::get_recurring_payment_request(
                 $prd,
                 $sub,
-                number_format((float) $sub->total, MeprUtils::is_zero_decimal_currency() ? 0 : 2, '.', '')
+                number_format((float) $sub->total, self::is_zero_decimal_currency() ? 0 : 2, '.', '')
             );
         }
 
@@ -1712,6 +2130,45 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
+     * Get the funding sources to render PayPal buttons for, in display order.
+     *
+     * The checkout renders a button per funding source this integration supports and the merchant
+     * has switched on, so a payment method PayPal adds to the SDK by itself never appears. Whether
+     * the order needs a vaulted payment method is decided in the browser, where the checkout total
+     * and its items can still change after the page has rendered.
+     *
+     * Apple Pay and Google Pay belong to their own SDK components and are drawn by
+     * `renderApplePayButton()` and `renderGooglePayButton()`, so they are not funding sources for
+     * this list.
+     *
+     * @return string[] The funding sources, in the order they are rendered.
+     */
+    protected function get_button_funding_sources(): array
+    {
+        $funding_sources = ['paypal'];
+
+        if ($this->settings->enable_paylater) {
+            $funding_sources[] = 'paylater';
+        }
+
+        if ($this->settings->enable_credit) {
+            $funding_sources[] = 'credit';
+        }
+
+        if ($this->settings->enable_venmo) {
+            $funding_sources[] = 'venmo';
+        }
+
+        // Card fields are the card path when they are available, so the button is the alternative
+        // to them rather than a companion.
+        if ($this->settings->enable_card && !$this->settings->enable_advanced_cards) {
+            $funding_sources[] = 'card';
+        }
+
+        return $funding_sources;
+    }
+
+    /**
      * Generates and returns the HTML structure for the PayPal Vaulting payment interface.
      *
      * @param  array $sdk_options Dynamic SDK options.
@@ -1721,6 +2178,10 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
     {
         $mepr_options = MeprOptions::fetch();
 
+        // These two lists tune what the SDK loads. What the buyer is actually offered is
+        // `get_button_funding_sources()`, which the container carries and the checkout renders one
+        // Buttons instance per entry from, so a funding source PayPal enables by itself gets no
+        // button regardless of whether it appears below.
         $enable_funding  = [];
         $disable_funding = [];
         $components      = [];
@@ -1808,15 +2269,22 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         // Generate namespace from config hash so identical configs share the same namespace and SDK instance.
         $paypal_config['dataNamespace'] = 'pp_' . $this->id . '_' . md5(wp_json_encode($paypal_config));
 
-        ob_start();
-        ?>
+        $elements_html = MeprView::capture(function () use (
+            $paypal_config,
+            $sdk_options,
+            $enable_paypal,
+            $mepr_options
+        ) {
+            ?>
         <div class="mepr-paypal-vaulting-elements"
             data-payment-method-id="<?php echo esc_attr($this->id); ?>"
             data-paypal-config="<?php echo esc_attr(wp_json_encode($paypal_config)); ?>"
             data-sdk-options="<?php echo esc_attr(wp_json_encode($sdk_options)); ?>"
         >
             <?php if ($enable_paypal) : ?>
-                <div class="mepr-paypal-vaulting-buttons"></div>
+                <div class="mepr-paypal-vaulting-buttons"
+                     data-funding-sources="<?php echo esc_attr(wp_json_encode($this->get_button_funding_sources())); ?>"
+                ></div>
             <?php endif; ?>
             <?php if ($this->settings->enable_paylater && $this->should_show_paylater_messages()) : ?>
                 <div class="mepr-paypal-paylater-message"
@@ -1844,8 +2312,10 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             <?php endif; ?>
             <div role="alert" class="mepr-paypal-vaulting-errors"></div>
         </div>
-        <?php
-        return ob_get_clean();
+            <?php
+        });
+
+        return $elements_html;
     }
 
     /**
@@ -1901,8 +2371,12 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
                 <div><strong><?php esc_html_e('Update your payment information below', 'memberpress'); ?></strong></div>
                 <br/>
                 <?php
-                // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-                echo $this->get_elements_html(['amount' => MeprUtils::is_zero_decimal_currency() ? '0' : '0.00']);
+                // Saving a payment method for future billing is all this form does, so it has
+                // nothing to capture: the zero amount puts it on the setup-token flow.
+                echo wp_kses(
+                    $this->get_elements_html(['amount' => self::is_zero_decimal_currency() ? '0' : '0.00']),
+                    MeprAppHelper::kses_form_tags()
+                );
                 ?>
                 <div class="mepr_spacer">&nbsp;</div>
                 <input type="submit" class="mepr-submit" value="<?php echo esc_attr(_x('Submit', 'ui', 'memberpress')); ?>" />
@@ -1945,11 +2419,13 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
     public function process_update_account_form_ajax(MeprSubscription $sub)
     {
         try {
-            // Extract the payment method from the request.
-            $payment_method = sanitize_text_field(wp_unslash($_POST['mepr_paypal_payment_method'] ?? ''));
+            // Resolve the payment method from the request, which is forwarded to the setup token.
+            $payment_method = self::resolve_payment_method(
+                sanitize_text_field(wp_unslash($_POST['mepr_paypal_payment_method'] ?? ''))
+            );
 
-            if (empty($payment_method)) {
-                wp_send_json_error(__('Bad request', 'memberpress'));
+            if ($payment_method === null) {
+                wp_send_json_error(__('Invalid payment method selected.', 'memberpress'));
             }
 
             // Validate and format return URL.
@@ -1957,17 +2433,17 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             $return_url  = $this->validate_and_format_return_url($current_url, $payment_method);
 
             // Build request data for account setup token.
-            $request_data = [
+            $request_data = array_merge([
                 'payment_method' => $payment_method,
                 'return_url'     => $return_url,
                 'cancel_url'     => $return_url, // Use same URL for cancel.
-            ];
+            ], $this->customer_name_fields($sub->user()));
 
             // Create a setup token via the API.
             $data = $this->api_request('POST', 'api/v1/memberpress/paypal/account-setup-tokens', $request_data);
 
-            // Return the setup token ID to the JavaScript.
-            wp_send_json_success($data['id']);
+            // Return the setup token ID in the object shape the JavaScript expects.
+            wp_send_json_success(['id' => $data['id']]);
         } catch (MeprGatewayException $e) {
             // Gateway exceptions have user-facing messages.
             wp_send_json_error($e->getMessage());
@@ -2038,23 +2514,7 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         }
 
         try {
-            $secret = get_option('mepr_authenticator_secret_token');
-
-            if (empty($secret)) {
-                throw new MeprGatewayException('Missing secret token');
-            }
-
-            $signature = MeprUtils::get_http_header('Signature');
-
-            if (empty($signature)) {
-                throw new MeprGatewayException('Missing signature header');
-            }
-
-            $computed_signature = hash_hmac('sha256', $body, $secret);
-
-            if (!hash_equals($computed_signature, $signature)) {
-                throw new MeprGatewayException('Invalid signature');
-            }
+            MeprAuthenticatorCtrl::verify_service_signature($body, (string) MeprUtils::get_http_header('Signature'));
 
             // Ignore sandbox webhooks unless the gateway is in test mode.
             $webhook_environment = $payload['data']['environment'] ?? '';
@@ -2245,20 +2705,16 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
     /**
      * Check if the current currency is zero-decimal for PayPal.
      *
-     * PayPal treats TWD as zero-decimal, in addition to the base currencies.
+     * This gateway does not extend MeprBasePayPalGateway, so the PayPal set is reused
+     * from there rather than duplicated.
+     *
+     * @see MeprBasePayPalGateway::is_zero_decimal_currency()
      *
      * @return boolean True if zero-decimal currency.
      */
     public static function is_zero_decimal_currency(): bool
     {
-        $mepr_options = MeprOptions::fetch();
-
-        // PayPal additionally treats TWD as zero-decimal (per PayPal docs).
-        if ($mepr_options->currency_code === 'TWD') {
-            return true;
-        }
-
-        return MeprUtils::is_zero_decimal_currency();
+        return MeprBasePayPalGateway::is_zero_decimal_currency();
     }
 
     /**

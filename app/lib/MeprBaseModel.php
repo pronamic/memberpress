@@ -272,7 +272,7 @@ abstract class MeprBaseModel
                     $value = (bool)$value;
                 } elseif (is_float($defaults[$key])) {
                     $value = (float)$value;
-                } elseif (is_integer($defaults[$key])) {
+                } elseif (is_int($defaults[$key])) {
                     $value = (int)$value;
                 }
             }

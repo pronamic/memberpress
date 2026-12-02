@@ -179,10 +179,10 @@ class MeprSubscriptionsTable extends WP_List_Table
     public function extra_tablenav($which)
     {
         if ($which === 'top') {
-            $member       = (isset($_GET['member']) && !empty($_GET['member'])) ? '&member=' . urlencode(sanitize_text_field(wp_unslash($_GET['member']))) : '';
-            $search       = (isset($_GET['search']) && !empty($_GET['search'])) ? '&search=' . urlencode(sanitize_text_field(wp_unslash($_GET['search']))) : '';
-            $search_field = (isset($_GET['search-field']) && !empty($_GET['search-field'])) ? '&search-field=' . sanitize_text_field(wp_unslash($_GET['search-field'])) : '';
-            $perpage      = (isset($_GET['perpage']) && !empty($_GET['perpage'])) ? '&perpage=' . intval(wp_unslash($_GET['perpage'])) : '';
+            $member       = MeprAppCtrl::get_param('member') ? '&member=' . urlencode(MeprAppCtrl::get_param('member')) : '';
+            $search       = MeprAppCtrl::get_param('search') ? '&search=' . urlencode(MeprAppCtrl::get_param('search')) : '';
+            $search_field = MeprAppCtrl::get_param('search-field') ? '&search-field=' . urlencode(MeprAppCtrl::get_param('search-field')) : '';
+            $perpage      = MeprAppCtrl::get_param('perpage') ? '&perpage=' . intval(MeprAppCtrl::get_param('perpage')) : '';
 
             if ($this->lifetime) {
                 $search_cols = $this->_non_recurring_searchable;
@@ -259,6 +259,10 @@ class MeprSubscriptionsTable extends WP_List_Table
         $user_id = get_current_user_id();
         $screen  = get_current_screen();
 
+        // The column headers' sortable columns, so orderby accepts what the headers link to.
+        $sortable = $this->_screen ? $this->get_column_info()[2] : $this->get_sortable_columns();
+        $params   = MeprUtils::list_table_params($sortable, 'ID');
+
         if (isset($screen) && is_object($screen)) {
             $option = $screen->get_option('per_page', 'option');
 
@@ -266,17 +270,17 @@ class MeprSubscriptionsTable extends WP_List_Table
             $perpage = !empty($perpage) && !is_array($perpage) ? $perpage : 10;
 
             // Specifically for the CSV export to work properly.
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotValidatedNotSanitized
-            $_SERVER['QUERY_STRING'] = ( empty($_SERVER['QUERY_STRING']) ? '?' : "{$_SERVER['QUERY_STRING']}&" ) . "perpage={$perpage}";
+            $query_string            = MeprUtils::sanitized_query_string();
+            $_SERVER['QUERY_STRING'] = ( empty($query_string) ? '?' : "{$query_string}&" ) . "perpage={$perpage}";
         } else {
-            $perpage = !empty($_GET['perpage']) ? esc_sql(intval(wp_unslash($_GET['perpage']))) : 10;
+            $perpage = $params['perpage'];
         }
 
-        $orderby                    = !empty($_GET['orderby']) ? esc_sql(sanitize_text_field(wp_unslash($_GET['orderby']))) : 'ID';
-        $order                      = !empty($_GET['order'])   ? esc_sql(sanitize_text_field(wp_unslash($_GET['order'])))   : 'DESC';
-        $paged                      = !empty($_GET['paged'])   ? esc_sql(max(1, intval(wp_unslash($_GET['paged']))))        : 1;
-        $search                     = !empty($_GET['search'])  ? esc_sql(sanitize_text_field(wp_unslash($_GET['search'])))  : '';
-        $search_field               = !empty($_GET['search-field']) ? esc_sql(sanitize_text_field(wp_unslash($_GET['search-field'])))  : 'any';
+        $orderby                    = $params['orderby'];
+        $order                      = $params['order'];
+        $paged                      = $params['paged'];
+        $search                     = $params['search'];
+        $search_field               = $params['search-field'];
         $non_recurring_search_field = isset($this->non_recurring_db_search_cols[$search_field]) ? $this->non_recurring_db_search_cols[$search_field] : 'any';
         $recurring_search_field     = isset($this->recurring_db_search_cols[$search_field]) ? $this->recurring_db_search_cols[$search_field] : 'any';
 

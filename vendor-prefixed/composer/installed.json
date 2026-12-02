@@ -1,0 +1,560 @@
+{
+    "packages": [
+        {
+            "name": "caseproof/ground-level-container",
+            "version": "9.2.0",
+            "version_normalized": "9.2.0.0",
+            "source": {
+                "type": "git",
+                "url": "git@github.com:caseproof/ground-level-container.git",
+                "reference": "7458f9851de5e35a00234bf599180d9a03a2525c"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/caseproof/ground-level-container/zipball/7458f9851de5e35a00234bf599180d9a03a2525c",
+                "reference": "7458f9851de5e35a00234bf599180d9a03a2525c",
+                "shasum": ""
+            },
+            "require": {
+                "php": ">=7.4",
+                "psr/container": "^2.0.1||^2.0.2"
+            },
+            "provide": {
+                "psr/container-implementation": "2.0"
+            },
+            "time": "2026-07-15T17:07:11+00:00",
+            "type": "library",
+            "installation-source": "dist",
+            "autoload": {
+                "psr-4": {
+                    "MemberPress\\GroundLevel\\Container\\": ""
+                }
+            },
+            "license": [
+                "GPL-3.0"
+            ],
+            "authors": [
+                {
+                    "name": "Team Caseproof",
+                    "email": "developers@caseproof.com"
+                }
+            ],
+            "description": "The GroundLevel Container package.",
+            "support": {
+                "source": "https://github.com/caseproof/ground-level-container/tree/9.4.1"
+            },
+            "install-path": "../caseproof/ground-level-container"
+        },
+        {
+            "name": "caseproof/ground-level-in-product-notifications",
+            "version": "9.2.0",
+            "version_normalized": "9.2.0.0",
+            "source": {
+                "type": "git",
+                "url": "git@github.com:caseproof/ground-level-in-product-notifications.git",
+                "reference": "52f3cf9eca037c46d1d48890e0a4aa847089199d"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/caseproof/ground-level-in-product-notifications/zipball/52f3cf9eca037c46d1d48890e0a4aa847089199d",
+                "reference": "52f3cf9eca037c46d1d48890e0a4aa847089199d",
+                "shasum": ""
+            },
+            "require": {
+                "caseproof/ground-level-container": "^9.2.0",
+                "caseproof/ground-level-mothership": "^9.2.0",
+                "caseproof/ground-level-support": "^9.2.0",
+                "php": ">=7.4"
+            },
+            "time": "2026-10-06T21:11:51+00:00",
+            "type": "library",
+            "installation-source": "dist",
+            "autoload": {
+                "psr-4": {
+                    "MemberPress\\GroundLevel\\InProductNotifications\\": ""
+                }
+            },
+            "license": [
+                "GPL-3.0"
+            ],
+            "authors": [
+                {
+                    "name": "Team Caseproof",
+                    "email": "developers@caseproof.com"
+                }
+            ],
+            "description": "The GroundLevel In-Product Notifications package.",
+            "support": {
+                "source": "https://github.com/caseproof/ground-level-in-product-notifications/tree/9.2.0"
+            },
+            "install-path": "../caseproof/ground-level-in-product-notifications"
+        },
+        {
+            "name": "caseproof/ground-level-insights",
+            "version": "9.2.0",
+            "version_normalized": "9.2.0.0",
+            "source": {
+                "type": "git",
+                "url": "git@github.com:caseproof/ground-level-insights.git",
+                "reference": "4f44d33d47d48ee9396a940f8f81f0d0523641df"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/caseproof/ground-level-insights/zipball/4f44d33d47d48ee9396a940f8f81f0d0523641df",
+                "reference": "4f44d33d47d48ee9396a940f8f81f0d0523641df",
+                "shasum": ""
+            },
+            "require": {
+                "caseproof/ground-level-container": "^9.2.0",
+                "caseproof/ground-level-in-product-notifications": "^9.2.0",
+                "caseproof/ground-level-mothership": "^9.2.0",
+                "caseproof/ground-level-support": "^9.2.0",
+                "php": ">=7.4"
+            },
+            "time": "2026-10-06T21:11:51+00:00",
+            "type": "library",
+            "installation-source": "dist",
+            "autoload": {
+                "psr-4": {
+                    "MemberPress\\GroundLevel\\Insights\\": ""
+                }
+            },
+            "license": [
+                "GPL-3.0"
+            ],
+            "authors": [
+                {
+                    "name": "Team Caseproof",
+                    "email": "developers@caseproof.com"
+                }
+            ],
+            "description": "The GroundLevel Insights package.",
+            "support": {
+                "source": "https://github.com/caseproof/ground-level-insights/tree/9.2.0"
+            },
+            "install-path": "../caseproof/ground-level-insights"
+        },
+        {
+            "name": "caseproof/ground-level-mothership",
+            "version": "9.2.0",
+            "version_normalized": "9.2.0.0",
+            "source": {
+                "type": "git",
+                "url": "git@github.com:caseproof/ground-level-mothership.git",
+                "reference": "1b5fd63ea983aafc5270620fc1b03e663f8b0983"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/caseproof/ground-level-mothership/zipball/1b5fd63ea983aafc5270620fc1b03e663f8b0983",
+                "reference": "1b5fd63ea983aafc5270620fc1b03e663f8b0983",
+                "shasum": ""
+            },
+            "require": {
+                "caseproof/ground-level-container": "^9.2.0",
+                "caseproof/ground-level-support": "^9.2.0",
+                "php": ">=7.4"
+            },
+            "time": "2026-10-06T21:11:51+00:00",
+            "type": "library",
+            "installation-source": "dist",
+            "autoload": {
+                "psr-4": {
+                    "MemberPress\\GroundLevel\\Mothership\\": ""
+                }
+            },
+            "license": [
+                "GPL-3.0"
+            ],
+            "authors": [
+                {
+                    "name": "Team Caseproof",
+                    "email": "developers@caseproof.com"
+                }
+            ],
+            "description": "The GroundLevel Mothership package.",
+            "support": {
+                "source": "https://github.com/caseproof/ground-level-mothership/tree/9.2.0"
+            },
+            "install-path": "../caseproof/ground-level-mothership"
+        },
+        {
+            "name": "caseproof/ground-level-package",
+            "version": "9.2.0",
+            "version_normalized": "9.2.0.0",
+            "source": {
+                "type": "git",
+                "url": "git@github.com:caseproof/ground-level-package.git",
+                "reference": "686d0d4a4730332450e9c61cff1405988c071628"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/caseproof/ground-level-package/zipball/686d0d4a4730332450e9c61cff1405988c071628",
+                "reference": "686d0d4a4730332450e9c61cff1405988c071628",
+                "shasum": ""
+            },
+            "require": {
+                "caseproof/ground-level-container": "^9.2.0",
+                "caseproof/ground-level-support": "^9.2.0",
+                "php": ">=7.4"
+            },
+            "time": "2026-10-06T21:11:51+00:00",
+            "type": "library",
+            "installation-source": "dist",
+            "autoload": {
+                "psr-4": {
+                    "MemberPress\\GroundLevel\\Package\\": ""
+                }
+            },
+            "license": [
+                "GPL-3.0"
+            ],
+            "authors": [
+                {
+                    "name": "Team Caseproof",
+                    "email": "developers@caseproof.com"
+                }
+            ],
+            "description": "The GroundLevel Package package.",
+            "support": {
+                "source": "https://github.com/caseproof/ground-level-package/tree/9.2.0"
+            },
+            "install-path": "../caseproof/ground-level-package"
+        },
+        {
+            "name": "caseproof/ground-level-support",
+            "version": "9.2.0",
+            "version_normalized": "9.2.0.0",
+            "source": {
+                "type": "git",
+                "url": "git@github.com:caseproof/ground-level-support.git",
+                "reference": "d5d378031bf2bd1c8af89979c734b88a59e161c3"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/caseproof/ground-level-support/zipball/d5d378031bf2bd1c8af89979c734b88a59e161c3",
+                "reference": "d5d378031bf2bd1c8af89979c734b88a59e161c3",
+                "shasum": ""
+            },
+            "require": {
+                "php": ">=7.4"
+            },
+            "time": "2026-08-12T14:07:19+00:00",
+            "type": "library",
+            "installation-source": "dist",
+            "autoload": {
+                "psr-4": {
+                    "MemberPress\\GroundLevel\\Support\\": ""
+                }
+            },
+            "license": [
+                "GPL-3.0"
+            ],
+            "authors": [
+                {
+                    "name": "Team Caseproof",
+                    "email": "development@caseproof.com"
+                }
+            ],
+            "description": "The GroundLevel Support package.",
+            "support": {
+                "source": "https://github.com/caseproof/ground-level-support/tree/9.4.1"
+            },
+            "install-path": "../caseproof/ground-level-support"
+        },
+        {
+            "name": "caseproof/growth-tools",
+            "version": "1.6.0",
+            "version_normalized": "1.6.0.0",
+            "source": {
+                "type": "git",
+                "url": "git@github.com:caseproof/growth-tools.git",
+                "reference": "2c86e23b4333e518a30bec94ab02d0d049680da0"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/caseproof/growth-tools/zipball/2c86e23b4333e518a30bec94ab02d0d049680da0",
+                "reference": "2c86e23b4333e518a30bec94ab02d0d049680da0",
+                "shasum": ""
+            },
+            "require-dev": {
+                "caseproof/coding-standards-php": "^0.6.4",
+                "caseproof/ground-level-console": "^0.20.0",
+                "caseproof/ground-level-php-tests": "^0.8.2",
+                "dealerdirect/phpcodesniffer-composer-installer": "^1.0",
+                "marcocesarato/php-conventional-changelog": "^1.17"
+            },
+            "suggest": {
+                "caseproof/ground-level-console": "A simple command line interface (CLI) based on the Symfony Console Component"
+            },
+            "time": "2026-01-15T11:53:05+00:00",
+            "bin": [
+                "bin/cspf-gt-i18n-replace"
+            ],
+            "type": "wordpress-plugin",
+            "installation-source": "dist",
+            "autoload": {
+                "psr-4": {
+                    "MemberPress\\Caseproof\\GrowthTools\\": "src/"
+                },
+                "files": [
+                    "src/functions.php"
+                ]
+            },
+            "autoload-dev": {
+                "psr-4": {
+                    "Caseproof\\GrowthTools\\Tests\\": "./tests"
+                }
+            },
+            "archive": {
+                "exclude": [
+                    "src/js",
+                    "src/styles",
+                    "tests",
+                    "public",
+                    "package.json",
+                    "package-lock.json",
+                    "phpunit.xml.dist",
+                    "*.config.js",
+                    "README.md"
+                ]
+            },
+            "scripts": {
+                "cs-check": [
+                    "./vendor/bin/phpcs"
+                ],
+                "ch-check-errors": [
+                    "@cs-check --error-severity=1 --warning-severity=6"
+                ],
+                "cs-fix": [
+                    "./vendor/bin/phpcbf"
+                ],
+                "install:wp": [
+                    "@tests-php install-wp"
+                ],
+                "tests-php": [
+                    "./vendor/bin/cspf-tests-php"
+                ],
+                "test": [
+                    "./vendor/bin/phpunit"
+                ],
+                "ground-level": [
+                    "./vendor/bin/ground-level"
+                ]
+            },
+            "license": [
+                "GPL-3.0"
+            ],
+            "authors": [
+                {
+                    "name": "Team Caseproof",
+                    "email": "developers@caseproof.com"
+                }
+            ],
+            "description": "Feature plugin to provide Growth Tools to Caseproof distributed plugins.",
+            "support": {
+                "source": "https://github.com/caseproof/growth-tools/tree/1.6.0",
+                "issues": "https://github.com/caseproof/growth-tools/issues"
+            },
+            "install-path": "../caseproof/growth-tools"
+        },
+        {
+            "name": "lcobucci/clock",
+            "version": "2.0.0",
+            "version_normalized": "2.0.0.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/lcobucci/clock.git",
+                "reference": "353d83fe2e6ae95745b16b3d911813df6a05bfb3"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/lcobucci/clock/zipball/353d83fe2e6ae95745b16b3d911813df6a05bfb3",
+                "reference": "353d83fe2e6ae95745b16b3d911813df6a05bfb3",
+                "shasum": ""
+            },
+            "require": {
+                "php": "^7.4 || ^8.0"
+            },
+            "require-dev": {
+                "infection/infection": "^0.17",
+                "lcobucci/coding-standard": "^6.0",
+                "phpstan/extension-installer": "^1.0",
+                "phpstan/phpstan": "^0.12",
+                "phpstan/phpstan-deprecation-rules": "^0.12",
+                "phpstan/phpstan-phpunit": "^0.12",
+                "phpstan/phpstan-strict-rules": "^0.12",
+                "phpunit/php-code-coverage": "9.1.4",
+                "phpunit/phpunit": "9.3.7"
+            },
+            "time": "2020-08-27T18:56:02+00:00",
+            "type": "library",
+            "installation-source": "dist",
+            "autoload": {
+                "psr-4": {
+                    "MemberPress\\Lcobucci\\Clock\\": "src"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "Luís Cobucci",
+                    "email": "lcobucci@gmail.com"
+                }
+            ],
+            "description": "Yet another clock abstraction",
+            "support": {
+                "issues": "https://github.com/lcobucci/clock/issues",
+                "source": "https://github.com/lcobucci/clock/tree/2.0.x"
+            },
+            "funding": [
+                {
+                    "url": "https://github.com/lcobucci",
+                    "type": "github"
+                },
+                {
+                    "url": "https://www.patreon.com/lcobucci",
+                    "type": "patreon"
+                }
+            ],
+            "install-path": "../lcobucci/clock"
+        },
+        {
+            "name": "lcobucci/jwt",
+            "version": "4.3.0",
+            "version_normalized": "4.3.0.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/lcobucci/jwt.git",
+                "reference": "4d7de2fe0d51a96418c0d04004986e410e87f6b4"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/lcobucci/jwt/zipball/4d7de2fe0d51a96418c0d04004986e410e87f6b4",
+                "reference": "4d7de2fe0d51a96418c0d04004986e410e87f6b4",
+                "shasum": ""
+            },
+            "require": {
+                "ext-hash": "*",
+                "ext-json": "*",
+                "ext-mbstring": "*",
+                "ext-openssl": "*",
+                "ext-sodium": "*",
+                "lcobucci/clock": "^2.0 || ^3.0",
+                "php": "^7.4 || ^8.0"
+            },
+            "require-dev": {
+                "infection/infection": "^0.21",
+                "lcobucci/coding-standard": "^6.0",
+                "mikey179/vfsstream": "^1.6.7",
+                "phpbench/phpbench": "^1.2",
+                "phpstan/extension-installer": "^1.0",
+                "phpstan/phpstan": "^1.4",
+                "phpstan/phpstan-deprecation-rules": "^1.0",
+                "phpstan/phpstan-phpunit": "^1.0",
+                "phpstan/phpstan-strict-rules": "^1.0",
+                "phpunit/php-invoker": "^3.1",
+                "phpunit/phpunit": "^9.5"
+            },
+            "time": "2023-01-02T13:28:00+00:00",
+            "type": "library",
+            "installation-source": "dist",
+            "autoload": {
+                "psr-4": {
+                    "MemberPress\\Lcobucci\\JWT\\": "src"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "BSD-3-Clause"
+            ],
+            "authors": [
+                {
+                    "name": "Luís Cobucci",
+                    "email": "lcobucci@gmail.com",
+                    "role": "Developer"
+                }
+            ],
+            "description": "A simple library to work with JSON Web Token and JSON Web Signature",
+            "keywords": [
+                "JWS",
+                "jwt"
+            ],
+            "support": {
+                "issues": "https://github.com/lcobucci/jwt/issues",
+                "source": "https://github.com/lcobucci/jwt/tree/4.3.0"
+            },
+            "funding": [
+                {
+                    "url": "https://github.com/lcobucci",
+                    "type": "github"
+                },
+                {
+                    "url": "https://www.patreon.com/lcobucci",
+                    "type": "patreon"
+                }
+            ],
+            "install-path": "../lcobucci/jwt"
+        },
+        {
+            "name": "psr/container",
+            "version": "2.0.2",
+            "version_normalized": "2.0.2.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/php-fig/container.git",
+                "reference": "c71ecc56dfe541dbd90c5360474fbc405f8d5963"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/php-fig/container/zipball/c71ecc56dfe541dbd90c5360474fbc405f8d5963",
+                "reference": "c71ecc56dfe541dbd90c5360474fbc405f8d5963",
+                "shasum": ""
+            },
+            "require": {
+                "php": ">=7.4.0"
+            },
+            "time": "2021-11-05T16:47:00+00:00",
+            "type": "library",
+            "extra": {
+                "branch-alias": {
+                    "dev-master": "2.0.x-dev"
+                }
+            },
+            "installation-source": "dist",
+            "autoload": {
+                "psr-4": {
+                    "MemberPress\\Psr\\Container\\": "src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "PHP-FIG",
+                    "homepage": "https://www.php-fig.org/"
+                }
+            ],
+            "description": "Common Container Interface (PHP FIG PSR-11)",
+            "homepage": "https://github.com/php-fig/container",
+            "keywords": [
+                "PSR-11",
+                "container",
+                "container-interface",
+                "container-interop",
+                "psr"
+            ],
+            "support": {
+                "issues": "https://github.com/php-fig/container/issues",
+                "source": "https://github.com/php-fig/container/tree/2.0.2"
+            },
+            "install-path": "../psr/container"
+        }
+    ],
+    "dev": false,
+    "dev-package-names": []
+}

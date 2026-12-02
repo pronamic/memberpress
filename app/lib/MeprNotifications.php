@@ -1,5 +1,6 @@
 <?php
 
+use MemberPress\GroundLevel\Container\Concerns\InjectsDependencies;
 use MemberPress\GroundLevel\InProductNotifications\Services\Retriever as IPNRetrieverService;
 use MemberPress\GroundLevel\InProductNotifications\Services\Store;
 use MemberPress\GroundLevel\InProductNotifications\Services\View as IPNViewService;
@@ -16,9 +17,29 @@ if (!defined('ABSPATH')) {
  * Includes:
  *     Notifications from our remote feed
  *     Plugin-related notifications (e.g. recent sales performances)
+ *
+ * @property IPNRetrieverService $ipn_retriever
+ * @property Products            $products
+ * @property Store               $ipn_store
+ * @property IPNViewService      $ipn_view
  */
+#[AllowDynamicProperties]
 class MeprNotifications
 {
+    use InjectsDependencies;
+
+    /**
+     * Defines the dependencies to be injected.
+     */
+    protected function inject(): array
+    {
+        return [
+            'ipn_retriever' => IPNRetrieverService::class,
+            'products'      => Products::class,
+            'ipn_store'     => Store::class,
+            'ipn_view'      => IPNViewService::class,
+        ];
+    }
     /**
      * Source of notifications content.
      *
@@ -103,8 +124,7 @@ class MeprNotifications
     public function schedule_fetch()
     {
         _deprecated_function(__METHOD__, '1.11.36');
-        MeprGrdLvlCtrl::init(true);
-        MeprGrdLvlCtrl::getContainer()->get(IPNRetrieverService::class)->schedule();
+        $this->ipn_retriever->schedule();
     }
 
     /**
@@ -117,8 +137,8 @@ class MeprNotifications
     public function fetch_feed()
     {
         _deprecated_function(__METHOD__, '1.11.36');
-        $req = Products::getNotifications(MEPR_EDITION);
-        return $req->isSuccess() ? $req->notifications : [];
+        $res = $this->products->getNotifications(MEPR_EDITION);
+        return $res->isSuccess() ? $res->getData('notifications', []) : [];
     }
 
     /**
@@ -199,10 +219,7 @@ class MeprNotifications
     public function get_count()
     {
         _deprecated_function(__METHOD__, '1.11.36');
-        MeprGrdLvlCtrl::init(true);
-        return count(
-            MeprGrdLvlCtrl::getContainer()->get(Store::class)->fetch()->notifications()
-        );
+        return count($this->ipn_store->fetch()->notifications());
     }
 
     /**
@@ -217,10 +234,7 @@ class MeprNotifications
             return;
         }
 
-        MeprGrdLvlCtrl::init(true);
-
-        /** @var \MemberPress\GroundLevel\InProductNotifications\Services\Store $store */ // phpcs:ignore
-        $store = MeprGrdLvlCtrl::getContainer()->get(Store::class)->fetch();
+        $store = $this->ipn_store->fetch();
 
         $btns = [];
         foreach ($notification['buttons'] as $type => $data) {
@@ -254,8 +268,7 @@ class MeprNotifications
     public function update()
     {
         _deprecated_function(__METHOD__, '1.11.36');
-        MeprGrdLvlCtrl::init(true);
-        MeprGrdLvlCtrl::getContainer()->get(IPNRetrieverService::class)->performEvent();
+        $this->ipn_retriever->performEvent();
     }
 
     /**
@@ -277,7 +290,7 @@ class MeprNotifications
     {
         _deprecated_function(__METHOD__, '1.11.36');
         if (self::has_access()) {
-            MeprGrdLvlCtrl::getContainer()->get(IPNViewService::class)->appendCountToMainMenuItem();
+            $this->ipn_view->appendCountToMainMenuItem();
         }
     }
 
@@ -290,7 +303,7 @@ class MeprNotifications
     {
         _deprecated_function(__METHOD__, '1.11.36');
         if (self::has_access()) {
-            MeprGrdLvlCtrl::getContainer()->get(IPNViewService::class)->render();
+            $this->ipn_view->render();
         }
     }
 
@@ -311,9 +324,7 @@ class MeprNotifications
      */
     public function dismiss_events($type)
     {
-        MeprGrdLvlCtrl::init(true);
-        /** @var \MemberPress\GroundLevel\InProductNotifications\Services\Store $store */ // phpcs:ignore
-        $store   = MeprGrdLvlCtrl::getContainer()->get(Store::class)->fetch();
+        $store   = $this->ipn_store->fetch();
         $persist = false;
         foreach ($store->notifications(false) as $notification) {
             if (str_starts_with($notification->id, $type . '_event_')) {

@@ -12,23 +12,23 @@ if (!defined('ABSPATH')) {
 $active_tab = $active_tab ?? 'dashboard';
 
 $mepr_nav_tabs = [
-    'dashboard' => [
+    'dashboard'     => [
         'label' => __('Dashboard', 'memberpress'),
         'url'   => admin_url('admin.php?page=memberpress-dashboard'),
     ],
-    'memberships' => [
-        'label' => __('Memberships', 'memberpress'),
+    'memberships'   => [
+        'label' => __('Products', 'memberpress'),
         'url'   => admin_url('edit.php?post_type=memberpressproduct'),
     ],
     'subscriptions' => [
         'label' => __('Subscriptions', 'memberpress'),
         'url'   => admin_url('admin.php?page=memberpress-subscriptions'),
     ],
-    'transactions' => [
+    'transactions'  => [
         'label' => __('Transactions', 'memberpress'),
         'url'   => admin_url('admin.php?page=memberpress-trans'),
     ],
-    'reports' => [
+    'reports'       => [
         'label' => __('Reports', 'memberpress'),
         'url'   => admin_url('admin.php?page=memberpress-reports'),
     ],

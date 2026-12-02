@@ -24,8 +24,7 @@ class MeprOnboardingBrandCtrl extends MeprBaseCtrl
         add_filter('mepr_onboarding_cta_url', [$this, 'onboarding_cta_url']);
         add_filter('mepr_is_onboarding_page', [$this, 'is_onboarding_page']);
         add_filter('mepr_onboarding_admin_page_slug', [$this, 'onboarding_admin_page_slug']);
-        add_filter('mepr_onboarding_payment_gateway_redirect_url', [$this, 'onboarding_payment_gateway_redirect_url']);
-        add_filter('mepr_onboarding_payment_gateway_option', [$this, 'onboarding_payment_gateway_option']);
+        add_filter('mepr_onboarding_payment_gateway_redirect_url', [$this, 'onboarding_payment_gateway_redirect_url'], 10, 3);
         add_filter('mepr_onboarding_payment_step', [$this, 'onboarding_payment_step']);
         add_filter('mepr_migrator_skip_admin_page_slugs', [$this, 'migrator_skip_admin_page_slugs']);
     }
@@ -112,7 +111,7 @@ class MeprOnboardingBrandCtrl extends MeprBaseCtrl
     }
 
     /**
-     * Admin page slug for onboarding (for Stripe/PayPal return URLs).
+     * Admin page slug for onboarding (for Stripe Connect return URLs).
      *
      * @param string $slug Default slug (empty).
      *
@@ -139,18 +138,6 @@ class MeprOnboardingBrandCtrl extends MeprBaseCtrl
             'step'          => '6',
             'stripe-action' => $stripe_action,
         ], admin_url('admin.php'));
-    }
-
-    /**
-     * Option name for storing the payment gateway chosen during onboarding.
-     *
-     * @param string $option Default option name.
-     *
-     * @return string
-     */
-    public function onboarding_payment_gateway_option(string $option): string
-    {
-        return 'mepr_onboarding_payment_gateway';
     }
 
     /**

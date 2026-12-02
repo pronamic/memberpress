@@ -1,5 +1,7 @@
 <?php
 
+use MemberPress\GroundLevel\Mothership\Manager\AddonsManager;
+
 if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
@@ -84,14 +86,15 @@ class MeprPostSetupChecklistHelper
                 'priority'    => 3,
             ],
             [
+                // Step id kept for skipped/completed option compatibility.
                 'id'          => 'create_membership',
-                'title'       => __('Create your first Membership', 'memberpress'),
-                'description' => __('Create a membership product for your customers to purchase.', 'memberpress'),
+                'title'       => __('Create your first Product', 'memberpress'),
+                'description' => __('Create a product for your customers to purchase.', 'memberpress'),
                 'completed'   => self::has_membership(),
                 'skipped'     => in_array('create_membership', $skipped_steps, true),
                 'skippable'   => false,
                 'action_url'  => admin_url('post-new.php?post_type=memberpressproduct'),
-                'action_text' => __('Create Membership', 'memberpress'),
+                'action_text' => __('Create Product', 'memberpress'),
                 'priority'    => 4,
             ],
             [
@@ -141,15 +144,12 @@ class MeprPostSetupChecklistHelper
      */
     public static function get_optional_steps()
     {
+        /*
+         * The create-coupon step is prepended by MeprCouponsCtrl via the
+         * mepr_post_setup_checklist_optional_steps filter so it strips with
+         * the feature.
+         */
         $steps = [
-            [
-                'id'          => 'create_coupon',
-                'title'       => __('Create a coupon', 'memberpress'),
-                'description' => __('Create a discount coupon for promotions.', 'memberpress'),
-                'completed'   => self::has_coupon(),
-                'action_url'  => admin_url('post-new.php?post_type=memberpresscoupon'),
-                'action_text' => __('Create Coupon', 'memberpress'),
-            ],
             [
                 'id'           => 'configure_email',
                 'title'        => __('Configure Email Deliverability', 'memberpress'),
@@ -157,11 +157,10 @@ class MeprPostSetupChecklistHelper
                 'completed'    => self::is_smtp_configured(),
                 'action_url'   => self::get_smtp_action_url(),
                 'action_text'  => self::get_smtp_action_text(),
-                'requires'     => 'wp-mail-smtp',
                 'installed'    => self::is_wp_mail_smtp_installed(),
                 'active'       => self::is_wp_mail_smtp_active(),
+                'plugin_slug'  => 'wp-mail-smtp',
                 'plugin_file'  => 'wp-mail-smtp/wp_mail_smtp.php',
-                'download_url' => 'https://downloads.wordpress.org/plugin/wp-mail-smtp.latest-stable.zip',
                 'addon_type'   => 'plugin',
             ],
             [
@@ -171,11 +170,10 @@ class MeprPostSetupChecklistHelper
                 'completed'    => self::is_aioseo_active(),
                 'action_url'   => self::get_aioseo_action_url(),
                 'action_text'  => self::get_aioseo_action_text(),
-                'requires'     => 'all-in-one-seo-pack',
                 'installed'    => self::is_aioseo_installed(),
                 'active'       => self::is_aioseo_active(),
+                'plugin_slug'  => 'all-in-one-seo-pack',
                 'plugin_file'  => 'all-in-one-seo-pack/all_in_one_seo_pack.php',
-                'download_url' => 'https://downloads.wordpress.org/plugin/all-in-one-seo-pack.latest-stable.zip',
                 'addon_type'   => 'plugin',
             ],
             [
@@ -185,11 +183,10 @@ class MeprPostSetupChecklistHelper
                 'completed'    => self::is_optinmonster_active(),
                 'action_url'   => self::get_optinmonster_action_url(),
                 'action_text'  => self::get_optinmonster_action_text(),
-                'requires'     => 'optinmonster',
                 'installed'    => self::is_optinmonster_installed(),
                 'active'       => self::is_optinmonster_active(),
+                'plugin_slug'  => 'optinmonster',
                 'plugin_file'  => 'optinmonster/optin-monster-wp-api.php',
-                'download_url' => 'https://downloads.wordpress.org/plugin/optinmonster.latest-stable.zip',
                 'addon_type'   => 'plugin',
             ],
         ];
@@ -200,13 +197,13 @@ class MeprPostSetupChecklistHelper
     /**
      * Check if at least one coupon exists.
      *
-     * @return boolean True if a coupon exists.
+     * @deprecated Kept for backward compatibility; the coupons module answers the mepr_coupon_count filter.
+     *
+     * @return boolean True if a published coupon exists and the coupons feature is available.
      */
     public static function has_coupon()
     {
-        $counts = wp_count_posts(MeprCoupon::$cpt);
-
-        return (int) ($counts->publish ?? 0) > 0;
+        return (int) MeprHooks::apply_filters('mepr_coupon_count', 0) > 0;
     }
 
     /**
@@ -218,39 +215,18 @@ class MeprPostSetupChecklistHelper
      */
     public static function is_addon_installable($addon_slug)
     {
-        if (!class_exists('MeprUpdateCtrl')) {
-            return false;
-        }
+        /*
+         * Installability is answered by the Mothership add-ons catalogue. A
+         * build without it has no catalogue to consult and no add-ons to
+         * install, so nothing is installable.
+         */
+        if (class_exists(AddonsManager::class)) {
+            $addon = memberpress()->container()->get(AddonsManager::class)->getAddon($addon_slug);
 
-        $addons = MeprUpdateCtrl::addons(true, false, true);
-
-        if (!empty($addons) && isset($addons->{$addon_slug})) {
-            return !empty($addons->{$addon_slug}->installable);
+            return is_null($addon) ? false : 'upgrade-addon' !== $addon->type;
         }
 
         return false;
-    }
-
-    /**
-     * Get the download URL for an addon.
-     *
-     * @param string $addon_slug The addon slug.
-     *
-     * @return string Download URL or empty string if not available.
-     */
-    public static function get_addon_download_url($addon_slug)
-    {
-        if (!class_exists('MeprUpdateCtrl')) {
-            return '';
-        }
-
-        $addons = MeprUpdateCtrl::addons(true, false, true);
-
-        if (!empty($addons) && isset($addons->{$addon_slug})) {
-            return $addons->{$addon_slug}->url ?? '';
-        }
-
-        return '';
     }
 
     /**
@@ -260,7 +236,7 @@ class MeprPostSetupChecklistHelper
      */
     public static function is_wp_mail_smtp_installed()
     {
-        return is_dir(WP_PLUGIN_DIR . '/wp-mail-smtp');
+        return MeprUtils::is_plugin_installed('wp-mail-smtp/wp_mail_smtp.php');
     }
 
     /**
@@ -337,7 +313,7 @@ class MeprPostSetupChecklistHelper
      */
     public static function is_aioseo_installed()
     {
-        return is_dir(WP_PLUGIN_DIR . '/all-in-one-seo-pack');
+        return MeprUtils::is_plugin_installed('all-in-one-seo-pack/all_in_one_seo_pack.php');
     }
 
     /**
@@ -390,7 +366,7 @@ class MeprPostSetupChecklistHelper
      */
     public static function is_optinmonster_installed()
     {
-        return is_dir(WP_PLUGIN_DIR . '/optinmonster');
+        return MeprUtils::is_plugin_installed('optinmonster/optin-monster-wp-api.php');
     }
 
     /**
@@ -445,14 +421,14 @@ class MeprPostSetupChecklistHelper
      */
     public static function get_progress_percentage()
     {
-        $steps           = self::get_steps();
-        $total_steps     = count($steps);
-        $done_steps      = 0;
+        $steps       = self::get_steps();
+        $total_steps = count($steps);
+        $done_steps  = 0;
 
         foreach ($steps as $step) {
             // Count both completed and skipped steps toward progress.
             if ($step['completed'] || $step['skipped']) {
-                $done_steps++;
+                ++$done_steps;
             }
         }
 
@@ -476,7 +452,7 @@ class MeprPostSetupChecklistHelper
         foreach ($steps as $step) {
             // Count both completed and skipped steps.
             if ($step['completed'] || $step['skipped']) {
-                $count++;
+                ++$count;
             }
         }
 
@@ -506,9 +482,11 @@ class MeprPostSetupChecklistHelper
     }
 
     /**
-     * Check if at least one membership product exists.
+     * Check if at least one product exists (any type).
      *
-     * @return boolean True if a membership exists.
+     * Method name kept for backward compatibility with filters/callers.
+     *
+     * @return boolean True if a product exists.
      */
     public static function has_membership()
     {
@@ -547,10 +525,10 @@ class MeprPostSetupChecklistHelper
 
         $mepr_db = MeprDb::fetch();
 
-        $count = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $count = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
             $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is safe.
-                "SELECT COUNT(*) FROM {$mepr_db->transactions} WHERE status IN (%s, %s)",
+                'SELECT COUNT(*) FROM %i WHERE status IN (%s, %s)',
+                $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str
             )

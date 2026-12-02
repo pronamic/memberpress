@@ -31,8 +31,8 @@ class MeprGatewayDomainMismatchException extends MeprGatewayException
 
         parent::__construct(sprintf(
             'Domain mismatch detected: expected=%s, actual=%s',
-            $expected_domain,
-            $actual_domain
+            esc_html($expected_domain),
+            esc_html($actual_domain)
         ));
     }
 

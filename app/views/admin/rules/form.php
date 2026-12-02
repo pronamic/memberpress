@@ -90,7 +90,7 @@ $rule_access_conditions = $rule->access_conditions();
   </div>
 <?php else : ?>
   <div id="mepr-rules-form">
-    <strong><?php esc_html_e('You cannot create rules until you have added at least 1 Membership.', 'memberpress'); ?></strong>
+    <strong><?php esc_html_e('You cannot create rules until you have added at least 1 Product.', 'memberpress'); ?></strong>
     <!-- jQuery i18n data -->
     <div id="save-rule-helper" style="display:none;" data-value="<?php esc_attr_e('Save Rule', 'memberpress'); ?>"></div>
     <div id="rule-message-helper" style="display:none;" data-value="<?php esc_attr_e('Rule Saved', 'memberpress'); ?>"></div>

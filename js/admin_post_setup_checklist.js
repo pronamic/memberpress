@@ -200,8 +200,8 @@
 
             // Check for MemberPress admin pages and post types.
             return url.includes('page=memberpress') ||
-                   url.includes('post_type=memberpress') ||
-                   url.includes('post_type=mp-');
+                url.includes('post_type=memberpress') ||
+                url.includes('post_type=mp-');
         },
 
         /**
@@ -302,11 +302,11 @@
          */
         installPlugin: function(button) {
             const stepEl = button.closest('.mepr-psc-step');
-            const downloadUrl = stepEl?.dataset.downloadUrl;
-            const addonType = stepEl?.dataset.addonType || 'plugin';
+            const slug = stepEl?.dataset.pluginSlug;
+            const pluginFile = stepEl?.dataset.pluginFile;
 
-            if (!downloadUrl) {
-                console.warn('MemberPress Checklist: No download URL found');
+            if (!slug) {
+                console.warn('MemberPress Checklist: Missing plugin slug');
                 return;
             }
 
@@ -316,31 +316,33 @@
             const originalText = button.textContent.trim();
             button.childNodes[0].textContent = this.config.i18n?.installing || 'Installing...';
 
-            const formData = new FormData();
-            formData.append('action', 'mepr_addon_install');
-            formData.append('_ajax_nonce', this.config.addons_nonce);
-            formData.append('plugin', downloadUrl);
-            formData.append('type', addonType === 'addon' ? 'add-on' : 'plugin');
-
-            fetch(this.config.ajax_url, {
-                method: 'POST',
-                credentials: 'same-origin',
-                body: formData
-            })
-            .then(response => response.json())
-            .then(data => {
-                if (data.success) {
-                    // Reload to show updated state.
-                    window.location.reload();
-                } else {
-                    throw new Error(data.data || 'Install failed');
-                }
-            })
-            .catch(() => {
+            const restoreButton = () => {
                 button.disabled = false;
                 button.classList.remove('is-loading');
                 button.childNodes[0].textContent = originalText;
-                alert(this.config.i18n?.install_err || 'Installation failed. Please try again.');
+            };
+
+            wp.updates.installPlugin({
+                slug,
+                success: () => {
+                    // Record the affiliate install flag, then reload to show the activate action.
+                    const formData = new FormData();
+                    formData.append('action', 'mepr_set_affiliate_install_flag');
+                    formData.append('_ajax_nonce', this.config.affiliate_install_flag_nonce);
+                    formData.append('main_file', pluginFile);
+
+                    fetch(this.config.ajax_url, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        body: formData
+                    }).finally(() => {
+                        window.location.reload();
+                    })
+                },
+                error: () => {
+                    restoreButton();
+                    alert(this.config.i18n?.install_err || 'Installation failed. Please try again.');
+                }
             });
         },
 
@@ -351,9 +353,11 @@
          */
         activatePlugin: function(button) {
             const stepEl = button.closest('.mepr-psc-step');
-            const pluginFile = stepEl?.dataset.pluginFile;
+            const slug = stepEl?.dataset.pluginSlug;
+            const plugin = stepEl?.dataset.pluginFile;
+            const name = stepEl?.dataset.pluginName;
 
-            if (!pluginFile) {
+            if (!plugin) {
                 console.warn('MemberPress Checklist: No plugin file found');
                 return;
             }
@@ -364,30 +368,24 @@
             const originalText = button.textContent.trim();
             button.childNodes[0].textContent = this.config.i18n?.activating || 'Activating...';
 
-            const formData = new FormData();
-            formData.append('action', 'mepr_addon_activate');
-            formData.append('_ajax_nonce', this.config.addons_nonce);
-            formData.append('plugin', pluginFile);
-
-            fetch(this.config.ajax_url, {
-                method: 'POST',
-                credentials: 'same-origin',
-                body: formData
-            })
-            .then(response => response.json())
-            .then(data => {
-                if (data.success) {
-                    // Reload to show updated state.
-                    window.location.reload();
-                } else {
-                    throw new Error(data.data || 'Activation failed');
-                }
-            })
-            .catch(() => {
+            const restoreButton = () => {
                 button.disabled = false;
                 button.classList.remove('is-loading');
                 button.childNodes[0].textContent = originalText;
-                alert(this.config.i18n?.activate_err || 'Activation failed. Please try again.');
+            };
+
+            wp.updates.activatePlugin({
+                slug,
+                plugin,
+                name,
+                success: () => {
+                    // Reload to show updated state.
+                    window.location.reload();
+                },
+                error: () => {
+                    restoreButton();
+                    alert(this.config.i18n?.activate_err || 'Activation failed. Please try again.');
+                }
             });
         },
 
@@ -437,18 +435,18 @@
                 credentials: 'same-origin',
                 body: formData
             })
-            .then((response) => {
-                if (!response.ok) {
-                    throw new Error('Network response was not ok');
-                }
-                return response.json();
-            })
-            .then((data) => {
-                if (!data.success) {
-                    throw new Error(data.data || 'Request failed');
-                }
-                return data;
-            });
+                .then((response) => {
+                    if (!response.ok) {
+                        throw new Error('Network response was not ok');
+                    }
+                    return response.json();
+                })
+                .then((data) => {
+                    if (!data.success) {
+                        throw new Error(data.data || 'Request failed');
+                    }
+                    return data;
+                });
         }
     };
 

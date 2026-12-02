@@ -2,24 +2,50 @@
 /**
  * View admin/options/form
  *
- * @var MeprOptions $mepr_options
+ * @var string                                                           $message
+ * @var array                                                            $errors
+ * @var MeprOptions                                                      $mepr_options
+ * @var MemberPress\GroundLevel\Mothership\AbstractPluginConnection       $plugin
+ * @var MemberPress\GroundLevel\Mothership\Transients\ActivationTransient $activation_transient
+ * @var MemberPress\GroundLevel\Mothership\Manager\LicenseManager         $license_manager
  */
 
 defined('ABSPATH') || exit;
+
+/*
+ * Whether the Marketing tab is offered at all.
+ *
+ * Its only contents are the global auto-responder settings and the
+ * integrations list, both of which come from the marketing and CRM modules.
+ * A build with those modules stripped has nothing to put in the tab, so it
+ * filters this to false and the nav link and pane are both withheld. One
+ * value drives both so they cannot fall out of sync.
+ */
+$show_marketing_options = MeprHooks::apply_filters('mepr_show_marketing_options', true);
 ?>
 
 <div class="wrap">
-  <h2><?php esc_html_e('Settings', 'memberpress'); ?><a href="<?php echo esc_url(MeprUtils::get_link_url('docs')); ?>" class="add-new-h2" target="_blank"><?php esc_html_e('User Manual', 'memberpress'); ?></a></h2>
+  <h1 class="wp-heading-inline"><?php esc_html_e('Settings', 'memberpress'); ?></h1>
+  <a href="<?php echo esc_url(MeprUtils::get_link_url('docs')); ?>" class="page-title-action" target="_blank" rel="noopener"><?php esc_html_e('User Manual', 'memberpress'); ?></a>
+  <hr class="wp-header-end">
+
+  <?php if (!MeprOptions::cart_enabled()) : ?>
+        <?php
+        // Cart-only settings UI stays rendered (so values persist on save) but is hidden while the cart is off. Emitted at render time (after the save runs) so enabling the cart reveals these immediately without a second refresh.
+        wp_register_style('mepr-options-form-cart-settings-hidden', false, [], MEPR_VERSION);
+        wp_add_inline_style(
+            'mepr-options-form-cart-settings-hidden',
+            '[id^="config-mepr-"][id*="cart"], .mepr-cart-gateway-toggle, #mepr-option-enabled-currencies, #mepr-section-checkout-wizard { display: none; }'
+        );
+        wp_print_styles(['mepr-options-form-cart-settings-hidden']);
+        ?>
+  <?php endif; ?>
 
   <?php
     MeprHooks::do_action('mepr_admin_overview_before_table');
     MeprView::render('/admin/errors', get_defined_vars());
     MeprHooks::do_action('mepr_before_options_form');
     ?>
-
-  <form name="mepr_options_form" id="mepr_options_form" class="mepr-form" method="post" action="<?php echo esc_url(wp_parse_url(esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'] ?? '')), PHP_URL_PATH)); ?>" enctype="multipart/form-data">
-    <input type="hidden" name="action" value="process-form">
-    <?php wp_nonce_field('mepr_update_options', 'mepr_options_nonce'); ?>
 
     <h2 id="mepr-reports-column-selector" class="nav-tab-wrapper">
       <?php if (class_exists('MeprUpdateCtrl')) : ?>
@@ -32,9 +58,12 @@ defined('ABSPATH') || exit;
       <a class="nav-tab" id="fields" href="#"><?php esc_html_e('Fields', 'memberpress'); ?></a>
       <a class="nav-tab" id="integration" href="#"><?php esc_html_e('Payments', 'memberpress'); ?></a>
       <a class="nav-tab" id="emails" href="#"><?php esc_html_e('Emails', 'memberpress'); ?></a>
-      <a class="nav-tab" id="marketing" href="#"><?php esc_html_e('Marketing', 'memberpress'); ?></a>
+      <?php if ($show_marketing_options) : ?>
+        <a class="nav-tab" id="marketing" href="#"><?php esc_html_e('Marketing', 'memberpress'); ?></a>
+      <?php endif; ?>
       <a class="nav-tab" id="info" href="#"><?php esc_html_e('Info', 'memberpress'); ?></a>
       <a class="nav-tab" id="general" href="#"><?php esc_html_e('General', 'memberpress'); ?></a>
+      <a class="nav-tab" id="cart" href="#"><?php esc_html_e('Cart', 'memberpress'); ?></a>
       <?php MeprHooks::do_action('mepr_display_options_tabs'); ?>
     </h2>
 
@@ -47,10 +76,10 @@ defined('ABSPATH') || exit;
           <div id="mepr-license-container">
 
             <?php
-            if (empty($li)) {
-                MeprView::render('/admin/options/inactive_license', get_defined_vars());
+            if ($plugin->getLicenseActivationStatus()) {
+                MeprView::render('/admin/options/active_license', compact('activation_transient', 'license_manager', 'mepr_options'));
             } else {
-                MeprView::render('/admin/options/active_license', get_defined_vars());
+                MeprView::render('/admin/options/inactive_license', compact('license_manager'));
             }
             ?>
 
@@ -76,6 +105,10 @@ defined('ABSPATH') || exit;
       </div>
     <?php endif; ?>
 
+  <form name="mepr_options_form" id="mepr_options_form" class="mepr-form" method="post" action="<?php echo esc_url(wp_parse_url(esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'] ?? '')), PHP_URL_PATH)); ?>" enctype="multipart/form-data">
+    <input type="hidden" name="action" value="process-form">
+    <?php wp_nonce_field('mepr_update_options', 'mepr_options_nonce'); ?>
+
     <div id="pages" class="mepr-options-hidden-pane">
       <section id="mepr-section-reserved-pages">
         <h3><?php esc_html_e('Reserved Pages', 'memberpress'); ?></h3>
@@ -92,6 +125,20 @@ defined('ABSPATH') || exit;
             <td><?php esc_html_e('MemberPress Login Page', 'memberpress'); ?>*:</td>
             <td><?php MeprOptionsHelper::wp_pages_dropdown($mepr_options->login_page_id_str, $mepr_options->login_page_id, __('Login', 'memberpress')); ?></td>
           </tr>
+          <?php if (MeprOptions::cart_enabled()) : ?>
+          <tr id="mepr-option-cart-page-id">
+            <td><?php esc_html_e('MemberPress Cart Page', 'memberpress'); ?>*:</td>
+            <td><?php MeprOptionsHelper::wp_pages_dropdown($mepr_options->cart_page_id_str, $mepr_options->cart_page_id, __('Cart', 'memberpress')); ?></td>
+          </tr>
+          <tr id="mepr-option-shop-page-id">
+            <td><?php esc_html_e('MemberPress Shop Page', 'memberpress'); ?>*:</td>
+            <td><?php MeprOptionsHelper::wp_pages_dropdown($mepr_options->shop_page_id_str, $mepr_options->shop_page_id, __('Shop', 'memberpress')); ?></td>
+          </tr>
+          <tr id="mepr-option-cart-checkout-page-id">
+            <td><?php esc_html_e('MemberPress Cart Checkout Page', 'memberpress'); ?>:</td>
+            <td><?php MeprOptionsHelper::wp_pages_dropdown($mepr_options->cart_checkout_page_id_str, $mepr_options->cart_checkout_page_id, __('Checkout', 'memberpress')); ?></td>
+          </tr>
+          <?php endif; ?>
           <?php if (MeprAppHelper::is_coaching_enabled()) : ?>
           <tr id="mepr-option-coaching-page-id">
             <td><?php esc_html_e('MemberPress Coaching Page', 'memberpress'); ?>*:</td>
@@ -107,8 +154,8 @@ defined('ABSPATH') || exit;
           <?php MeprAppHelper::info_tooltip(
               'mepr-group-and-product-pages-slugs',
               __('Pages Slugs', 'memberpress'),
-              __('Use these fields to customize the base slug of urls for your groups and memberships.', 'memberpress') . '<br/><br/>' .
-              __('Note: It isn\'t recommended that you change these values if you already have existing groups and membership pages on a production membership site because all your urls for them will change (WordPress will attempt to redirect from old urls to new urls).', 'memberpress')
+              __('Use these fields to customize the base slug of urls for your groups and products.', 'memberpress') . '<br/><br/>' .
+              __('Note: It isn\'t recommended that you change these values if you already have existing groups and product pages on a production membership site because all your urls for them will change (WordPress will attempt to redirect from old urls to new urls).', 'memberpress')
           ); ?>
         </h3>
         <table class="mepr-options-pane">
@@ -275,12 +322,7 @@ defined('ABSPATH') || exit;
                 <span><?php esc_html_e('Disable the standard WordPress registration form', 'memberpress'); ?></span>
               </label>
             </div>
-            <div id="mepr-option-coupon-field-enabled" class="mp-col-5">
-              <label for="<?php echo esc_attr($mepr_options->coupon_field_enabled_str); ?>">
-                <input type="checkbox" name="<?php echo esc_attr($mepr_options->coupon_field_enabled_str); ?>" id="<?php echo esc_attr($mepr_options->coupon_field_enabled_str); ?>" <?php checked($mepr_options->coupon_field_enabled); ?> />
-                <span><?php esc_html_e('Enable Coupon Field on membership registration forms', 'memberpress'); ?></span>
-              </label>
-            </div>
+            <?php MeprHooks::do_action('mepr_options_signup_fields', $mepr_options); ?>
             <div id="mepr-option-username-is-email" class="mp-col-5">
               <label for="<?php echo esc_attr($mepr_options->username_is_email_str); ?>">
                 <input type="checkbox" name="<?php echo esc_attr($mepr_options->username_is_email_str); ?>" id="<?php echo esc_attr($mepr_options->username_is_email_str); ?>" <?php checked($mepr_options->username_is_email); ?> />
@@ -307,7 +349,7 @@ defined('ABSPATH') || exit;
             <div id="mepr-option-disable-checkout-password-fields" class="mp-col-5">
               <label for="<?php echo esc_attr($mepr_options->disable_checkout_password_fields_str); ?>">
                 <input type="checkbox" name="<?php echo esc_attr($mepr_options->disable_checkout_password_fields_str); ?>" id="<?php echo esc_attr($mepr_options->disable_checkout_password_fields_str); ?>" <?php checked($mepr_options->disable_checkout_password_fields); ?> />
-                <span><?php esc_html_e('Disable Password Fields on membership registration forms', 'memberpress'); ?></span>
+                <span><?php esc_html_e('Disable Password Fields on product registration forms', 'memberpress'); ?></span>
               </label>
               <?php MeprAppHelper::info_tooltip(
                   'mepr-disable-checkout-password-fields',
@@ -360,7 +402,7 @@ defined('ABSPATH') || exit;
             <div id="mepr-option-require-tos" class="mp-col-5">
               <label for="<?php echo esc_attr($mepr_options->require_tos_str); ?>">
                 <input type="checkbox" name="<?php echo esc_attr($mepr_options->require_tos_str); ?>" id="<?php echo esc_attr($mepr_options->require_tos_str); ?>" <?php checked($mepr_options->require_tos); ?> />
-                <span><?php esc_html_e('Require Terms of Service on membership registration forms', 'memberpress'); ?></span>
+                <span><?php esc_html_e('Require Terms of Service on product registration forms', 'memberpress'); ?></span>
               </label>
             </div>
             <div class="mp-col-5">
@@ -388,7 +430,7 @@ defined('ABSPATH') || exit;
             <div class="mp-col-10">
               <label for="<?php echo esc_attr($mepr_options->require_privacy_policy_str); ?>">
                 <input type="checkbox" name="<?php echo esc_attr($mepr_options->require_privacy_policy_str); ?>" id="<?php echo esc_attr($mepr_options->require_privacy_policy_str); ?>" <?php checked($mepr_options->require_privacy_policy); ?> />
-                <span><?php esc_html_e('Require Privacy Policy acceptance on membership registration forms', 'memberpress'); ?></span>
+                <span><?php esc_html_e('Require Privacy Policy acceptance on product registration forms', 'memberpress'); ?></span>
               </label>
             </div>
           </div>
@@ -423,7 +465,7 @@ defined('ABSPATH') || exit;
                 <?php MeprAppHelper::info_tooltip(
                     $mepr_options->privacy_policy_title_str,
                     __('Privacy Policy Checkbox Title', 'memberpress'),
-                    __('This will appear next to the Privacy Policy checkbox on membership registration forms. The text between % characters will become the link text to your Privacy Policy page.', 'memberpress')
+                    __('This will appear next to the Privacy Policy checkbox on product registration forms. The text between % characters will become the link text to your Privacy Policy page.', 'memberpress')
                 ); ?>
               </div>
               <div class="mp-col-4">
@@ -454,9 +496,9 @@ defined('ABSPATH') || exit;
             <?php MeprAppHelper::info_tooltip(
                 'mepr-login-redirect-message',
                 __('Login Redirect URL', 'memberpress'),
-                __('For this to work you must have the Login page set in the MemberPress options. You can also override this option on a per-membership basis in the Advanced box when creating/editing a membership.', 'memberpress')
+                __('For this to work you must have the Login page set in the MemberPress options. You can also override this option on a per-product basis in the Advanced box when creating/editing a product.', 'memberpress') . ' ' . __('Leave this empty to send members to your Account page.', 'memberpress')
             ); ?>
-            <input type="text" id="<?php echo esc_attr($mepr_options->login_redirect_url_str); ?>" name="<?php echo esc_attr($mepr_options->login_redirect_url_str); ?>" class="regular-text" value="<?php echo esc_attr(stripslashes($mepr_options->login_redirect_url)); ?>" /><br/><br/>
+            <input type="text" id="<?php echo esc_attr($mepr_options->login_redirect_url_str); ?>" name="<?php echo esc_attr($mepr_options->login_redirect_url_str); ?>" class="regular-text" value="<?php echo esc_attr(stripslashes($mepr_options->login_redirect_url)); ?>" placeholder="<?php echo esc_attr($mepr_options->account_page_url()); ?>" /><br/><br/>
           </div>
           <div id="mepr-option-logout-redirect-url">
             <label for="<?php echo esc_attr($mepr_options->logout_redirect_url_str); ?>"><?php esc_html_e('URL to direct member to after logout:', 'memberpress'); ?></label>
@@ -515,30 +557,46 @@ defined('ABSPATH') || exit;
           <div class="mp-col-2">
             <label>
               <input type="checkbox" name="<?php echo esc_attr($mepr_options->show_address_on_account_str); ?>" id="<?php echo esc_attr($mepr_options->show_address_on_account_str); ?>" <?php checked($mepr_options->show_address_on_account); ?> />
-              <span>&nbsp;<?php esc_html_e('Show on Account', 'memberpress'); ?></span>
+              <span>&nbsp;<?php esc_html_e('Show in Account', 'memberpress'); ?></span>
             </label>
           </div>
           <div class="mp-col-2">
             <label>
               <input type="checkbox" name="<?php echo esc_attr($mepr_options->show_address_fields_str); ?>" id="<?php echo esc_attr($mepr_options->show_address_fields_str); ?>" <?php checked($mepr_options->show_address_fields); ?> />
-              <span>&nbsp;<?php esc_html_e('Show on Signup', 'memberpress'); ?></span>
+              <span>&nbsp;<?php
+                echo esc_html(
+                    MeprOptions::cart_enabled()
+                        ? __('Show at Checkout', 'memberpress')
+                        : __('Show on Signup', 'memberpress')
+                );
+                ?></span>
             </label>
           </div>
           <div class="mp-col-2">
             <label>
               <input type="checkbox" name="<?php echo esc_attr($mepr_options->require_address_fields_str); ?>" id="<?php echo esc_attr($mepr_options->require_address_fields_str); ?>" <?php checked($mepr_options->require_address_fields); ?> />
-              <span>&nbsp;<?php esc_html_e('Require', 'memberpress'); ?></span>
+              <span>&nbsp;<?php esc_html_e('Required', 'memberpress'); ?></span>
             </label>
           </div>
         </div>
       </div>
       <h3>
         <?php esc_html_e('Custom User Information Fields:', 'memberpress'); ?>
-        <?php MeprAppHelper::info_tooltip(
+        <?php
+        $custom_fields_tooltip = __('You can specify custom fields to be used with your users\' account. Just click the \'plus\' button below to add your first field.', 'memberpress');
+        if (MeprOptions::cart_enabled()) {
+            $custom_fields_tooltip .= '<br/><br/>' .
+                '<b>' . __('Show in Account', 'memberpress') . ':</b> ' . __('Show on the member account profile.', 'memberpress') . '<br/><br/>' .
+                '<b>' . __('Show at Checkout', 'memberpress') . ':</b> ' . __('Shown on the standalone registration page and cart. With the multi-step checkout wizard, assign the field in Checkout Settings; with a single-page form (SPC mode), it appears on the form.', 'memberpress') . '<br/><br/>' .
+                '<b>' . __('Required', 'memberpress') . ':</b> ' . __('Required wherever the field is shown.', 'memberpress') . '<br/><br/>' .
+                __('If Show at Checkout is unchecked, the field does not appear on the standalone registration page or cart.', 'memberpress');
+        }
+        MeprAppHelper::info_tooltip(
             'mepr-custom-fields',
             __('Custom User Information Fields', 'memberpress'),
-            __('You can specify custom fields to be used with your users\' account. Just click the \'plus\' button below to add your first field.', 'memberpress')
-        ); ?>
+            $custom_fields_tooltip
+        );
+        ?>
       </h3>
       <ol id="custom_profile_fields">
         <?php MeprOptionsHelper::show_existing_custom_fields(); ?>
@@ -555,6 +613,7 @@ defined('ABSPATH') || exit;
         $no_method = true;
         foreach ($objs as $pm_id => $obj) {
             if ($obj instanceof MeprBaseRealGateway) {
+                $cart_capable = MeprCartPaymentService::is_cart_capable($obj);
                 MeprView::render('/admin/options/gateway', get_defined_vars());
                 $no_method = false;
             }
@@ -562,7 +621,7 @@ defined('ABSPATH') || exit;
         ?>
       </div>
       <?php if ($no_method) { ?>
-        <p><?php esc_html_e('A gateway is required to accept payments.Click the (+) below to add your first payment gateway.', 'memberpress'); ?></p>
+        <p><?php esc_html_e('A gateway is required to accept payments. Click the (+) below to add your first payment gateway.', 'memberpress'); ?></p>
       <?php } ?>
       <a href="" id="mepr-add-integration" title="<?php esc_attr_e('Add a Payment Method', 'memberpress'); ?>"><i class="mp-icon mp-icon-plus-circled mp-24"></i> <?php esc_html_e('Add Payment Method', 'memberpress'); ?></a>
       <?php unset($objs['free']);
@@ -622,31 +681,33 @@ defined('ABSPATH') || exit;
       <?php MeprHooks::do_action('mepr_display_emails_options'); ?>
     </div>
 
-    <div id="marketing" class="mepr-options-hidden-pane">
-      <h3><?php esc_html_e('Settings', 'memberpress'); ?></h3>
-      <div class="mepr-options-pane">
-        <input type="checkbox" name="<?php echo esc_attr($mepr_options->disable_global_autoresponder_list_str); ?>" id="<?php echo esc_attr($mepr_options->disable_global_autoresponder_list_str); ?>" <?php checked($mepr_options->disable_global_autoresponder_list); ?> />
-        <label for="<?php echo esc_attr($mepr_options->disable_global_autoresponder_list_str); ?>"><?php esc_html_e('Disable global auto-responder lists', 'memberpress'); ?></label>
-        <?php MeprAppHelper::info_tooltip(
-            'mepr-disable-global-autoresponder-list',
-            __('Disable global auto-responder lists', 'memberpress'),
-            __("When this option is checked, and a membership has its own auto-responder list set under its Advanced tab. The global list you set on this page will be disabled on that membership page. The member will only be added to the membership's list, and not the global list in this case.", 'memberpress')
-        ); ?>
-        <br/><br/>
-        <input type="checkbox" name="<?php echo esc_attr($mepr_options->opt_in_checked_by_default_str); ?>" id="<?php echo esc_attr($mepr_options->opt_in_checked_by_default_str); ?>" <?php checked($mepr_options->opt_in_checked_by_default); ?> />
-        <label for="<?php echo esc_attr($mepr_options->opt_in_checked_by_default_str); ?>"><?php esc_html_e('Opt-in box checked by default', 'memberpress'); ?></label>
-        <?php MeprAppHelper::info_tooltip(
-            'mepr-opt-in-checked-by-default',
-            __('Opt-in checkbox initial value', 'memberpress'),
-            __('Use this option to set whether the opt-in checkbox shown at signup should be checked or unchecked by default. When enabled, the checkbox will be checked by default.', 'memberpress')
-        ); ?>
+    <?php if ($show_marketing_options) : ?>
+      <div id="marketing" class="mepr-options-hidden-pane">
+        <h3><?php esc_html_e('Settings', 'memberpress'); ?></h3>
+        <div class="mepr-options-pane">
+          <input type="checkbox" name="<?php echo esc_attr($mepr_options->disable_global_autoresponder_list_str); ?>" id="<?php echo esc_attr($mepr_options->disable_global_autoresponder_list_str); ?>" <?php checked($mepr_options->disable_global_autoresponder_list); ?> />
+          <label for="<?php echo esc_attr($mepr_options->disable_global_autoresponder_list_str); ?>"><?php esc_html_e('Disable global auto-responder lists', 'memberpress'); ?></label>
+          <?php MeprAppHelper::info_tooltip(
+              'mepr-disable-global-autoresponder-list',
+              __('Disable global auto-responder lists', 'memberpress'),
+              __("When this option is checked, and a product has its own auto-responder list set under its Advanced tab. The global list you set on this page will be disabled on that product page. The member will only be added to the product's list, and not the global list in this case.", 'memberpress')
+          ); ?>
+          <br/><br/>
+          <input type="checkbox" name="<?php echo esc_attr($mepr_options->opt_in_checked_by_default_str); ?>" id="<?php echo esc_attr($mepr_options->opt_in_checked_by_default_str); ?>" <?php checked($mepr_options->opt_in_checked_by_default); ?> />
+          <label for="<?php echo esc_attr($mepr_options->opt_in_checked_by_default_str); ?>"><?php esc_html_e('Opt-in box checked by default', 'memberpress'); ?></label>
+          <?php MeprAppHelper::info_tooltip(
+              'mepr-opt-in-checked-by-default',
+              __('Opt-in checkbox initial value', 'memberpress'),
+              __('Use this option to set whether the opt-in checkbox shown at signup should be checked or unchecked by default. When enabled, the checkbox will be checked by default.', 'memberpress')
+          ); ?>
+        </div>
+        <h3><?php esc_html_e('Enable/Disable Integrations', 'memberpress'); ?></h3>
+        <div class="mepr-options-pane">
+          <?php MeprHooks::do_action('mepr_display_autoresponders'); ?>
+        </div>
+        <?php MeprHooks::do_action('mepr_display_marketing_options'); ?>
       </div>
-      <h3><?php esc_html_e('Enable/Disable Integrations', 'memberpress'); ?></h3>
-      <div class="mepr-options-pane">
-        <?php MeprHooks::do_action('mepr_display_autoresponders'); ?>
-      </div>
-      <?php MeprHooks::do_action('mepr_display_marketing_options'); ?>
-    </div>
+    <?php endif; ?>
 
     <div id="info" class="mepr-options-hidden-pane">
       <h3>
@@ -696,7 +757,7 @@ defined('ABSPATH') || exit;
               <label for="<?php echo esc_attr($mepr_options->attr_slug('biz_country')); ?>"><?php esc_html_e('Country*', 'memberpress'); ?></label>
             </th>
             <td>
-              <?php echo MeprAppHelper::countries_dropdown($mepr_options->attr_slug('biz_country'), $mepr_options->attr('biz_country'), 'regular-text', '', false); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+              <?php echo wp_kses(MeprAppHelper::countries_dropdown($mepr_options->attr_slug('biz_country'), $mepr_options->attr('biz_country'), 'regular-text', [], false), MeprAppHelper::kses_form_tags()); ?>
             </td>
           </tr>
           <tr valign="top">
@@ -760,6 +821,92 @@ defined('ABSPATH') || exit;
               </th>
               <td>
                 <input type="checkbox" name="<?php echo esc_attr($mepr_options->currency_symbol_after_str); ?>" id="<?php echo esc_attr($mepr_options->currency_symbol_after_str); ?>" <?php checked($mepr_options->currency_symbol_after); ?> />
+              </td>
+            </tr>
+            <tr id="mepr-option-enabled-currencies" valign="top">
+              <th scope="row">
+                <label><?php esc_html_e('Additional Currencies', 'memberpress'); ?></label>
+                <?php MeprAppHelper::info_tooltip(
+                    'mepr-enabled-currencies',
+                    __('Additional Currencies', 'memberpress'),
+                    __('Enable secondary currencies for multi-currency checkout. Prices in these currencies will be auto-calculated from exchange rates or can be manually set per product.', 'memberpress')
+                ); ?>
+              </th>
+              <td>
+                <div class="mepr-currency-settings">
+                  <div class="mepr-enabled-currencies">
+                    <?php
+                    $mepr_all_currencies = [
+                        'USD' => 'US Dollar',
+                        'EUR' => 'Euro',
+                        'GBP' => 'British Pound',
+                        'JPY' => 'Japanese Yen',
+                        'CAD' => 'Canadian Dollar',
+                        'AUD' => 'Australian Dollar',
+                        'CHF' => 'Swiss Franc',
+                        'SEK' => 'Swedish Krona',
+                        'NOK' => 'Norwegian Krone',
+                        'DKK' => 'Danish Krone',
+                        'PLN' => 'Polish Zloty',
+                        'CZK' => 'Czech Koruna',
+                        'HUF' => 'Hungarian Forint',
+                        'BRL' => 'Brazilian Real',
+                        'MXN' => 'Mexican Peso',
+                        'INR' => 'Indian Rupee',
+                        'CNY' => 'Chinese Yuan',
+                        'KRW' => 'South Korean Won',
+                        'SGD' => 'Singapore Dollar',
+                        'HKD' => 'Hong Kong Dollar',
+                        'NZD' => 'New Zealand Dollar',
+                        'ZAR' => 'South African Rand',
+                        'TRY' => 'Turkish Lira',
+                    ];
+                    $mepr_enabled        = is_array($mepr_options->enabled_currencies) ? $mepr_options->enabled_currencies : [];
+                    foreach ($mepr_all_currencies as $code => $name) :
+                        if ($code === $mepr_options->currency_code) {
+                            continue; // Skip primary currency.
+                        }
+                        ?>
+                      <label>
+                        <input type="checkbox" name="mepr_options[enabled_currencies][]" value="<?php echo esc_attr($code); ?>" <?php checked(in_array($code, $mepr_enabled, true)); ?> />
+                        <?php echo esc_html($code . ' - ' . $name); ?>
+                      </label>
+                    <?php endforeach; ?>
+                  </div>
+                  <div class="mepr-exchange-rate-status" style="margin-top: 12px;">
+                    <?php
+                    $mepr_last_updated = get_option('mepr_exchange_rates_last_updated', '');
+                    if ($mepr_last_updated) {
+                        echo '<span class="mepr-rate-status-ok">';
+                        $mepr_rate_msg = sprintf(
+                            // Translators: %1$s: date/time, %2$s: base currency code.
+                            __('Rates last updated: %1$s &middot; %2$s base', 'memberpress'),
+                            date_i18n(get_option('date_format') . ' ' . get_option('time_format'), strtotime($mepr_last_updated)),
+                            $mepr_options->currency_code
+                        );
+                        // Show enabled currency rates inline.
+                        if (MeprOptions::cart_enabled()) {
+                            $mepr_cached_rates = MeprExchangeRateService::get_rates();
+                            $mepr_rate_parts   = [];
+                            foreach ($mepr_enabled as $mepr_rc) {
+                                if ($mepr_rc === $mepr_options->currency_code || !isset($mepr_cached_rates[$mepr_rc])) {
+                                    continue;
+                                }
+                                $mepr_rate_parts[] = $mepr_rc . ': ' . number_format((float) $mepr_cached_rates[$mepr_rc], 4);
+                            }
+                            if (!empty($mepr_rate_parts)) {
+                                $mepr_rate_msg .= ' &middot; ' . implode(', ', $mepr_rate_parts);
+                            }
+                        }
+                        echo wp_kses($mepr_rate_msg, ['span' => []]);
+                        echo '</span>';
+                    } else {
+                        echo '<span class="mepr-rate-status-none">' . esc_html__('No exchange rates fetched yet.', 'memberpress') . '</span>';
+                    }
+                    ?>
+                  </div>
+                  <button type="button" class="button mepr-exchange-rate-refresh-btn" style="margin-top: 8px;"><?php esc_html_e('Refresh Exchange Rates', 'memberpress'); ?></button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -952,11 +1099,172 @@ defined('ABSPATH') || exit;
       <?php MeprHooks::do_action('mepr_display_general_options'); ?>
     </div>
 
+    <div id="cart" class="mepr-options-hidden-pane">
+      <?php MeprView::render('/admin/options/cart', get_defined_vars()); ?>
+      <section id="mepr-section-checkout-wizard">
+        <h3><?php esc_html_e('Checkout Settings', 'memberpress'); ?></h3>
+
+        <p class="mepr-option-row">
+          <label>
+            <input type="checkbox"
+                   name="mepr-enable-checkout-wizard"
+                   id="mepr-enable-checkout-wizard"
+                   <?php checked((bool) $mepr_options->enable_checkout_wizard); ?> />
+            <?php esc_html_e('Enable multi-step checkout wizard', 'memberpress'); ?>
+          </label>
+          <br /><em class="mepr-description"><?php esc_html_e('When disabled, checkout renders as a single-page form (SPC mode).', 'memberpress'); ?></em>
+        </p>
+
+        <div id="mepr-checkout-steps-editor" class="<?php echo (bool) $mepr_options->enable_checkout_wizard ? '' : 'mepr-disabled'; ?>">
+
+          <h4><?php esc_html_e('Step Order', 'memberpress'); ?></h4>
+          <p class="description"><?php esc_html_e('Drag custom steps to reorder. Built-in steps cannot be moved or removed.', 'memberpress'); ?></p>
+
+          <ul id="mepr-checkout-steps-list" class="mepr-checkout-steps-sortable">
+
+            <?php // --- Built-in: Basic (id: account) --- ?>
+            <li class="mepr-checkout-step-row mepr-checkout-step-row--builtin" data-step-id="account">
+              <span class="mp-icon mp-icon-drag-target mepr-drag-disabled"></span>
+              <strong><?php esc_html_e('Basic', 'memberpress'); ?></strong>
+              <span class="mepr-builtin-badge"><?php esc_html_e('Built-in', 'memberpress'); ?></span>
+              <em class="mepr-description"><?php esc_html_e('Auto-skipped when user is logged in.', 'memberpress'); ?></em>
+            </li>
+
+            <?php // --- Built-in: Billing --- ?>
+            <li class="mepr-checkout-step-row mepr-checkout-step-row--builtin" data-step-id="billing">
+              <span class="mp-icon mp-icon-drag-target mepr-drag-disabled"></span>
+              <strong><?php esc_html_e('Billing', 'memberpress'); ?></strong>
+              <span class="mepr-builtin-badge"><?php esc_html_e('Built-in', 'memberpress'); ?></span>
+            </li>
+
+            <?php // --- Custom steps (from saved config) --- ?>
+            <?php
+            $checkout_steps      = is_array($mepr_options->checkout_steps) ? $mepr_options->checkout_steps : [];
+            // Checkout steps draw from fields with Show at Checkout enabled (show_on_signup=true).
+            $all_checkout_fields = array_filter(
+                (array) $mepr_options->custom_fields,
+                [MeprCheckoutStepsHelper::class, 'is_checkout_custom_field_visible']
+            );
+            // Build map: field_key => step label that owns it.
+            $field_step_map = [];
+            foreach ($checkout_steps as $cs) {
+                foreach ((array) ($cs['field_keys'] ?? []) as $fk) {
+                    $field_step_map[$fk] = $cs['label'];
+                }
+            }
+            foreach ($checkout_steps as $step_idx => $cs) :
+                $step_id     = isset($cs['id']) ? $cs['id'] : 'step-' . $step_idx;
+                $step_label  = isset($cs['label']) ? $cs['label'] : '';
+                $step_fkeys  = isset($cs['field_keys']) ? (array) $cs['field_keys'] : [];
+                $field_count = count($step_fkeys);
+                ?>
+            <li class="mepr-checkout-step-row mepr-checkout-step-row--custom" data-step-id="<?php echo esc_attr($step_id); ?>">
+              <span class="mp-icon mp-icon-drag-target"></span>
+              <input type="text"
+                     name="mepr-checkout-steps[<?php echo esc_attr($step_idx); ?>][label]"
+                     value="<?php echo esc_attr($step_label); ?>"
+                     class="mepr-step-name-input"
+                     placeholder="<?php esc_attr_e('Step Name', 'memberpress'); ?>" />
+              <input type="hidden"
+                     name="mepr-checkout-steps[<?php echo esc_attr($step_idx); ?>][id]"
+                     value="<?php echo esc_attr($step_id); ?>" />
+              <span class="mepr-step-field-count">
+                <?php
+                // Translators: %d: number of fields assigned to the step.
+                printf(esc_html(_n('%d field', '%d fields', $field_count, 'memberpress')), (int) $field_count);
+                ?>
+              </span>
+              <a href="#" class="mepr-step-toggle-fields" aria-expanded="false"><?php esc_html_e('Assign fields', 'memberpress'); ?> &#9660;</a>
+              <a href="#" class="mepr-checkout-step-remove" title="<?php esc_attr_e('Remove step', 'memberpress'); ?>">
+                <i class="mp-icon mp-icon-cancel-circled mp-16"></i>
+              </a>
+
+              <div class="mepr-step-fields-panel" style="display:none;">
+                <p class="mepr-step-fields-help"><em><?php esc_html_e('Check "Show at Checkout" on the Fields tab to make a field available here.', 'memberpress'); ?></em></p>
+                <?php if (!empty($all_checkout_fields)) : ?>
+                <ul class="mepr-step-field-list">
+                    <?php foreach ($all_checkout_fields as $field) :
+                        $is_assigned_here  = in_array($field->field_key, $step_fkeys, true);
+                        $assigned_to_label = isset($field_step_map[$field->field_key]) ? $field_step_map[$field->field_key] : null;
+                        $is_assigned_other = $assigned_to_label && !$is_assigned_here;
+                        ?>
+                  <li>
+                    <label <?php echo $is_assigned_other ? 'class="mepr-field-assigned-elsewhere"' : ''; ?>>
+                      <input type="checkbox"
+                             name="mepr-checkout-steps[<?php echo esc_attr($step_idx); ?>][field_keys][]"
+                             value="<?php echo esc_attr($field->field_key); ?>"
+                             <?php checked($is_assigned_here); ?>
+                             <?php disabled($is_assigned_other); ?> />
+                        <?php echo esc_html($field->field_name); ?>
+                        <?php if ($is_assigned_other) : ?>
+                        <em class="mepr-field-location">
+                            <?php
+                            // Translators: %s: name of the step the field is assigned to.
+                            printf(esc_html__('(in: %s)', 'memberpress'), esc_html($assigned_to_label));
+                            ?>
+                        </em>
+                        <?php endif; ?>
+                    </label>
+                  </li>
+                    <?php endforeach; ?>
+                </ul>
+                <?php endif; ?>
+              </div>
+            </li>
+            <?php endforeach; ?>
+
+            <?php // --- Built-in: Payment (always last) --- ?>
+            <li class="mepr-checkout-step-row mepr-checkout-step-row--builtin" data-step-id="payment">
+              <span class="mp-icon mp-icon-drag-target mepr-drag-disabled"></span>
+              <strong><?php esc_html_e('Payment', 'memberpress'); ?></strong>
+              <span class="mepr-builtin-badge"><?php esc_html_e('Built-in', 'memberpress'); ?></span>
+            </li>
+
+          </ul><!-- /.mepr-checkout-steps-sortable -->
+
+          <a href="#" id="mepr-add-checkout-step" class="button"><?php esc_html_e('+ Add Custom Step', 'memberpress'); ?></a>
+
+          <?php // Hidden template row for JS cloning when adding a new step. ?>
+          <script type="text/template" id="mepr-new-step-template">
+            <li class="mepr-checkout-step-row mepr-checkout-step-row--custom" data-step-id="">
+              <span class="mp-icon mp-icon-drag-target"></span>
+              <input type="text" name="" value="" class="mepr-step-name-input"
+                     placeholder="<?php esc_attr_e('Step Name', 'memberpress'); ?>" />
+              <input type="hidden" name="" value="" class="mepr-step-id-hidden" />
+              <span class="mepr-step-field-count">0 <?php esc_html_e('fields', 'memberpress'); ?></span>
+              <a href="#" class="mepr-step-toggle-fields" aria-expanded="false"><?php esc_html_e('Assign fields', 'memberpress'); ?> &#9660;</a>
+              <a href="#" class="mepr-checkout-step-remove" title="<?php esc_attr_e('Remove step', 'memberpress'); ?>">
+                <i class="mp-icon mp-icon-cancel-circled mp-16"></i>
+              </a>
+              <div class="mepr-step-fields-panel" style="display:none;">
+                <p class="mepr-step-fields-help"><em><?php esc_html_e('Check "Show at Checkout" on the Fields tab to make a field available here.', 'memberpress'); ?></em></p>
+                <?php if (!empty($all_checkout_fields)) : ?>
+                <ul class="mepr-step-field-list">
+                    <?php foreach ($all_checkout_fields as $field) : ?>
+                  <li>
+                    <label>
+                      <input type="checkbox"
+                             name=""
+                             value="<?php echo esc_attr($field->field_key); ?>" />
+                        <?php echo esc_html($field->field_name); ?>
+                    </label>
+                  </li>
+                    <?php endforeach; ?>
+                </ul>
+                <?php endif; ?>
+              </div>
+            </li>
+          </script>
+
+        </div><!-- /#mepr-checkout-steps-editor -->
+
+      </section>
+    </div><!-- /#cart.mepr-options-hidden-pane -->
+
     <?php MeprHooks::do_action('mepr_display_options'); ?>
 
     <p class="submit">
       <input type="submit" class="button button-primary" name="Submit" value="<?php esc_attr_e('Update Options', 'memberpress'); ?>" />
     </p>
-
   </form>
 </div>

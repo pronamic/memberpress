@@ -90,6 +90,7 @@
     $('body').on('change', 'select.group_products_dropdown', function() {
       var data = {
         action: 'mepr_is_product_already_in_group',
+        nonce: MeprAdminGroups.nonce,
         product_id: $(this).val()
       };
       $.post(ajaxurl, data, function(response) {
@@ -114,6 +115,11 @@
       newItem = newItem.replace(/_mepr_group_coupons\[TEMPLATE_INDEX\]/g, '_mepr_group_coupons[' + itemCount + ']');
       $('ol#sortable-coupons').append(newItem);
       reindexCouponFields();
+      // Init Tom Select on the newly added coupon search select.
+      var newSelect = $('ol#sortable-coupons li:last-child .mepr-coupon-search-select')[0];
+      if (newSelect) {
+        meprCouponSearch(newSelect, { maxItems: 1 });
+      }
       return false;
     });
     //Remove a coupon li

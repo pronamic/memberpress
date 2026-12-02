@@ -7,6 +7,21 @@ if (!defined('ABSPATH')) {
 class MeprUsersCtrl extends MeprBaseCtrl
 {
     /**
+     * User IDs whose billing details were saved this request and need a gateway sync,
+     * flushed once on shutdown via mepr_user_billing_details_changed.
+     *
+     * @var array<int,bool>
+     */
+    private static array $users_needing_billing_sync = [];
+
+    /**
+     * Whether the shutdown flush for billing syncs has been registered this request.
+     *
+     * @var boolean
+     */
+    private static bool $billing_sync_flush_registered = false;
+
+    /**
      * Load the necessary hooks for user management.
      *
      * @return void
@@ -23,6 +38,11 @@ class MeprUsersCtrl extends MeprBaseCtrl
         add_action('init', 'MeprUsersCtrl::maybe_disable_admin_bar', 3);
         add_action('wp_ajax_mepr_resend_welcome_email', 'MeprUsersCtrl::resend_welcome_email_callback');
         add_action('delete_user', 'MeprUsersCtrl::nullify_records_on_delete');
+        add_action('delete_user', 'MeprUsersCtrl::delete_user_files');
+
+        // Flag a billing sync when the member's email changes — front-end account
+        // saves and wp-admin profile edits both route email through wp_update_user.
+        add_action('profile_update', 'MeprUsersCtrl::detect_email_billing_change', 10, 2);
         add_action('admin_enqueue_scripts', 'MeprUsersCtrl::enqueue_scripts');
 
         // The bbPress profiles apparently pull this in on the front-end, so let's stop that.
@@ -74,7 +94,9 @@ class MeprUsersCtrl extends MeprBaseCtrl
 
         if (! empty($mepr_options->custom_fields)) {
             foreach ($mepr_options->custom_fields as $field) {
-                if ('tel' === $field->field_type && $field->show_on_signup) {
+                // The admin profile renders every global custom field regardless of the "Show at Signup"
+                // flag, so detect any phone field by type alone to ensure the library is enqueued.
+                if ('tel' === $field->field_type) {
                     $has_phone = true;
                     break;
                 }
@@ -83,22 +105,11 @@ class MeprUsersCtrl extends MeprBaseCtrl
 
         // Check if there's a phone field.
         if ($has_phone) {
-            wp_enqueue_style('mepr-phone-css', MEPR_CSS_URL . '/vendor/intlTelInput.min.css', [], '16.0.0');
+            wp_enqueue_style('mepr-phone-css', MEPR_CSS_URL . '/vendor/intlTelInput.min.css', [], MEPR_INTL_TEL_INPUT_CSS_VERSION);
             wp_enqueue_style('mepr-tel-config-css', MEPR_CSS_URL . '/tel_input.css', [], MEPR_VERSION);
-            wp_enqueue_script('mepr-phone-js', MEPR_JS_URL . '/vendor/intlTelInput.js', [], '16.0.0', true);
-            wp_enqueue_script('mepr-phone-utils-js', MEPR_JS_URL . '/vendor/intlTelInputUtils.js', ['mepr-phone-js'], '16.0.0', true);
+            wp_enqueue_script('mepr-phone-js', MEPR_JS_URL . '/vendor/intlTelInput.js', [], MEPR_INTL_TEL_INPUT_VERSION, true);
             wp_enqueue_script('mepr-tel-config-js', MEPR_JS_URL . '/tel_input.js', ['mepr-phone-js'], MEPR_VERSION, true);
-            wp_localize_script('mepr-tel-config-js', 'meprTel', MeprHooks::apply_filters('mepr_phone_input_config', [
-                'defaultCountry' => strtolower(get_option('mepr_biz_country')),
-                'onlyCountries'  => '',
-                'i18n' => [
-                    'selectCountryCode' => esc_html__('Select country code', 'memberpress'),
-                    'countryCodeOptions' => esc_html__('Country code options', 'memberpress'),
-                    'countryChangedTo' => esc_html__('Country changed to', 'memberpress'),
-                    'countryCode' => esc_html__('country code', 'memberpress'),
-                    'phoneNumberInput' => esc_html__('Phone number input', 'memberpress'),
-                ],
-            ]));
+            wp_localize_script('mepr-tel-config-js', 'meprTel', MeprHooks::apply_filters('mepr_phone_input_config', MeprUtils::get_phone_input_config()));
         }
     }
 
@@ -123,13 +134,18 @@ class MeprUsersCtrl extends MeprBaseCtrl
      *
      * @param  string  $email The user's email address.
      * @param  integer $page  The page number for pagination.
-     * @return array|void The result of the erasure process.
+     * @return array          Array of the erasure process result.
      */
     public static function erase_pii($email, $page = 1)
     {
         $user = get_user_by('email', $email);
         if (!$user) {
-            return;
+            return [
+                'items_removed'  => false,
+                'items_retained' => false,
+                'messages'       => [],
+                'done'           => true,
+            ];
         }
 
         delete_user_meta($user->ID, 'mepr_vat_number');
@@ -140,6 +156,10 @@ class MeprUsersCtrl extends MeprBaseCtrl
         delete_user_meta($user->ID, 'mepr-address-state');
         delete_user_meta($user->ID, 'mepr-address-zip');
         delete_user_meta($user->ID, 'mepr-address-country');
+
+        // These live outside the media library, so nothing else will ever remove them. Covers
+        // retired fields too, whose files sit at a guessable public URL.
+        self::remove_user_files($user->ID, true);
 
         return [
             'items_removed'  => true,
@@ -223,6 +243,61 @@ class MeprUsersCtrl extends MeprBaseCtrl
         return $id;
     }
 
+    /**
+     * Deletes the files uploaded through file custom fields when a user is deleted.
+     *
+     * Hooked on delete_user rather than deleted_user so the meta holding the file URLs can
+     * still be read.
+     *
+     * @param  integer $id The ID of the user being deleted.
+     * @return integer
+     */
+    public static function delete_user_files($id)
+    {
+        self::remove_user_files($id, false);
+
+        return $id;
+    }
+
+    /**
+     * Removes every user file a single user's meta points at.
+     *
+     * None of the user's own rows keeps their file alive, so one held in two of their fields
+     * still goes; only another member's reference spares it.
+     *
+     * @param  integer $user_id    The user whose files are being removed.
+     * @param  boolean $clear_meta Whether to clear the rows too. Needed on erasure, where the
+     *                             user survives; a deleted user loses all their meta anyway.
+     * @return void
+     */
+    private static function remove_user_files($user_id, $clear_meta)
+    {
+        $deleted = [];
+
+        foreach (MeprUsersHelper::get_user_file_meta_rows($user_id) as $row) {
+            foreach (MeprUsersHelper::extract_user_file_names($row->meta_value) as $name) {
+                if (isset($deleted[$name])) {
+                    continue;
+                }
+
+                $deleted[$name] = true;
+
+                MeprUsersHelper::delete_user_file(
+                    MeprUsersHelper::get_user_files_url() . '/' . $name,
+                    $user_id,
+                    $row->meta_key,
+                    true
+                );
+            }
+
+            // Only a bare URL row came from a file field; one embedding it in other data would
+            // lose that data with it, so there the file goes and the row stays.
+            if ($clear_meta && MeprUsersHelper::is_user_file_url($row->meta_value)) {
+                delete_user_meta($user_id, $row->meta_key);
+            }
+        }
+    }
+
     // Not needed
     // public static function unschedule_email_users_with_expiring_transactions()
     // {
@@ -265,13 +340,44 @@ class MeprUsersCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Gets the submitted form data for the profile field handlers.
+     *
+     * Every caller verifies a nonce first or only validates input:
+     * - core profile hooks, after check_admin_referer('update-user_{id}') in user-edit.php;
+     * - MeprCheckoutCtrl::handle_signup_form() and process_signup_form_ajax(), after the logged_in_purchase nonce;
+     * - MeprAccountCtrl::home() and save_profile_fields(), after the update_account and mepr_account_update nonces;
+     * - MeprCartCheckoutCtrl's custom fields step, after the mepr_cart_checkout_nonce nonce;
+     * - MeprUser::validate_signup() and MeprReadyLaunchCtrl::validate_account_fields(), which only validate.
+     *
+     * @return array The submitted form data.
+     */
+    private static function submitted_fields()
+    {
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- reached only after the calling handler verifies its nonce, or for validation only.
+        return $_POST;
+    }
+
+    /**
+     * Gets the submitted files for the profile field handlers.
+     *
+     * Same callers and guarantees as submitted_fields().
+     *
+     * @return array The submitted files.
+     */
+    private static function submitted_files()
+    {
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- reached only after the calling handler verifies its nonce, or for validation only.
+        return $_FILES;
+    }
+
+    /**
      * Save extra profile fields for a user.
      *
-     * @param  integer $user_id   The user ID.
-     * @param  boolean $validated Whether the fields have been validated.
-     * @param  boolean $product   The product object.
-     * @param  boolean $is_signup Whether this is during signup.
-     * @param  array   $selected  The selected fields to save.
+     * @param  integer           $user_id   The user ID.
+     * @param  boolean           $validated Whether the fields have been validated.
+     * @param  MeprProduct|false $product   The product object.
+     * @param  boolean           $is_signup Whether this is during signup.
+     * @param  array             $selected  The selected fields to save.
      * @return boolean
      */
     public static function save_extra_profile_fields($user_id, $validated = false, $product = false, $is_signup = false, $selected = [])
@@ -279,13 +385,15 @@ class MeprUsersCtrl extends MeprBaseCtrl
         $mepr_options = MeprOptions::fetch();
         $errors       = [];
         $user         = new MeprUser($user_id);
+        $posted       = self::submitted_fields();
 
-        if (isset($_POST[MeprUser::$user_message_str])) {
-            update_user_meta($user_id, MeprUser::$user_message_str, wp_slash(wp_kses_post(wp_unslash($_POST[MeprUser::$user_message_str]))));
+        if (isset($posted[MeprUser::$user_message_str])) {
+            update_user_meta($user_id, MeprUser::$user_message_str, wp_slash(wp_kses_post(wp_unslash($posted[MeprUser::$user_message_str]))));
         }
 
         // Get the right custom fields.
-        if (is_admin() && MeprUtils::is_mepr_admin()) { // An admin is editing the user's profile, so let's save all fields.
+        // WP-admin member profile: admins may edit all global fields (including those hidden from account).
+        if (is_admin() && MeprUtils::is_mepr_admin()) {
             $custom_fields = $mepr_options->custom_fields;
         } elseif ($product !== false) {
             if ($product->customize_profile_fields) {
@@ -294,18 +402,20 @@ class MeprUsersCtrl extends MeprBaseCtrl
                 $custom_fields = $mepr_options->custom_fields;
             }
         } else {
-            $custom_fields = $user->custom_profile_fields();
+            $custom_fields = $is_signup ? $user->custom_profile_fields() : $user->account_custom_profile_fields();
         }
 
         // Since we use user_* for these, we need to artifically set the $_POST keys correctly for this to work.
-        if (!isset($_POST['first_name']) || empty($_POST['first_name'])) {
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-            $_POST['first_name'] = (isset($_POST['user_first_name'])) ? MeprUtils::sanitize_name_field(wp_unslash($_POST['user_first_name'])) : '';
+        if (empty($posted['first_name'])) {
+            $_POST['first_name'] = (isset($posted['user_first_name']))
+                ? MeprUtils::sanitize_name_field(sanitize_text_field(wp_unslash($posted['user_first_name'])))
+                : '';
         }
 
-        if (!isset($_POST['last_name']) || empty($_POST['last_name'])) {
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-            $_POST['last_name'] = (isset($_POST['user_last_name'])) ? MeprUtils::sanitize_name_field(wp_unslash($_POST['user_last_name'])) : '';
+        if (empty($posted['last_name'])) {
+            $_POST['last_name'] = (isset($posted['user_last_name']))
+                ? MeprUtils::sanitize_name_field(sanitize_text_field(wp_unslash($posted['user_last_name'])))
+                : '';
         }
 
         $custom_fields[] = (object)[
@@ -327,11 +437,11 @@ class MeprUsersCtrl extends MeprBaseCtrl
             }
         }
 
-        if ($mepr_options->require_privacy_policy && isset($_POST['mepr_agree_to_privacy_policy'])) {
+        if ($mepr_options->require_privacy_policy && isset($posted['mepr_agree_to_privacy_policy'])) {
             update_user_meta($user_id, 'mepr_agree_to_privacy_policy', true);
         }
 
-        if ($mepr_options->require_tos && isset($_POST['mepr_agree_to_tos'])) {
+        if ($mepr_options->require_tos && isset($posted['mepr_agree_to_tos'])) {
             update_user_meta($user_id, 'mepr_agree_to_tos', true);
         }
 
@@ -345,8 +455,8 @@ class MeprUsersCtrl extends MeprBaseCtrl
 
         if (empty($errors)) {
             // TODO: move this somewhere it makes more sense.
-            if (isset($_POST['mepr-geo-country'])) {
-                update_user_meta($user_id, 'mepr-geo-country', wp_slash(sanitize_text_field(wp_unslash($_POST['mepr-geo-country']))));
+            if (isset($posted['mepr-geo-country'])) {
+                update_user_meta($user_id, 'mepr-geo-country', wp_slash(sanitize_text_field(wp_unslash($posted['mepr-geo-country']))));
             }
 
             foreach ($custom_fields as $line) {
@@ -356,7 +466,7 @@ class MeprUsersCtrl extends MeprBaseCtrl
                 }
 
                 // Don't do anything if this field isn't shown during signup, and this is a signup.
-                if ($is_signup && isset($line->show_on_signup) && !$line->show_on_signup) {
+                if ($is_signup && !MeprUsersHelper::is_signup_custom_field_visible($line, $product)) {
                     continue;
                 }
                 // Only allow admin to update if it is not shown in account.
@@ -364,52 +474,23 @@ class MeprUsersCtrl extends MeprBaseCtrl
                     continue;
                 }
 
-                if (isset($_POST[$line->field_key]) && !empty($_POST[$line->field_key])) {
-                    if (in_array($line->field_type, ['checkboxes', 'multiselect'], true)) {
-                        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-                        update_user_meta($user_id, $line->field_key, wp_slash(array_map('sanitize_text_field', array_filter(wp_unslash($_POST[$line->field_key])))));
-                    } elseif ($line->field_type === 'textarea') {
-                        update_user_meta($user_id, $line->field_key, wp_slash(wp_kses_post(wp_unslash($_POST[$line->field_key]))));
-                    } else {
-                        update_user_meta($user_id, $line->field_key, wp_slash(sanitize_text_field(wp_unslash($_POST[$line->field_key]))));
-                    }
-                } else {
-                    if ($line->field_type === 'file') {
-                        if (isset($_FILES[$line->field_key]['error']) && (int) $_FILES[$line->field_key]['error'] !== UPLOAD_ERR_NO_FILE) {
-                              $file = map_deep($_FILES[$line->field_key], 'sanitize_text_field');
-
-                            if (!empty($file['name']) && !empty($file['size']) && !empty($file['tmp_name']) && is_uploaded_file($file['tmp_name'])) {
-                                add_filter('upload_dir', 'MeprUsersHelper::get_upload_dir');
-                                add_filter('upload_mimes', 'MeprUsersHelper::get_allowed_mime_types');
-
-                                $pathinfo = pathinfo($file['name']);
-                                $filename = sanitize_file_name($pathinfo['filename'] . '_' . uniqid() . '.' . $pathinfo['extension']);
-                                $contents = @file_get_contents($file['tmp_name']);
-
-                                if ($contents !== false) {
-                                        $file = wp_upload_bits($filename, null, $contents);
-
-                                    if (isset($file['url'])) {
-                                        update_user_meta($user_id, $line->field_key, esc_url_raw($file['url']));
-                                    }
-                                }
-
-                                remove_filter('upload_mimes', 'MeprUsersHelper::get_allowed_mime_types');
-                                remove_filter('upload_dir', 'MeprUsersHelper::get_upload_dir');
-                            }
-                        }
-                    } elseif ($line->field_type === 'checkbox') {
-                        update_user_meta($user_id, $line->field_key, false);
-                    } elseif (in_array($line->field_type, ['checkboxes', 'multiselect'], true)) {
-                        update_user_meta($user_id, $line->field_key, []);
-                    } else {
-                        update_user_meta($user_id, $line->field_key, '');
-                    }
-                }
+                self::save_custom_field_value($user_id, $line);
             }
 
             if (!$is_signup) {
                 MeprEvent::record('member-account-updated', $user);
+
+                // A profile save that covers a billing field flags the member for the
+                // once-per-request billing sync, even when nothing changed, so re-saving
+                // pushes the saved details to a gateway customer that lacks them. A full
+                // save always covers one, since first_name and last_name are always in
+                // the saved fields.
+                if (
+                    empty($selected) ||
+                    !empty(array_intersect($selected, self::billing_detail_meta_keys($mepr_options)))
+                ) {
+                    self::mark_billing_sync_needed($user_id);
+                }
             }
 
             MeprHooks::do_action('mepr_user_account_saved', $user);
@@ -418,6 +499,150 @@ class MeprUsersCtrl extends MeprBaseCtrl
         }
 
         return false;
+    }
+
+    /**
+     * Persist one custom field's value from $_POST/$_FILES to user meta, type-aware.
+     *
+     * Single source of truth for custom-field persistence — handles array fields (checkboxes,
+     * multiselect), textarea, file uploads (via wp_upload_bits) and scalars, plus empty-value
+     * defaults. Field selection (which fields, signup vs account vs cart) is the caller's job.
+     *
+     * @param  integer $user_id The user to save to.
+     * @param  object  $line    The custom field definition.
+     * @return void
+     */
+    public static function save_custom_field_value($user_id, $line)
+    {
+        $posted = self::submitted_fields();
+        $files  = self::submitted_files();
+
+        if (isset($posted[$line->field_key]) && !empty($posted[$line->field_key])) {
+            if (in_array($line->field_type, ['checkboxes', 'multiselect'], true)) {
+                $choices = array_filter(array_map('sanitize_text_field', (array) wp_unslash($posted[$line->field_key])));
+                update_user_meta($user_id, $line->field_key, wp_slash($choices));
+            } elseif ($line->field_type === 'textarea') {
+                update_user_meta($user_id, $line->field_key, wp_slash(wp_kses_post(wp_unslash($posted[$line->field_key]))));
+            } else {
+                update_user_meta($user_id, $line->field_key, wp_slash(sanitize_text_field(wp_unslash($posted[$line->field_key]))));
+            }
+        } else {
+            if ($line->field_type === 'file') {
+                if (isset($files[$line->field_key]['error']) && (int) $files[$line->field_key]['error'] !== UPLOAD_ERR_NO_FILE) {
+                      $file = map_deep($files[$line->field_key], 'sanitize_text_field');
+
+                    if (!empty($file['name']) && !empty($file['size']) && !empty($file['tmp_name']) && is_uploaded_file($file['tmp_name'])) {
+                        // Kept so the file being replaced can be removed once the new one is stored.
+                        $previous_url = get_user_meta($user_id, $line->field_key, true);
+
+                        add_filter('upload_dir', 'MeprUsersHelper::get_upload_dir');
+                        add_filter('upload_mimes', 'MeprUsersHelper::get_allowed_mime_types');
+
+                        $pathinfo = pathinfo($file['name']);
+                        $filename = sanitize_file_name($pathinfo['filename'] . '_' . uniqid() . '.' . $pathinfo['extension']);
+                        $contents = @file_get_contents($file['tmp_name']);
+
+                        if ($contents !== false) {
+                                $file = wp_upload_bits($filename, null, $contents);
+
+                            if (isset($file['url'])) {
+                                $new_url = esc_url_raw($file['url']);
+                                $stored  = update_user_meta($user_id, $line->field_key, $new_url);
+
+                                // Remove the now-unreachable old file, but only once the new URL is
+                                // stored, or a failed write would strand the meta on a deleted file.
+                                if ($stored !== false && !empty($previous_url) && $previous_url !== $new_url) {
+                                    MeprUsersHelper::delete_user_file($previous_url, $user_id, $line->field_key);
+                                }
+                            }
+                        }
+
+                        remove_filter('upload_mimes', 'MeprUsersHelper::get_allowed_mime_types');
+                        remove_filter('upload_dir', 'MeprUsersHelper::get_upload_dir');
+                    }
+                }
+            } elseif ($line->field_type === 'checkbox') {
+                update_user_meta($user_id, $line->field_key, false);
+            } elseif (in_array($line->field_type, ['checkboxes', 'multiselect'], true)) {
+                update_user_meta($user_id, $line->field_key, []);
+            } else {
+                update_user_meta($user_id, $line->field_key, '');
+            }
+        }
+    }
+
+    /**
+     * The user-meta keys that make up a member's billing details for gateway sync.
+     *
+     * Covers the address fields, the VAT number, and the name fields that a
+     * gateway's customer record is built from.
+     *
+     * @param  MeprOptions $mepr_options The options instance.
+     * @return string[]
+     */
+    private static function billing_detail_meta_keys($mepr_options): array
+    {
+        $address_keys = array_map(
+            fn($field) => $field->field_key,
+            $mepr_options->address_fields
+        );
+
+        return array_merge($address_keys, ['mepr_vat_number', 'first_name', 'last_name']);
+    }
+
+    /**
+     * Flag a member's billing details as needing a gateway sync, registering the
+     * shutdown flush on first use so the sync fires exactly once per request
+     * however many times the member is flagged.
+     *
+     * @param  integer $user_id The user ID.
+     * @return void
+     */
+    public static function mark_billing_sync_needed(int $user_id): void
+    {
+        self::$users_needing_billing_sync[$user_id] = true;
+
+        if (!self::$billing_sync_flush_registered) {
+            add_action('shutdown', 'MeprUsersCtrl::flush_billing_sync');
+            self::$billing_sync_flush_registered = true;
+        }
+    }
+
+    /**
+     * Detect a member email change and flag a billing sync. Hooked to
+     * profile_update, which fires for front-end account saves and wp-admin
+     * profile edits alike (both route email through wp_update_user).
+     *
+     * @param  integer $user_id       The user ID.
+     * @param  WP_User $old_user_data The user record from before the update.
+     * @return void
+     */
+    public static function detect_email_billing_change(int $user_id, WP_User $old_user_data): void
+    {
+        $user = get_userdata($user_id);
+
+        if ($user && $old_user_data->user_email !== $user->user_email) {
+            self::mark_billing_sync_needed($user_id);
+        }
+    }
+
+    /**
+     * Fire mepr_user_billing_details_changed once for each member flagged this
+     * request: a member whose email or VAT details changed, or whose profile was
+     * saved on the account page or in the admin with any billing field, even
+     * when no value changed. Listeners (e.g. the Stripe gateway) re-push the
+     * whole customer, so the event carries only the member — not which fields
+     * changed, and not whether any did.
+     *
+     * @return void
+     */
+    public static function flush_billing_sync(): void
+    {
+        foreach (array_keys(self::$users_needing_billing_sync) as $user_id) {
+            MeprHooks::do_action('mepr_user_billing_details_changed', new MeprUser($user_id));
+        }
+
+        self::$users_needing_billing_sync = [];
     }
 
     /**
@@ -443,6 +668,8 @@ class MeprUsersCtrl extends MeprBaseCtrl
     ) {
         $mepr_options = MeprOptions::fetch();
         $errs         = [];
+        $posted       = self::submitted_fields();
+        $files        = self::submitted_files();
 
         // Prevent checking when adding a new user via WP's New User system
         // or if an admin is editing the profile in the dashboard.
@@ -459,17 +686,20 @@ class MeprUsersCtrl extends MeprBaseCtrl
             }
         } elseif (!is_null($user)) {
             $mepr_user     = new MeprUser($user->ID);
-            $custom_fields = $mepr_user->custom_profile_fields();
+            $custom_fields = $is_signup ? $mepr_user->custom_profile_fields() : $mepr_user->account_custom_profile_fields();
         } else {
             $custom_fields = $mepr_options->custom_fields;
         }
 
         // If the address line is set in POST then we should validate it.
-        if (isset($_POST['mepr-address-one'])) {
+        if (isset($posted['mepr-address-one'])) {
             $custom_fields = array_merge($mepr_options->address_fields, $custom_fields);
         }
 
         foreach ($custom_fields as $line) {
+            // Error text can reach plain-text outputs, so emoji stored as entities are decoded.
+            $field_name = MeprUtils::decode_emoji(stripslashes($line->field_name));
+
             // Allows fields to be selectively validated.
             if (! empty($selected) && ! in_array($line->field_key, $selected, true)) {
                 continue;
@@ -477,7 +707,7 @@ class MeprUsersCtrl extends MeprBaseCtrl
 
             // If we're processing a signup and the custom field is not set
             // to show on signup we need to make sure it isn't required.
-            if ($is_signup && $line->required && !$line->show_on_signup) {
+            if ($is_signup && $line->required && !MeprUsersHelper::is_signup_custom_field_visible($line, $product)) {
                 $line->required = false;
             } elseif (!$is_signup && !is_admin() && isset($line->show_in_account) && !$line->show_in_account) {
                 // Account page shouldn't show errors if the fields have been hidden from the account page.
@@ -485,18 +715,18 @@ class MeprUsersCtrl extends MeprBaseCtrl
             }
 
             // Special handling for state/province field - not required for countries without states.
-            if ($line->field_key === 'mepr-address-state' && isset($_POST['mepr-address-country'])) {
-                $country = sanitize_text_field(wp_unslash($_POST['mepr-address-country']));
+            if ($line->field_key === 'mepr-address-state' && isset($posted['mepr-address-country'])) {
+                $country = sanitize_text_field(wp_unslash($posted['mepr-address-country']));
                 if (in_array($country, MeprUtils::get_countries_without_states(), true)) {
                     $line->required = false;
                 }
             }
 
-            if ((!isset($_POST[$line->field_key]) || (empty($_POST[$line->field_key]) && $_POST[$line->field_key] !== '0')) && $line->required && 'file' !== $line->field_type) {
+            if ((!isset($posted[$line->field_key]) || (empty($posted[$line->field_key]) && $posted[$line->field_key] !== '0')) && $line->required && 'file' !== $line->field_type) {
                 $errs[$line->field_key] = sprintf(
                     // Translators: %s: field name.
                     __('%s is required.', 'memberpress'),
-                    stripslashes($line->field_name)
+                    $field_name
                 );
 
                 // This allows us to run this on dashboard profile fields as well as front end.
@@ -504,24 +734,24 @@ class MeprUsersCtrl extends MeprBaseCtrl
                     $errors->add($line->field_key, sprintf(
                         // Translators: %s: field name.
                         __('%s is required.', 'memberpress'),
-                        stripslashes($line->field_name)
+                        $field_name
                     ));
                 }
             }
 
             if ('file' === $line->field_type) {
-                $file_provided = isset($_FILES[$line->field_key]['error']) && (int) $_FILES[$line->field_key]['error'] !== UPLOAD_ERR_NO_FILE;
+                $file_provided = isset($files[$line->field_key]['error']) && (int) $files[$line->field_key]['error'] !== UPLOAD_ERR_NO_FILE;
 
                 if ($file_provided) {
                     // Validate new file upload.
-                    $file = map_deep($_FILES[$line->field_key], 'sanitize_text_field');
+                    $file = map_deep($files[$line->field_key], 'sanitize_text_field');
 
                     if (empty($file['tmp_name']) || empty($file['name']) || empty($file['size'])) {
                         if ($line->required) {
                             $errs[$line->field_key] = sprintf(
                                 // Translators: %s: field name.
                                 __('%s is required.', 'memberpress'),
-                                stripslashes($line->field_name)
+                                $field_name
                             );
                         }
                     } elseif ((int) $file['error'] === UPLOAD_ERR_OK) {
@@ -533,14 +763,14 @@ class MeprUsersCtrl extends MeprBaseCtrl
                             $errs[$line->field_key] = sprintf(
                                 // Translators: %s: field name.
                                 __('%s file type not allowed.', 'memberpress'),
-                                stripslashes($line->field_name)
+                                $field_name
                             );
                         }
                     } else {
                         $errs[$line->field_key] = sprintf(
                             // Translators: %s: field name.
                             __('%s could not be uploaded.', 'memberpress'),
-                            stripslashes($line->field_name)
+                            $field_name
                         );
                     }
                 } else {
@@ -552,39 +782,39 @@ class MeprUsersCtrl extends MeprBaseCtrl
                               $errs[$line->field_key] = sprintf(
                                 // Translators: %s: field name.
                                   __('%s is required.', 'memberpress'),
-                                  stripslashes($line->field_name)
+                                  $field_name
                               );
                         }
                     }
                 }
             }
 
-            if ($line->required && 'email' === $line->field_type && !empty($_POST[$line->field_key])) {
-                if (!is_email(stripcslashes(sanitize_email(wp_unslash($_POST[$line->field_key]))))) {
+            if ($line->required && 'email' === $line->field_type && !empty($posted[$line->field_key])) {
+                if (!is_email(stripcslashes(sanitize_email(wp_unslash($posted[$line->field_key]))))) {
                     $errs[$line->field_key] = sprintf(
                         // Translators: %s: field name.
                         __('%s is not a valid email address.', 'memberpress'),
-                        stripslashes($line->field_name)
+                        $field_name
                     );
                 }
             }
 
-            if ($line->required && 'url' === $line->field_type && !empty($_POST[$line->field_key])) {
-                if (!preg_match('/(https?:\/\/)?(www\.)?[-a-zA-Z0-9@:%._\+~#=]{2,256}\.[a-z]{2,6}\b([-a-zA-Z0-9@:%_\+.~#()?&\/\/=]*)/', sanitize_url(wp_unslash($_POST[$line->field_key])))) {
+            if ($line->required && 'url' === $line->field_type && !empty($posted[$line->field_key])) {
+                if (!preg_match('/(https?:\/\/)?(www\.)?[-a-zA-Z0-9@:%._\+~#=]{2,256}\.[a-z]{2,6}\b([-a-zA-Z0-9@:%_\+.~#()?&\/\/=]*)/', sanitize_url(wp_unslash($posted[$line->field_key])))) {
                     $errs[$line->field_key] = sprintf(
                         // Translators: %s: field name.
                         __('%s is not a valid URL.', 'memberpress'),
-                        stripslashes($line->field_name)
+                        $field_name
                     );
                 }
             }
 
-            if ('date' === $line->field_type && !empty($_POST[$line->field_key])) {
-                if (!MeprUtils::is_date(sanitize_text_field(wp_unslash($_POST[$line->field_key])))) {
+            if ('date' === $line->field_type && !empty($posted[$line->field_key])) {
+                if (!MeprUtils::is_date(sanitize_text_field(wp_unslash($posted[$line->field_key])))) {
                     $errs[$line->field_key] = sprintf(
                         // Translators: %s: field name.
                         __('%s is not a valid date.', 'memberpress'),
-                        stripslashes($line->field_name)
+                        $field_name
                     );
                 }
             }
@@ -606,7 +836,7 @@ class MeprUsersCtrl extends MeprBaseCtrl
 
         // The jQuery suggest plugin has already trimmed and escaped user input (\ becomes \\)
         // so we just need to sanitize the username.
-        $s = sanitize_user(wp_unslash($_GET['q'] ?? ''));
+        $s = sanitize_user(MeprAppCtrl::get_param('q'));
 
         if (strlen($s) < 2) {
             die; // Require 2 characters for matching.
@@ -726,21 +956,18 @@ class MeprUsersCtrl extends MeprBaseCtrl
         $mepr_options = MeprOptions::fetch();
 
         // Don't mess up AJAX requests.
-        if (defined('DOING_AJAX')) {
+        if (wp_doing_ajax()) {
             return;
         }
 
         // Don't mess up admin_post.php requests.
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only redirect check.
         if (strpos(sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'] ?? '')), 'admin-post.php') !== false && isset($_REQUEST['action'])) {
             return;
         }
 
         if ($mepr_options->lock_wp_admin && !current_user_can('delete_posts')) {
-            if (isset($mepr_options->login_redirect_url) && !empty($mepr_options->login_redirect_url)) {
-                MeprUtils::wp_redirect($mepr_options->login_redirect_url);
-            } else {
-                MeprUtils::wp_redirect(home_url());
-            }
+            MeprUtils::wp_redirect($mepr_options->resolved_login_redirect_url());
         }
     }
 
@@ -944,9 +1171,11 @@ class MeprUsersCtrl extends MeprBaseCtrl
             }
         }
 
-        ob_start();
-        MeprView::render('/shortcodes/list_users_subscriptions', get_defined_vars());
-        return ob_get_clean();
+        $view_vars = get_defined_vars();
+        $output    = MeprView::capture(static function () use ($view_vars) {
+            MeprView::render('/shortcodes/list_users_subscriptions', $view_vars);
+        });
+        return $output;
     }
 
     /**
@@ -978,9 +1207,11 @@ class MeprUsersCtrl extends MeprBaseCtrl
             return;
         }
 
-        ob_start();
-        MeprView::render('/shortcodes/user_files', get_defined_vars());
-        return ob_get_clean();
+        $view_vars = get_defined_vars();
+        $output    = MeprView::capture(static function () use ($view_vars) {
+            MeprView::render('/shortcodes/user_files', $view_vars);
+        });
+        return $output;
     }
 
     /**

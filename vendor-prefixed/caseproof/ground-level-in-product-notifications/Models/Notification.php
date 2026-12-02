@@ -122,7 +122,7 @@ class Notification
      * Appends the buttons to the notification content.
      *
      * @param array[] $buttons An array of buttons to append. The arrays are
-     *                         passed to {@see \GroundLevel\InProductNotifications\Models\Button::__construct}.
+     *                         passed to {@see \MemberPress\GroundLevel\InProductNotifications\Models\Button::__construct}.
      */
     private function appendButtons(array $buttons): void
     {

@@ -1,3 +1,36 @@
+/* Tom Select — coupon search dropdowns (coupons + groups pages) */
+.mepr-coupon-search-select + .ts-wrapper {
+  width: 100%;
+  max-width: 400px;
+}
+
+/* Single-select: narrower field to distinguish from multi-select */
+.mepr-coupon-search-select + .ts-wrapper.single {
+  max-width: 200px;
+}
+
+/* Selected item — single and multi */
+.mepr-coupon-search-select + .ts-wrapper.single .ts-control > div,
+.mepr-coupon-search-select + .ts-wrapper.multi .ts-control > div {
+  background: #f0f0f1;
+  border-color: #c3c4c7;
+  color: #1d2327;
+}
+
+/* Selected item when clicked/active */
+.mepr-coupon-search-select + .ts-wrapper.single .ts-control > div.active,
+.mepr-coupon-search-select + .ts-wrapper.multi .ts-control > div.active {
+  background: #dcdcde;
+  border-color: #c3c4c7;
+  color: #1d2327;
+}
+
+/* Highlighted option in dropdown */
+.mepr-coupon-search-select + .ts-wrapper .ts-dropdown .option.active {
+  background: #dcdcde;
+  color: #1d2327;
+}
+
 @keyframes pulse-black {
   0% {
     transform: scale(0.95);
@@ -30,27 +63,6 @@
     transform: scale(0.95);
     box-shadow: 0 0 0 0 rgba(51, 217, 178, 0);
   }
-}
-
-.memberpress-menu-pulse {
-  background: black;
-  border-radius: 50%;
-  box-shadow: 0 0 0 0 rgba(0, 0, 0, 1);
-  margin: 0;
-  height: 12px;
-  width: 12px;
-  transform: scale(1);
-  animation: pulse-black 2s infinite;
-  display: inline-block;
-  position: relative;
-  top: -10px;
-  right: 5px;
-}
-
-.memberpress-menu-pulse.green {
-  background: rgba(51, 217, 178, 1);
-  box-shadow: 0 0 0 0 rgba(51, 217, 178, 1);
-  animation: pulse-green 2s infinite;
 }
 
 .mepr-options-pane {
@@ -473,24 +485,6 @@ a i.mp-icon:hover {
 .mepr_updated {
   background-color: #def4c5 !important;
   border: 1px solid #4d8c2e !important;
-}
-
-table.mepr-addons-table {
-  box-sizing: border-box;
-  width: 100%;
-  border-collapse: collapse;
-}
-
-table.mepr-addons-table tr th,
-table.mepr-addons-table tr td {
-  text-align: left;
-  padding: 15px;
-  border: 1px solid #444444;
-}
-
-table.mepr-addons-table tr th {
-  font-weight: bold;
-  font-size: 120%;
 }
 
 .mepr-payment-option-prompt {
@@ -1043,13 +1037,10 @@ button.mepr_modal__close:hover {
   object-fit: cover;
   object-position: center;
 }
-.mepr-shared-mfp.mfp-bg {
+.mepr-shared-dialog.mepr-dialog-overlay {
   z-index: 100005;
 }
-.mepr-shared-mfp.mfp-wrap {
-  z-index: 100006;
-}
-.mepr-shared-mfp .mfp-content {
+.mepr-shared-dialog .mepr-dialog-content {
   z-index: 100007;
 }
 .mepr-shared-popup {
@@ -1233,7 +1224,6 @@ body.site-health-php .mepr-notice-dismiss-24hour{ display:none; }
 
 .mepr-notice-modal .button-secondary { margin-bottom: 15px; color: #FFF; max-width: 100%; white-space: pre-wrap; background: #135e96; border-color: #135e96; border: 0; border-radius: 100px; font-weight: 600; font-size: 16px; padding: 18px 32px; line-height: 1; -webkit-transition: all 0.3s linear 0s; transition: all 0.25s linear 0s; }
 .mepr-notice-modal .button-secondary:hover { color: #FFF;  background: linear-gradient(90deg, #CF3200 0%, #CF3200 0.01%, #F47B0D 100%);  }
-.mepr-drm-cta{ width: 280px; }
 
 .mepr-notice-modal .mepr-notice-desc form { display: flex; align-items: flex; justify-content: center; align-items: center; }
 
@@ -1288,10 +1278,6 @@ body.site-health-php .mepr-notice-dismiss-24hour{ display:none; }
 
 .mepr-help-text {
     margin-top: 10px;
-}
-
-@media (min-width: 680px) {
-  .mepr-notice-modal .button-reactivate-fee { margin-right: 20px; }
 }
 
 @media (max-width: 782px) {

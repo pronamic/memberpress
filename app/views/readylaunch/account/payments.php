@@ -32,14 +32,20 @@ if (! empty($payments)) {
         $prd      = $txn->product();
         $cc_last4 = '';
 
+        // Cart rows: format in the transaction's own currency. Signup/legacy rows
+        // with an empty column were booked in site primary — not the shopper cookie.
+        $row_currency = ($txn->is_cart_order() && !empty($txn->currency))
+            ? $txn->currency
+            : MeprCurrencyService::get_primary_currency();
+
         if ($txn->subscription_id > 0) {
             $sub      = $txn->subscription();
             $cc_last4 = $sub->cc_last4 ? '**** ' . $sub->cc_last4 : '';
         }
 
-        ob_start();
-        MeprHooks::do_action('mepr_account_payments_table_row', $payment);
-        $row_actions = ob_get_clean();
+        $row_actions = MeprView::capture(static function () use ($payment) {
+            MeprHooks::do_action('mepr_account_payments_table_row', $payment);
+        });
         ?>
     <tr class="mepr-payment-row <?php echo ( $alt ) ? 'mepr-alt-row' : ''; ?>" x-data="{open:false}">
     <td data-label="<?php echo esc_attr_x('Invoice', 'ui', 'memberpress'); ?>">
@@ -64,7 +70,7 @@ if (! empty($payments)) {
     ?></td>
     <td data-label="<?php echo esc_attr_x('Email', 'ui', 'memberpress'); ?>" class="mepr-payment-row__desc text-gray"><?php echo esc_html($mepr_current_user->user_email); ?></td>
     <td data-label="<?php echo esc_attr_x('Total', 'ui', 'memberpress'); ?>">
-        <?php echo esc_html(MeprAppHelper::format_currency($payment->total <= 0.00 ? $payment->amount : $payment->total)); ?>
+        <?php echo esc_html(MeprAppHelper::format_currency($payment->total <= 0.00 ? $payment->amount : $payment->total, true, true, false, $row_currency)); ?>
     </td>
         <?php if ($row_actions) { ?>
     <td class="mepr-pro-account-table__col-actions">

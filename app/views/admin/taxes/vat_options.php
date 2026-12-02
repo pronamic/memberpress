@@ -57,7 +57,7 @@
               <?php MeprAppHelper::info_tooltip(
                   'mepr-charge-business-customer-net-price',
                   __('Remove tax from valid Businesses', 'memberpress'),
-                  __('When enabled, and prices are "inclusive" of tax, then valid EU Businesses will have their tax removed and pay only the NET price of the membership. Invoice will show 0 tax by default.', 'memberpress')
+                  __('When enabled, and prices are "inclusive" of tax, then valid EU Businesses will have their tax removed and pay only the NET price of the product. Invoice will show 0 tax by default.', 'memberpress')
               ); ?>
             </th>
             <td>

@@ -28,6 +28,27 @@ class MeprReportsCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Verify the nonce and the capabilities of the user for a reports AJAX request.
+     *
+     * Reports expose revenue and customer data, so every AJAX endpoint here must
+     * be limited to admins. A nonce alone is not an authorization check: any
+     * logged-in user can generate a valid one for their own session.
+     *
+     * @param string $action The nonce action.
+     * @param string $param  The request parameter holding the nonce.
+     *
+     * @return void
+     */
+    private static function verify_ajax_request($action = 'mepr_reports', $param = 'report_nonce')
+    {
+        check_ajax_referer($action, $param);
+
+        if (!MeprUtils::is_mepr_admin()) {
+            MeprUtils::exit_with_status(403, __('Forbidden', 'memberpress'));
+        }
+    }
+
+    /**
      * Main function to render the reports page.
      *
      * @return void
@@ -79,13 +100,9 @@ class MeprReportsCtrl extends MeprBaseCtrl
      */
     public static function csv()
     {
-        check_ajax_referer('export_report', 'mepr_reports_nonce');
+        self::verify_ajax_request('export_report', 'mepr_reports_nonce');
 
-        if (!MeprUtils::is_mepr_admin()) {
-            MeprUtils::exit_with_status(403, __('Forbidden', 'memberpress'));
-        }
-
-        $export        = sanitize_text_field(wp_unslash($_REQUEST['export'] ?? ''));
+        $export        = MeprAppCtrl::get_param('export');
         $valid_exports = ['widget', 'yearly', 'monthly'];
         if (in_array($export, $valid_exports, true)) {
             call_user_func("MeprReportsCtrl::export_{$export}");
@@ -115,7 +132,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
      */
     public static function load_widget()
     {
-        check_ajax_referer('mepr_reports', 'report_nonce');
+        self::verify_ajax_request();
 
         $mepr_options    = MeprOptions::fetch();
         $currency_symbol = $mepr_options->currency_symbol;
@@ -214,7 +231,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
             ];
         }
 
-        echo json_encode($chart_data);
+        echo wp_json_encode($chart_data);
         die();
     }
 
@@ -225,10 +242,10 @@ class MeprReportsCtrl extends MeprBaseCtrl
      */
     public static function load_pie()
     {
-        check_ajax_referer('mepr_reports', 'report_nonce');
+        self::verify_ajax_request();
 
-        $year    = (isset($_REQUEST['year'])) ? sanitize_text_field(wp_unslash($_REQUEST['year'])) : false;
-        $month   = (isset($_REQUEST['month'])) ? sanitize_text_field(wp_unslash($_REQUEST['month'])) : false;
+        $year    = MeprAppCtrl::get_param('year', false);
+        $month   = MeprAppCtrl::get_param('month', false);
         $results = MeprReports::get_pie_data($year, $month);
 
         $chart_data =
@@ -236,7 +253,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
             'cols' =>
             [
                 [
-                    'label' => __('Membership', 'memberpress'),
+                    'label' => __('Product', 'memberpress'),
                     'type'  => 'string',
                 ],
                 [
@@ -264,7 +281,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
             ];
         }
 
-        echo json_encode($chart_data);
+        echo wp_json_encode($chart_data);
         die();
     }
 
@@ -285,7 +302,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
      */
     public static function load_monthly()
     {
-        check_ajax_referer('mepr_reports', 'report_nonce');
+        self::verify_ajax_request();
         self::monthly_table();
     }
 
@@ -299,12 +316,13 @@ class MeprReportsCtrl extends MeprBaseCtrl
     public static function monthly_table($export = false)
     {
         $mepr_options    = MeprOptions::fetch();
-        $type            = (isset($_REQUEST['type']) && !empty($_REQUEST['type'])) ? sanitize_text_field(wp_unslash($_REQUEST['type'])) : 'amounts';
+        $type            = MeprAppCtrl::get_param('type') ?: 'amounts';
         $currency_symbol = ($type === 'amounts') ? $mepr_options->currency_symbol : '';
-        $month           = (isset($_REQUEST['month']) && !empty($_REQUEST['month'])) ? sanitize_text_field(wp_unslash($_REQUEST['month'])) : gmdate('n');
-        $year            = (isset($_REQUEST['year']) && !empty($_REQUEST['year'])) ? sanitize_text_field(wp_unslash($_REQUEST['year'])) : gmdate('Y');
-        $product         = (isset($_REQUEST['product']) && !empty($_REQUEST['product']) && sanitize_text_field(wp_unslash($_REQUEST['product'])) !== 'all') ? sanitize_text_field(wp_unslash($_REQUEST['product'])) : 'all';
-        $q               = (isset($_REQUEST['q']) && !empty($_REQUEST['q']) && sanitize_text_field(wp_unslash($_REQUEST['q'])) !== 'none') ? sanitize_text_field(wp_unslash($_REQUEST['q'])) : [];
+        $month           = MeprAppCtrl::get_param('month') ?: gmdate('n');
+        $year            = MeprAppCtrl::get_param('year') ?: gmdate('Y');
+        $product         = MeprAppCtrl::get_param('product') ?: 'all';
+        $q               = MeprAppCtrl::get_param('q');
+        $q               = in_array($q, ['', '0', 'none'], true) ? [] : $q;
 
         if ($export) {
             $txns     = MeprReports::get_monthly_dataset('transactions', $month, $year, $product, $q);
@@ -410,7 +428,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
             ];
         }
 
-        echo json_encode($chart_data);
+        echo wp_json_encode($chart_data);
         die();
     }
 
@@ -431,7 +449,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
      */
     public static function load_yearly()
     {
-        check_ajax_referer('mepr_reports', 'report_nonce');
+        self::verify_ajax_request();
         self::yearly_table();
     }
 
@@ -445,11 +463,12 @@ class MeprReportsCtrl extends MeprBaseCtrl
     public static function yearly_table($export = false)
     {
         $mepr_options    = MeprOptions::fetch();
-        $type            = (isset($_REQUEST['type']) && !empty($_REQUEST['type'])) ? sanitize_text_field(wp_unslash($_REQUEST['type'])) : 'amounts';
+        $type            = MeprAppCtrl::get_param('type') ?: 'amounts';
         $currency_symbol = ($type === 'amounts') ? $mepr_options->currency_symbol : '';
-        $year            = (isset($_REQUEST['year']) && !empty($_REQUEST['year'])) ? sanitize_text_field(wp_unslash($_REQUEST['year'])) : gmdate('Y');
-        $product         = (isset($_REQUEST['product']) && !empty($_REQUEST['product']) && sanitize_text_field(wp_unslash($_REQUEST['product'])) !== 'all') ? sanitize_text_field(wp_unslash($_REQUEST['product'])) : 'all';
-        $q               = (isset($_REQUEST['q']) && !empty($_REQUEST['q']) && sanitize_text_field(wp_unslash($_REQUEST['q'])) !== 'none') ? sanitize_text_field(wp_unslash($_REQUEST['q'])) : '';
+        $year            = MeprAppCtrl::get_param('year') ?: gmdate('Y');
+        $product         = MeprAppCtrl::get_param('product') ?: 'all';
+        $q               = MeprAppCtrl::get_param('q');
+        $q               = in_array($q, ['0', 'none'], true) ? '' : $q;
 
         if ($export) {
             $filename = "memberpress-yearly-{$year}-{$type}-for-{$product}";
@@ -554,7 +573,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
             ];
         }
 
-        echo json_encode($chart_data);
+        echo wp_json_encode($chart_data);
         die();
     }
 
@@ -627,7 +646,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
      */
     public static function load_overall_info()
     {
-        check_ajax_referer('mepr_reports', 'report_nonce');
+        self::verify_ajax_request();
         wp_send_json_success([
             'output' => MeprView::get_string('/admin/reports/overall_info_blocks'),
         ]);
@@ -640,9 +659,9 @@ class MeprReportsCtrl extends MeprBaseCtrl
      */
     protected static function do_common_vars()
     {
-        $curr_month   = (isset($_GET['month']) && !empty($_GET['month'])) ? sanitize_text_field(wp_unslash($_GET['month'])) : gmdate('n');
-        $curr_year    = (isset($_GET['year']) && !empty($_GET['year'])) ? sanitize_text_field(wp_unslash($_GET['year'])) : gmdate('Y');
-        $curr_product = (isset($_GET['product']) && !empty($_GET['product'])) ? sanitize_text_field(wp_unslash($_GET['product'])) : 'all';
+        $curr_month   = MeprAppCtrl::get_param('month') ?: gmdate('n');
+        $curr_year    = MeprAppCtrl::get_param('year') ?: gmdate('Y');
+        $curr_product = MeprAppCtrl::get_param('product') ?: 'all';
 
         return [
             'curr_month'   => $curr_month,
@@ -658,7 +677,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
      */
     public static function load_month_info_blocks()
     {
-        check_ajax_referer('mepr_reports', 'report_nonce');
+        self::verify_ajax_request();
         wp_send_json_success([
             'output' => MeprView::get_string('/admin/reports/month_info_blocks', self::do_common_vars()),
         ]);
@@ -671,7 +690,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
      */
     public static function load_month_info_table()
     {
-        check_ajax_referer('mepr_reports', 'report_nonce');
+        self::verify_ajax_request();
         wp_send_json_success([
             'output' => MeprView::get_string('/admin/reports/month_table', self::do_common_vars()),
         ]);
@@ -684,7 +703,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
      */
     public static function load_year_info_blocks()
     {
-        check_ajax_referer('mepr_reports', 'report_nonce');
+        self::verify_ajax_request();
         wp_send_json_success([
             'output' => MeprView::get_string('/admin/reports/year_info_blocks', self::do_common_vars()),
         ]);
@@ -697,7 +716,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
      */
     public static function load_year_info_table()
     {
-        check_ajax_referer('mepr_reports', 'report_nonce');
+        self::verify_ajax_request();
         wp_send_json_success([
             'output' => MeprView::get_string('/admin/reports/year_table', self::do_common_vars()),
         ]);
@@ -710,7 +729,7 @@ class MeprReportsCtrl extends MeprBaseCtrl
      */
     public static function load_all_time_info_blocks()
     {
-        check_ajax_referer('mepr_reports', 'report_nonce');
+        self::verify_ajax_request();
         wp_send_json_success([
             'output' => MeprView::get_string('/admin/reports/all_time_info_blocks', self::do_common_vars()),
         ]);

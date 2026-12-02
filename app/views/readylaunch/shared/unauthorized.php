@@ -1,4 +1,5 @@
 <?php defined('ABSPATH') || exit; ?>
+<?php $mepr_options = MeprOptions::fetch(); ?>
 <div id="mepro-login-hero">
   <div class="mepro-boxed">
   <div class="mepro-login-contents">

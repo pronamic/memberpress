@@ -1,11 +1,14 @@
 <?php
 
-use MemberPress\GroundLevel\InProductNotifications\Services\Store;
+use MemberPress\GroundLevel\InProductNotifications\Services\Store as IPNStore;
 
 if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
+/**
+ * App controller.
+ */
 class MeprAppCtrl extends MeprBaseCtrl
 {
     /**
@@ -19,6 +22,7 @@ class MeprAppCtrl extends MeprBaseCtrl
         add_action('manage_pages_custom_column', 'MeprAppCtrl::custom_columns', 100, 2);
         add_action('registered_post_type', 'MeprAppCtrl::setup_columns', 10, 2);
         add_filter('the_content', 'MeprAppCtrl::page_route', 100);
+        add_action('template_redirect', 'MeprAppCtrl::maybe_prevent_page_caching');
         add_action('wp_enqueue_scripts', 'MeprAppCtrl::load_scripts', 1);
         add_action('admin_enqueue_scripts', 'MeprAppCtrl::load_admin_scripts', 1);
         add_action('init', 'MeprAppCtrl::parse_standalone_request', 10);
@@ -47,14 +51,17 @@ class MeprAppCtrl extends MeprBaseCtrl
 
         add_action('plugins_loaded', 'MeprAppCtrl::load_css');
 
-        add_action('init', [$this, 'load_translations']);
-
         add_filter('months_dropdown_results', [$this, 'cleanup_list_table_month_dropdown'], 10, 2);
 
         // Integrate with WP Debugging plugin - https://github.com/afragen/wp-debugging/issues/6.
         add_filter('wp_debugging_add_constants', 'MeprAppCtrl::integrate_wp_debugging');
 
         add_action('activated_plugin', 'MeprAppCtrl::activated_plugin');
+
+        // Hide IPN when announcements are disabled or the current user lacks access.
+        if (class_exists('MeprNotifications')) {
+            add_filter('mepr_ipn_user_has_permission', [MeprNotifications::class, 'has_access']);
+        }
     }
 
     /**
@@ -253,9 +260,11 @@ class MeprAppCtrl extends MeprBaseCtrl
         $except = ['attachment', 'memberpressproduct'];
         $except = MeprHooks::apply_filters('mepr_hide_cpt_access_column', $except);
 
-        if (isset($_GET['post_type']) || (isset($post_type) && !empty($post_type)) || (isset($post->post_type) && !empty($post->post_type))) {
-            if (!empty($_GET['post_type'])) {
-                $cpt = get_post_type_object(sanitize_text_field(wp_unslash($_GET['post_type'])));
+        $requested_post_type = self::get_param('post_type');
+
+        if ($requested_post_type !== '' || (isset($post_type) && !empty($post_type)) || (isset($post->post_type) && !empty($post->post_type))) {
+            if ($requested_post_type !== '') {
+                $cpt = get_post_type_object($requested_post_type);
             } elseif (!empty($post_type)) {
                 $cpt = get_post_type_object($post_type);
             } elseif (!empty($post->post_type)) { // Try individual post last.
@@ -310,8 +319,7 @@ class MeprAppCtrl extends MeprBaseCtrl
         $public_post_types = MeprRule::public_post_types();
 
         if (
-            'post.php' !== $pagenow or !isset($_REQUEST['action']) or
-            $_REQUEST['action'] !== 'edit' or !in_array($post->post_type, $public_post_types, true)
+            'post.php' !== $pagenow or self::get_param('action') !== 'edit' or !in_array($post->post_type, $public_post_types, true)
         ) {
             return;
         }
@@ -527,27 +535,38 @@ class MeprAppCtrl extends MeprBaseCtrl
             return;
         }
 
-        $notifications_count = MeprNotifications::has_access() ?
-            count(
-                MeprGrdLvlCtrl::getContainer()->get(Store::class)->fetch()->notifications(false, Store::FILTER_UNREAD)
-            ) : 0;
+        /*
+         * The unread badge is an IPN surface. A build without the package has
+         * no store to count, so the menu renders without a count rather than
+         * resolving a service that does not exist. Guarded on the store, which
+         * the container has to resolve, and on MeprNotifications, whose access
+         * check is only meaningful once the store resolves.
+         */
+        $notifications_count = 0;
+
+        if (class_exists(IPNStore::class) && class_exists('MeprNotifications') && MeprNotifications::has_access()) {
+            $notifications_count = count(
+                memberpress()->container()->get(IPNStore::class)->fetch()->notifications(false, IPNStore::FILTER_UNREAD)
+            );
+        }
         $notifications_icon  = '';
         if ($notifications_count) {
-            ob_start(); ?>
+            $notifications_icon = MeprView::capture(static function () use ($notifications_count) {
+                ?>
             <span>
                 <span class="mepr-admin-bar-notifications-count" aria-hidden="true">
                     <?php echo esc_html($notifications_count); ?>
                 </span>
                 <span class="screen-reader-text">
-                    <?php sprintf(
+                    <?php echo esc_html(sprintf(
                         // Translators: %1$d: number of unread messages.
                         __('%1$d unread message(s)', 'memberpress'),
                         $notifications_count
-                    ); ?>
+                    )); ?>
                 </span>
             </span>
-            <?php
-            $notifications_icon = ob_get_clean();
+                <?php
+            });
         }
 
         $wp_admin_bar->add_menu([
@@ -593,18 +612,28 @@ class MeprAppCtrl extends MeprBaseCtrl
             'href'   => admin_url('admin.php?page=memberpress-members'),
         ]);
 
-        $wp_admin_bar->add_node([
-            'id'     => 'mepr_admin_bar_coupons',
-            'parent' => 'mepr_admin_bar',
-            'title'  => __('Coupons', 'memberpress'),
-            'href'   => admin_url('edit.php?post_type=memberpresscoupon'),
-        ]);
+        /**
+         * Lets modules add admin-bar nodes between the plugin's own entries.
+         *
+         * @param array         $nodes        Node definitions to add.
+         * @param WP_Admin_Bar  $wp_admin_bar The admin bar.
+         */
+        foreach (MeprHooks::apply_filters('mepr_admin_bar_nodes', [], $wp_admin_bar) as $node) {
+            $wp_admin_bar->add_node($node);
+        }
 
         $wp_admin_bar->add_node([
             'id'     => 'mepr_admin_bar_memberships',
             'parent' => 'mepr_admin_bar',
-            'title'  => __('Memberships', 'memberpress'),
+            'title'  => __('Products', 'memberpress'),
             'href'   => admin_url('edit.php?post_type=memberpressproduct'),
+        ]);
+
+        $wp_admin_bar->add_node([
+            'id'     => 'mepr_admin_bar_orders',
+            'parent' => 'mepr_admin_bar',
+            'title'  => __('Orders', 'memberpress'),
+            'href'   => admin_url('admin.php?page=memberpress-orders'),
         ]);
 
         $wp_admin_bar->add_node([
@@ -620,34 +649,40 @@ class MeprAppCtrl extends MeprBaseCtrl
             'title'  => __('Transactions', 'memberpress'),
             'href'   => admin_url('admin.php?page=memberpress-trans'),
         ]);
+
+        $wp_admin_bar->add_node([
+            'id'     => 'mepr_admin_bar_orders',
+            'parent' => 'mepr_admin_bar',
+            'title'  => __('Orders', 'memberpress'),
+            'href'   => admin_url('admin.php?page=memberpress-orders'),
+        ]);
     }
 
     /**
-     * Redirect to the MemberPress Dashboard page.
+     * Render callback for the MemberPress top-level menu page.
+     *
+     * The load-toplevel_page_memberpress hook always redirects away before
+     * this would run; add_menu_page() still requires a callable here.
      *
      * @return void
      */
     public static function toplevel_menu_route()
     {
-        ?>
-        <script>
-            window.location.href = '<?php echo esc_js(esc_url_raw(admin_url('admin.php?page=memberpress-dashboard'))); ?>';
-        </script>
-        <?php
     }
 
     /**
-     * Redirect to the MemberPress members page.
+     * Redirect to the MemberPress Dashboard page.
+     *
+     * Runs on the load-toplevel_page_memberpress hook, before any admin
+     * chrome or page output has been sent, so the redirect happens
+     * server-side instead of after a full page render.
      *
      * @return void
      */
-    public static function toplevel_menu_drm_route()
+    public static function redirect_toplevel_menu()
     {
-        ?>
-        <script>
-            window.location.href = '<?php echo esc_js(esc_url_raw(admin_url('admin.php?page=memberpress-members'))); ?>';
-        </script>
-        <?php
+        wp_safe_redirect(admin_url('admin.php?page=memberpress-dashboard'));
+        exit;
     }
 
     /**
@@ -658,7 +693,7 @@ class MeprAppCtrl extends MeprBaseCtrl
     public static function menu()
     {
         if (class_exists('MeprDrmHelper') && MeprDrmHelper::is_locked()) {
-            MeprAppCtrl::mepr_drm_menu();
+            MeprDrmHelper::menu();
         } else {
             MeprAppCtrl::mepr_menu();
         }
@@ -733,10 +768,16 @@ class MeprAppCtrl extends MeprBaseCtrl
         $new_order = [];
         $i         = 6;
 
+        $products_menu_file = 'edit.php?post_type=' . MeprProduct::$cpt;
+
         foreach ($submenu['memberpress'] as $sub) {
             if ($sub[0] === __('Dashboard', 'memberpress')) {
                 $new_order[0] = $sub;
-            } elseif ($sub[0] === __('Memberships', 'memberpress')) {
+            } elseif (
+                (isset($sub[2]) && $sub[2] === $products_menu_file)
+                || $sub[0] === __('Products', 'memberpress')
+                || $sub[0] === __('Memberships', 'memberpress')
+            ) {
                 $new_order[1] = $sub;
             } elseif ($sub[0] === __('Groups', 'memberpress')) {
                 $new_order[2] = $sub;
@@ -797,7 +838,9 @@ class MeprAppCtrl extends MeprBaseCtrl
             MeprReadyLaunchCtrl::template_active('checkout') ||
             MeprReadyLaunchCtrl::template_active('thankyou') ||
             MeprReadyLaunchCtrl::template_active('login') ||
-            MeprReadyLaunchCtrl::template_active('pricing')
+            MeprReadyLaunchCtrl::template_active('pricing') ||
+            MeprReadyLaunchCtrl::template_active('shop') ||
+            MeprReadyLaunchCtrl::template_active('cart')
         ) {
             register_sidebar([
                 'name'          => _x('ReadyLaunch™️ General Footer', 'ui', 'memberpress'),
@@ -848,6 +891,54 @@ class MeprAppCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Keeps full-page caches from storing the login, checkout and cart pages, which embed nonces.
+     *
+     * @return void
+     */
+    public static function maybe_prevent_page_caching()
+    {
+        if (self::embeds_nonces(is_singular() ? get_queried_object() : null)) {
+            self::prevent_page_caching();
+        }
+    }
+
+    /**
+     * Whether a page is the login, product checkout, cart or cart checkout page.
+     *
+     * @param  mixed $post The page being viewed.
+     * @return boolean
+     */
+    public static function embeds_nonces($post)
+    {
+        if (!$post instanceof WP_Post) {
+            return false;
+        }
+
+        $mepr_options = MeprOptions::fetch();
+
+        return MeprUser::is_login_page($post) ||
+            false !== MeprProduct::is_product_page($post) ||
+            has_block('memberpress/checkout', $post) ||
+            (!empty($mepr_options->cart_page_id) && (int) $post->ID === (int) $mepr_options->cart_page_id) ||
+            (!empty($mepr_options->cart_checkout_page_id) &&
+                (int) $post->ID === (int) $mepr_options->cart_checkout_page_id);
+    }
+
+    /**
+     * Tells page caches and browsers not to store the current response.
+     *
+     * @return void
+     */
+    public static function prevent_page_caching()
+    {
+        if (!defined('DONOTCACHEPAGE')) {
+            define('DONOTCACHEPAGE', true);
+        }
+
+        nocache_headers();
+    }
+
+    /**
      * Routes for WordPress pages -- we're just replacing content here folks.
      *
      * @param  string $content The content.
@@ -892,79 +983,93 @@ class MeprAppCtrl extends MeprBaseCtrl
                         $account_ctrl = MeprCtrlFactory::fetch('account');
                         $content      = $account_ctrl->display_account_form($content);
                     } catch (Exception $e) {
-                        ob_start();
-                        ?>
+                        $content = MeprView::capture(static function () {
+                            ?>
             <div class="mepr_error"><?php esc_html_e('We can\'t display your account form right now. Please come back soon and try again.', 'memberpress'); ?></div>
-                        <?php
-                        $content = ob_get_clean();
+                            <?php
+                        });
                     }
                 }
                 break;
             case $mepr_options->login_page_id:
-                ob_start();
-
                 $action            = self::get_param('action');
                 $manual_login_form = get_post_meta($current_post->ID, '_mepr_manual_login_form', true);
-                try {
-                    $login_ctrl = MeprCtrlFactory::fetch('login');
 
-                    if ($action and $action === 'forgot_password') {
-                        $login_ctrl->display_forgot_password_form();
-                    } elseif ($action and $action === 'mepr_process_forgot_password') {
-                        $login_ctrl->process_forgot_password_form();
-                    } elseif ($action and $action === 'reset_password') {
-                        $login_ctrl->display_reset_password_form(self::get_param('mkey', ''), self::get_param('u', ''));
-                    } elseif ($action and $action === 'mepr_process_reset_password_form' && isset($_POST['errors'])  && !empty($_POST['errors'])) {
-                        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-                        $login_ctrl->display_reset_password_form_errors($_POST['errors']);
-                    } elseif (!$manual_login_form || ($manual_login_form && $action === 'mepr_unauthorized')) {
-                        $message = '';
+                $login_output = MeprView::capture(static function () use (
+                    $action,
+                    $manual_login_form,
+                    $mepr_options,
+                    $current_post
+                ) {
+                    try {
+                        $login_ctrl = MeprCtrlFactory::fetch('login');
 
-                        if ($action and $action === 'mepr_unauthorized') {
-                            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-                            $resource       = isset($_REQUEST['redirect_to']) ? esc_url(urldecode(wp_unslash($_REQUEST['redirect_to']))) : esc_html__('the requested resource.', 'memberpress');
-                            $unauth_message = $mepr_options->unauthorized_message;
+                        if ($action and $action === 'forgot_password') {
+                            $login_ctrl->display_forgot_password_form();
+                        } elseif ($action and $action === 'mepr_process_forgot_password') {
+                            $login_ctrl->process_forgot_password_form();
+                        } elseif ($action and $action === 'reset_password') {
+                            $login_ctrl->display_reset_password_form(
+                                self::get_param('mkey', ''),
+                                self::get_param('u', '')
+                            );
+                        } elseif (
+                            $action
+                            && $action === 'mepr_process_reset_password_form'
+                            && MeprRequestErrors::has('reset_password')
+                        ) {
+                            $login_ctrl->display_reset_password_form_errors(MeprRequestErrors::get('reset_password'));
+                        } elseif (!$manual_login_form || ($manual_login_form && $action === 'mepr_unauthorized')) {
+                            $message = '';
 
-                            // Maybe override the message if a page id is set.
-                            if (isset($_GET['mepr-unauth-page'])) {
-                                $unauth_post    = get_post((int)$_GET['mepr-unauth-page']);
-                                $unauth         = MeprRule::get_unauth_settings_for($unauth_post);
-                                $unauth_message = $unauth->message;
+                            if ($action and $action === 'mepr_unauthorized') {
+                                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display value; read raw so urldecode() sees the %xx sequences, then esc_url_raw() sanitizes it.
+                                $raw_redirect_to = isset($_REQUEST['redirect_to']) && is_string($_REQUEST['redirect_to']) ? wp_unslash($_REQUEST['redirect_to']) : '';
+                                $redirect_to     = '' !== $raw_redirect_to ? esc_url_raw(urldecode($raw_redirect_to)) : '';
+                                $resource        = '' !== $redirect_to
+                                    ? esc_url($redirect_to)
+                                    : esc_html__('the requested resource.', 'memberpress');
+                                $unauth_message  = $mepr_options->unauthorized_message;
+
+                                // Maybe override the message if a page id is set.
+                                if (self::get_param('mepr-unauth-page') !== '') {
+                                    $unauth_post    = get_post((int) self::get_param('mepr-unauth-page'));
+                                    $unauth         = MeprRule::get_unauth_settings_for($unauth_post);
+                                    $unauth_message = $unauth->message;
+                                }
+
+                                $unauth_message = wpautop(MeprHooks::apply_filters('mepr_unauthorized_message', do_shortcode($unauth_message), $current_post));
+
+                                $message = '<p id="mepr-unauthorized-for-resource">' . __('Unauthorized for', 'memberpress') . ': <span id="mepr-unauthorized-resource-url">' . $resource . '</span></p>' . $unauth_message;
                             }
 
-                            $unauth_message = wpautop(MeprHooks::apply_filters('mepr_unauthorized_message', do_shortcode($unauth_message), $current_post));
-
-                            $message = '<p id="mepr-unauthorized-for-resource">' . __('Unauthorized for', 'memberpress') . ': <span id="mepr-unauthorized-resource-url">' . $resource . '</span></p>' . $unauth_message;
+                            $login_ctrl->display_login_form(false, false, $message);
                         }
+                    } catch (Exception $e) {
+                        $login_actions = [
+                            'forgot_password',
+                            'mepr_process_forgot_password',
+                            'reset_password',
+                            'mepr_process_reset_password_form',
+                            'mepr_unauthorized',
+                        ];
 
-                        $login_ctrl->display_login_form(false, false, $message);
+                        if ($action && in_array($action, $login_actions, true)) {
+                            ?>
+                <div class="mepr_error"><?php esc_html_e('There was a problem with our system. Please come back soon and try again.', 'memberpress'); ?></div>
+                            <?php
+                        }
                     }
-                } catch (Exception $e) {
-                    $login_actions = [
-                        'forgot_password',
-                        'mepr_process_forgot_password',
-                        'reset_password',
-                        'mepr_process_reset_password_form',
-                        'mepr_unauthorized',
-                    ];
-
-                    if ($action && in_array($action, $login_actions, true)) {
-                        ?>
-            <div class="mepr_error"><?php esc_html_e('There was a problem with our system. Please come back soon and try again.', 'memberpress'); ?></div>
-                        <?php
-                    }
-                }
+                });
 
                 // Some crazy trickery here to prevent from having to completely rewrite a lot of crap
                 // This is a fix for https://github.com/Caseproof/memberpress/issues/609.
                 if (!$manual_login_form || ($action && $action === 'bpnoaccess')) { // BuddyPress fix.
-                    $content .= ob_get_clean();
+                    $content .= $login_output;
                 } elseif ($action) {
                     $match_str = '#' . preg_quote('<!-- mp-login-form-start -->') . '.*' . preg_quote('<!-- mp-login-form-end -->') . '#s';
                     // The preg_quote below helps fix an issue with the math captcha add-on when using a shortcode for login.
-                    $content = stripslashes(preg_replace($match_str, ob_get_clean(), preg_quote($content)));
-                } else { // Do nothing really.
-                    ob_end_clean();
+                    $content = stripslashes(preg_replace($match_str, $login_output, preg_quote($content)));
                 }
                 break;
             case $mepr_options->thankyou_page_id:
@@ -996,19 +1101,19 @@ class MeprAppCtrl extends MeprBaseCtrl
         $is_product_page = ( false !== ( $prd = MeprProduct::is_product_page($post) ) );
         // For ReadyLaunch template selection, only consider actual product post types (not shortcodes)
         // OR ReadyLaunch blocks (memberpress/checkout block).
-        $is_readylaunch_block = (function_exists('has_block') && has_block('memberpress/checkout', $post));
+        $is_readylaunch_block    = (function_exists('has_block') && has_block('memberpress/checkout', $post));
         $is_actual_product_page = (is_object($post) && property_exists($post, 'post_type') && $post->post_type === MeprProduct::$cpt) || $is_readylaunch_block;
-        $is_group_page   = ( false !== ( $grp = MeprGroup::is_group_page($post) ) );
-        $is_login_page   = MeprUser::is_login_page($post);
-        $is_account_page = MeprUser::is_account_page($post);
-        $global_styles   = $mepr_options->global_styles;
+        $is_group_page          = ( false !== ( $grp = MeprGroup::is_group_page($post) ) );
+        $is_login_page          = MeprUser::is_login_page($post);
+        $is_account_page        = MeprUser::is_account_page($post);
+        $global_styles          = $mepr_options->global_styles;
 
         MeprHooks::do_action('mepr_enqueue_scripts', $is_product_page, $is_group_page, $is_account_page);
 
         // Yeah we enqueue this globally all the time so the login form will work on any page.
         wp_enqueue_style('mp-theme', MEPR_CSS_URL . '/ui/theme.css', null, MEPR_VERSION);
 
-        if (($global_styles || $is_account_page) && ! has_block('memberpress/pro-account-tabs')) {
+        if (($global_styles || $is_account_page) && ! has_block('memberpress/pro-account-tabs') && ! MeprAppHelper::block_template_has_block('readylaunch-account')) {
             wp_enqueue_style('mp-account-css', MEPR_CSS_URL . '/ui/account.css', null, MEPR_VERSION);
         }
 
@@ -1033,8 +1138,7 @@ class MeprAppCtrl extends MeprBaseCtrl
             wp_enqueue_style('jquery-ui-timepicker-addon', MEPR_CSS_URL . '/vendor/jquery-ui-timepicker-addon.css', ['mepr-jquery-ui-smoothness'], MEPR_VERSION);
 
             $popup_ctrl = new MeprPopupCtrl();
-            wp_enqueue_style('jquery-magnific-popup', $popup_ctrl->popup_css);
-            wp_enqueue_script('jquery-magnific-popup', $popup_ctrl->popup_js, ['jquery']);
+            $popup_ctrl->enqueue_dialog_assets();
 
             $prereqs = MeprHooks::apply_filters('mepr_signup_styles', []);
             wp_enqueue_style('mp-signup', MEPR_CSS_URL . '/signup.css', $prereqs, MEPR_VERSION);
@@ -1055,8 +1159,8 @@ class MeprAppCtrl extends MeprBaseCtrl
             wp_register_script('mp-i18n', MEPR_JS_URL . '/i18n.js', [], MEPR_VERSION);
 
             $i18n                        = [
-                'states'  => MeprUtils::states(),
-                'ajaxurl' => admin_url('admin-ajax.php'),
+                'states'                   => MeprUtils::states(),
+                'ajaxurl'                  => admin_url('admin-ajax.php'),
                 'countries_without_states' => MeprUtils::get_countries_without_states(),
             ];
             $i18n['please_select_state'] = __('-- Select State --', 'memberpress');
@@ -1064,7 +1168,7 @@ class MeprAppCtrl extends MeprBaseCtrl
 
             $prereqs = MeprHooks::apply_filters(
                 'mepr_signup_scripts',
-                ['jquery','jquery.payment','mp-validate','mp-i18n','mp-datepicker'],
+                ['jquery','jquery.payment','mp-validate','mp-i18n','mp-datepicker','mepr-dialog'],
                 $is_product_page,
                 $is_account_page
             );
@@ -1073,8 +1177,8 @@ class MeprAppCtrl extends MeprBaseCtrl
 
             $local_data = [
                 'coupon_nonce'                  => wp_create_nonce('mepr_coupons'),
-                'spc_enabled'                   => ( $mepr_options->enable_spc || $mepr_options->design_enable_checkout_template ),
-                'spc_invoice'                   => ( $mepr_options->enable_spc_invoice || $mepr_options->design_enable_checkout_template ),
+                'spc_enabled'                   => ( $mepr_options->enable_spc || $mepr_options->design_enable_checkout_template || MeprFseHelper::is_fse_mode_active() ),
+                'spc_invoice'                   => ( $mepr_options->enable_spc_invoice || $mepr_options->design_enable_checkout_template || MeprFseHelper::is_fse_mode_active() ),
                 'is_product_page'               => $is_actual_product_page,
                 'no_compatible_pms'             => (
                     // Translators: %s: payment method name.
@@ -1106,7 +1210,7 @@ class MeprAppCtrl extends MeprBaseCtrl
         }
 
         if ($global_styles || $is_group_page) {
-            wp_enqueue_style('mp-plans-css', MEPR_CSS_URL . '/plans.min.css', [], MEPR_VERSION);
+            wp_enqueue_style('mp-plans-css', MEPR_CSS_URL . '/plans.css', [], MEPR_VERSION);
         }
     }
 
@@ -1150,7 +1254,7 @@ class MeprAppCtrl extends MeprBaseCtrl
         global $wp_version;
 
         $popup_ctrl = new MeprPopupCtrl();
-        wp_enqueue_style('jquery-magnific-popup', $popup_ctrl->popup_css);
+        $popup_ctrl->enqueue_dialog_assets();
 
         wp_register_style(
             'mepr-settings-table-css',
@@ -1161,7 +1265,7 @@ class MeprAppCtrl extends MeprBaseCtrl
         wp_enqueue_style(
             'mepr-admin-shared-css',
             MEPR_CSS_URL . '/admin-shared.css',
-            ['wp-pointer','jquery-magnific-popup','mepr-settings-table-css'],
+            ['wp-pointer','mepr-dialog','mepr-settings-table-css'],
             MEPR_VERSION
         );
         wp_enqueue_style(
@@ -1177,19 +1281,18 @@ class MeprAppCtrl extends MeprBaseCtrl
             MEPR_VERSION
         );
 
-        wp_register_script('jquery-magnific-popup', $popup_ctrl->popup_js, ['jquery']);
-        wp_enqueue_script('mepr-tooltip', MEPR_JS_URL . '/tooltip.js', ['jquery','wp-pointer','jquery-magnific-popup'], MEPR_VERSION);
+        wp_enqueue_script('mepr-tooltip', MEPR_JS_URL . '/tooltip.js', ['jquery','wp-pointer','mepr-dialog'], MEPR_VERSION);
         wp_register_script('mepr-settings-table-js', MEPR_JS_URL . '/settings_table.js', ['jquery'], MEPR_VERSION);
         wp_register_script('mepr-cookie-js', MEPR_JS_URL . '/vendor/js.cookie.min.js', [], '2.2.1');
-        wp_enqueue_script('mepr-admin-shared-js', MEPR_JS_URL . '/admin_shared.js', ['jquery', 'jquery-magnific-popup', 'mepr-settings-table-js', 'mepr-cookie-js'], MEPR_VERSION);
+        wp_enqueue_script('mepr-admin-shared-js', MEPR_JS_URL . '/admin_shared.js', ['jquery', 'mepr-dialog', 'mepr-settings-table-js', 'mepr-cookie-js'], MEPR_VERSION);
         wp_localize_script('mepr-admin-shared-js', 'MeprAdminShared', [
             'ajax_url'                => admin_url('admin-ajax.php'),
             'dismiss_notice_nonce'    => wp_create_nonce('mepr_dismiss_notice'),
             'enable_stripe_tax_nonce' => wp_create_nonce('mepr_enable_stripe_tax'),
         ]);
 
-        // Widget in the dashboard stuff.
-        if ($hook === 'index.php') {
+        // Widget in the dashboard stuff. Only admins get the widget, so only they need its assets or nonce.
+        if ($hook === 'index.php' && MeprUtils::is_mepr_admin()) {
             $local_data = [
                 'report_nonce' => wp_create_nonce('mepr_reports'),
             ];
@@ -1225,11 +1328,7 @@ class MeprAppCtrl extends MeprBaseCtrl
 
         try {
             if (MeprUtils::is_post_request() && isset($_POST['mepr_process_signup_form'])) {
-                if (
-                    MeprUtils::is_user_logged_in() &&
-                    isset($_POST['logged_in_purchase']) &&
-                    (int) $_POST['logged_in_purchase'] === 1
-                ) {
+                if (MeprUtils::is_user_logged_in()) {
                     check_admin_referer('logged_in_purchase', 'mepr_checkout_nonce');
                 }
 
@@ -1243,7 +1342,7 @@ class MeprAppCtrl extends MeprBaseCtrl
 
                 // Back button fix: Prevent access to checkout for completed transactions.
                 // Exception: PayPal App Switch returns (identified by paypal_payment_method=paypal parameter).
-                $txn = new MeprTransaction((int)$_REQUEST['txn']);
+                $txn                  = new MeprTransaction((int)$_REQUEST['txn']);
                 $is_paypal_app_switch = (sanitize_text_field(wp_unslash($_GET['paypal_payment_method'] ?? '')) === 'paypal');
 
                 if (!$is_paypal_app_switch && (strpos($txn->trans_num, 'mp-txn-') === false || $txn->status !== MeprTransaction::$pending_str)) {
@@ -1251,9 +1350,21 @@ class MeprAppCtrl extends MeprBaseCtrl
                     MeprUtils::wp_redirect($prd->url());
                 }
 
+                // Transaction IDs are sequential, so the payment page must not render for
+                // anyone who merely guesses one. Require the checkout token issued when
+                // the transaction was created (or that the viewer owns the transaction).
+                $checkout_token = sanitize_text_field(wp_unslash($_GET['mepr_checkout_token'] ?? ''));
+
+                if (!MeprCheckoutCtrl::verify_checkout_access($txn, $checkout_token)) {
+                    $prd = new MeprProduct($txn->product_id);
+                    MeprUtils::wp_redirect($prd->ID > 0 ? $prd->url() : home_url());
+                }
+
                 $checkout_ctrl = MeprCtrlFactory::fetch('checkout');
                 $checkout_ctrl->display_payment_page();
-            } elseif (isset($_POST) && isset($_POST['mepr_process_login_form'])) {
+            } elseif (isset($_POST) && isset($_POST['mepr_process_login_form']) && !wp_doing_ajax()) {
+                // Skip AJAX requests: Wordfence's login script posts our whole form to admin-ajax.php
+                // as a pre-check and expects JSON back. The real form submit does the login.
                 $login_ctrl = MeprCtrlFactory::fetch('login');
                 $login_ctrl->process_login_form();
             } elseif (
@@ -1262,7 +1373,7 @@ class MeprAppCtrl extends MeprBaseCtrl
             ) {
                 check_admin_referer('update_password', 'mepr_account_nonce');
                 $account_ctrl = MeprCtrlFactory::fetch('account');
-                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- kept slashed like core wp_signon()/edit_user(), which hash the slashed value.
                 $account_ctrl->save_new_password($user_ID, $_POST['mepr-new-password'], $_POST['mepr-confirm-password']);
             } elseif (!empty($plugin) && $plugin === 'mepr' && !empty($controller) && !empty($action)) {
                 self::standalone_route($controller, $action);
@@ -1310,43 +1421,36 @@ class MeprAppCtrl extends MeprBaseCtrl
      */
     public static function standalone_route($controller, $action)
     {
-        if ($controller === 'coupons') {
-            if ($action === 'validate') {
-                MeprCouponsCtrl::validate_coupon_ajax(MeprAppCtrl::get_param('mepr_coupon_code'), MeprAppCtrl::get_param('mpid'));
-            }
-        }
+        /**
+         * Dispatches standalone routes to the module that owns the controller.
+         *
+         * Modules register themselves on this action (e.g. MeprCouponsCtrl
+         * handles the "coupons" controller), so stripped builds simply have
+         * no handler and the route is a no-op.
+         *
+         * @param string $controller The requested standalone controller.
+         * @param string $action     The requested action.
+         */
+        MeprHooks::do_action('mepr_standalone_route', $controller, $action);
     }
 
     /**
-     * Load the plugin's translations.
+     * Utility function to grab a sanitized request parameter, whether it's a get or post.
      *
-     * @return void
-     */
-    public static function load_translations()
-    {
-        if (MeprHooks::apply_filters('mepr_remove_traduttore', false)) {
-            return;
-        }
-        // Load Traduttore.
-        require_once(MEPR_I18N_PATH . '/namespace.php');
-
-        \MemberPress\Traduttore_Registry\add_project(
-            'plugin',
-            'memberpress',
-            MeprUtils::get_link_url('translations')
-        );
-    }
-
-    /**
-     * Utility function to grab the parameter whether it's a get or post
+     * Reads $_REQUEST, so a query string value and a posted value are treated alike.
+     * Only for read-only values such as list filters, display flags and lookups.
+     * Handlers that change data must verify a nonce before reading the request.
      *
      * @param  string $param   The parameter to get.
-     * @param  string $default The default value.
-     * @return string The parameter value.
+     * @param  mixed  $default Returned when the parameter is absent or is not a string, such as an array.
+     * @return mixed The sanitized string value, or $default.
      */
     public static function get_param($param, $default = '')
     {
-        return (isset($_REQUEST[$param]) ? sanitize_text_field(wp_unslash($_REQUEST[$param])) : $default);
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only filter, links and bookmarks carry no nonce.
+        $value = $_REQUEST[$param] ?? null;
+
+        return is_string($value) ? sanitize_text_field(wp_unslash($value)) : $default;
     }
 
     /**
@@ -1438,7 +1542,7 @@ class MeprAppCtrl extends MeprBaseCtrl
      */
     public static function todays_date()
     {
-        if (isset($_REQUEST['datetime'])) {
+        if (self::get_param('datetime', null) !== null) {
             echo esc_html(date_i18n('Y-m-d H:i:s', time(), true));
         } else {
             echo esc_html(date_i18n('Y-m-d', time(), true));
@@ -1475,7 +1579,17 @@ class MeprAppCtrl extends MeprBaseCtrl
      */
     public function cleanup_list_table_month_dropdown($months, $post_type)
     {
-        $ours = [MeprProduct::$cpt, MeprRule::$cpt, MeprGroup::$cpt, MeprCoupon::$cpt];
+        /**
+         * Filters the plugin-owned post types whose list tables hide the
+         * month dropdown. Modules append their own post types here.
+         *
+         * @param string[] $post_types The plugin-owned post types.
+         */
+        $ours = MeprHooks::apply_filters(
+            'mepr_admin_list_table_post_types',
+            [MeprProduct::$cpt, MeprRule::$cpt, MeprGroup::$cpt]
+        );
+
         if (in_array($post_type, $ours, true)) {
             $months = [];
         }
@@ -1492,22 +1606,21 @@ class MeprAppCtrl extends MeprBaseCtrl
     {
         // IF WE MOVE BACK TO admin-ajax.php method, then this conditional needs to go.
         if (
-            !isset($_GET['plugin']) ||
-            $_GET['plugin'] !== 'mepr' ||
-            !isset($_GET['action']) ||
-            $_GET['action'] !== 'mepr_load_css'
+            self::get_param('plugin') !== 'mepr' ||
+            self::get_param('action') !== 'mepr_load_css'
         ) {
             return;
         }
 
         header('Content-Type: text/css');
+        send_nosniff_header();
         header('Cache-Control: max-age=2629000, public'); // 1 month
         header('Expires: ' . gmdate('D, d M Y H:i:s', (int)(time() + 2629000)) . ' GMT'); // 1 month?
 
         $css = '';
 
-        if (isset($_REQUEST['t']) && $_REQUEST['t'] === 'price_table') {
-            $csskey    = 'mp-css-' . md5(MEPR_VERSION);
+        if (self::get_param('t') === 'price_table') {
+            $csskey    = 'mepr-css-' . md5(MEPR_VERSION);
             $css_files = get_transient($csskey);
 
             // $css_files = false;
@@ -1525,24 +1638,36 @@ class MeprAppCtrl extends MeprBaseCtrl
         }
 
         if (isset($css_files) && !empty($css_files)) {
-            $csskey = 'mp-load-css-' . md5(MEPR_VERSION) . '-' . md5(implode(',', $css_files));
+            $csskey = 'mepr-load-css-' . md5(MEPR_VERSION) . '-' . md5(implode(',', $css_files));
             $css    = get_transient($csskey);
 
             if (!$css) {
-                ob_start();
-
-                foreach ($css_files as $f) {
-                    if (file_exists($f)) {
-                        echo file_get_contents($f); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-                    }
-                }
-
-                $css = MeprUtils::compress_css(ob_get_clean());
+                $css = MeprUtils::compress_css(self::concatenate_css_files($css_files));
                 set_transient($csskey, $css, DAY_IN_SECONDS);
             }
         }
 
-        exit($css); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        exit($css); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Stylesheet bytes from plugin and theme CSS files, served as text/css with nosniff; no WordPress escaper preserves valid CSS.
+    }
+
+    /**
+     * Concatenate the contents of the given CSS files, skipping any that do not exist.
+     *
+     * @param array $css_files The CSS file paths.
+     *
+     * @return string The concatenated CSS.
+     */
+    private static function concatenate_css_files($css_files): string
+    {
+        $css = '';
+
+        foreach ($css_files as $f) {
+            if (file_exists($f)) {
+                $css .= (string) file_get_contents($f);
+            }
+        }
+
+        return $css;
     }
 
     /**
@@ -1556,9 +1681,10 @@ class MeprAppCtrl extends MeprBaseCtrl
             return;
         }
 
-        ob_start();
-        MeprView::render('/admin/privacy/privacy_policy', get_defined_vars());
-        $privacy_policy = ob_get_clean();
+        $view_vars      = get_defined_vars();
+        $privacy_policy = MeprView::capture(static function () use ($view_vars) {
+            MeprView::render('/admin/privacy/privacy_policy', $view_vars);
+        });
 
         wp_add_privacy_policy_content('MemberPress', $privacy_policy);
     }
@@ -1600,13 +1726,14 @@ class MeprAppCtrl extends MeprBaseCtrl
      */
     public static function mepr_menu()
     {
-        $capability = MeprUtils::get_mepr_admin_capability();
-        $mbr_ctrl   = new MeprMembersCtrl();
-        $txn_ctrl   = new MeprTransactionsCtrl();
-        $sub_ctrl   = new MeprSubscriptionsCtrl();
-        $icon_url   = file_exists(MEPR_BRAND_PATH . '/images/menu-icon.svg') ? MEPR_BRAND_URL . '/images/menu-icon.svg' : '';
+        $capability       = MeprUtils::get_mepr_admin_capability();
+        $mbr_ctrl         = new MeprMembersCtrl();
+        $txn_ctrl         = new MeprTransactionsCtrl();
+        $sub_ctrl         = new MeprSubscriptionsCtrl();
+        $icon_url         = file_exists(MEPR_BRAND_PATH . '/images/menu-icon.svg') ? MEPR_BRAND_URL . '/images/menu-icon.svg' : '';
 
         add_menu_page('MemberPress', 'MemberPress', $capability, 'memberpress', 'MeprAppCtrl::toplevel_menu_route', $icon_url, 775677);
+        add_action('load-toplevel_page_memberpress', 'MeprAppCtrl::redirect_toplevel_menu');
 
         // Dashboard is the first submenu item and the default landing page.
         add_submenu_page('memberpress', __('Dashboard', 'memberpress'), __('Dashboard', 'memberpress'), $capability, 'memberpress-dashboard', 'MeprDashboardCtrl::render');
@@ -1621,11 +1748,19 @@ class MeprAppCtrl extends MeprBaseCtrl
             }
         }
 
+        // Orders is a cart-only surface; register it only when the cart is enabled.
+        if (MeprOptions::cart_enabled()) {
+            $cart_orders_ctrl = new MeprCartOrdersCtrl();
+            add_submenu_page('memberpress', __('Orders', 'memberpress'), __('Orders', 'memberpress'), $capability, 'memberpress-orders', [$cart_orders_ctrl, 'listing']);
+        }
+
         add_submenu_page('memberpress', __('Subscriptions', 'memberpress'), __('Subscriptions', 'memberpress'), $capability, 'memberpress-subscriptions', [$sub_ctrl, 'listing']);
         // Specifically for subscriptions listing.
         add_submenu_page('memberpress', __('Non-Recurring Subscriptions', 'memberpress'), __('Subscriptions', 'memberpress'), $capability, 'memberpress-lifetimes', [$sub_ctrl, 'listing']);
         add_submenu_page('memberpress', __('Transactions', 'memberpress'), __('Transactions', 'memberpress'), $capability, 'memberpress-trans', [$txn_ctrl, 'listing']);
-        add_submenu_page('memberpress', __('Reports', 'memberpress'), __('Reports', 'memberpress'), $capability, 'memberpress-reports', 'MeprReportsCtrl::main');
+        if (class_exists('MeprReportsCtrl')) {
+            add_submenu_page('memberpress', __('Reports', 'memberpress'), __('Reports', 'memberpress'), $capability, 'memberpress-reports', 'MeprReportsCtrl::main');
+        }
         add_submenu_page('memberpress', __('Settings', 'memberpress'), __('Settings', 'memberpress'), $capability, 'memberpress-options', 'MeprOptionsCtrl::route');
 
         MeprHooks::do_action('mepr_menu_onboarding', $capability);
@@ -1636,35 +1771,9 @@ class MeprAppCtrl extends MeprBaseCtrl
             add_submenu_page('memberpress', __('Add-ons', 'memberpress'), '<span style="color:#8CBD5A;">' . __('Add-ons', 'memberpress') . '</span>', $capability, 'memberpress-addons', 'MeprAddonsCtrl::route');
         }
 
-        if (class_exists('MeprCoursesCtrl') && !MeprUtils::is_addon_active(MeprUtils::ADDON_COURSES)) {
-            add_submenu_page('memberpress', __('MemberPress Courses', 'memberpress'), __('Courses', 'memberpress'), $capability, 'memberpress-courses', 'MeprCoursesCtrl::route');
-        }
-
-        if (!is_plugin_active('memberpress-coachkit/main.php') && class_exists('MeprCoachkitCtrl')) {
-            add_submenu_page('memberpress', __('CoachKit™', 'memberpress'), __('CoachKit™', 'memberpress'), $capability, 'memberpress-coachkit', 'MeprCoachkitCtrl::route', 12);
-        }
-
         add_submenu_page('memberpress', __('Support', 'memberpress'), __('Support', 'memberpress'), $capability, 'memberpress-support', 'MeprAppCtrl::render_admin_support');
 
         MeprHooks::do_action('mepr_menu');
-    }
-
-    /**
-     * Set up the DRM menu for MemberPress.
-     *
-     * @return void
-     */
-    public static function mepr_drm_menu()
-    {
-        $capability = MeprUtils::get_mepr_admin_capability();
-        $mbr_ctrl   = new MeprMembersCtrl();
-        $icon_url   = file_exists(MEPR_BRAND_PATH . '/images/menu-icon.svg') ? MEPR_BRAND_URL . '/images/menu-icon.svg' : '';
-
-        add_menu_page('MemberPress', 'MemberPress', $capability, 'memberpress-drm', 'MeprAppCtrl::toplevel_menu_drm_route', $icon_url, 775677);
-
-        add_submenu_page('memberpress-drm', __('Members', 'memberpress'), __('Members', 'memberpress'), $capability, 'memberpress-members', [$mbr_ctrl,'listing_drm']);
-
-        MeprHooks::do_action('mepr_drm_menu');
     }
 
     /**
@@ -1684,7 +1793,7 @@ class MeprAppCtrl extends MeprBaseCtrl
             return;
         }
 
-        if (MeprUtils::is_post_request() && (isset($_POST['action']) || isset($_POST['action2']))) {
+        if (MeprUtils::is_post_request() && (self::get_param('action') !== '' || self::get_param('action2') !== '')) {
             return; // Don't redirect on bulk activation.
         }
 
@@ -1693,8 +1802,8 @@ class MeprAppCtrl extends MeprBaseCtrl
         wp_cache_flush();
         $wpdb->flush();
 
-        $redirect_url       = MeprHooks::apply_filters('mepr_activation_redirect_url', '');
-        $onboarded_option   = MeprHooks::apply_filters('mepr_onboarded_option', 'mepr_onboarded');
+        $redirect_url     = MeprHooks::apply_filters('mepr_activation_redirect_url', '');
+        $onboarded_option = MeprHooks::apply_filters('mepr_onboarded_option', 'mepr_onboarded');
         if ($redirect_url !== '' && !get_option($onboarded_option)) {
             nocache_headers();
             wp_safe_redirect($redirect_url, 307);
@@ -1711,14 +1820,20 @@ class MeprAppCtrl extends MeprBaseCtrl
             $mepr_options   = MeprOptions::fetch();
             $is_signup      = MeprUtils::is_post_request() && isset($_POST['mepr_process_signup_form']);
             $is_ajax_signup = wp_doing_ajax() && isset($_POST['action']) && $_POST['action'] === 'mepr_process_signup_form';
-            $is_spc         = $mepr_options->enable_spc || $mepr_options->design_enable_checkout_template;
+            $is_spc         = $mepr_options->enable_spc || $mepr_options->design_enable_checkout_template || MeprFseHelper::is_fse_mode_active();
 
             if ($is_signup || ($is_spc && $is_ajax_signup)) {
-                $email            = sanitize_email(wp_unslash($_POST['user_email'] ?? ''));
-                $username         = $mepr_options->username_is_email ? $email : sanitize_user(wp_unslash($_POST['user_login'] ?? ''));
-                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-                $password         = $_POST['mepr_user_password'] ?? '';
-                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+                // Only a request carrying the guest checkout nonce may sign anyone in; the signup handler rejects the rest.
+                if (!wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['mepr_checkout_nonce'] ?? '')), 'logged_in_purchase')) {
+                    MeprUtils::debug_log('Auto login skipped: the signup request has no valid checkout nonce.');
+                    return;
+                }
+
+                $email    = sanitize_email(wp_unslash($_POST['user_email'] ?? ''));
+                $username = $mepr_options->username_is_email ? $email : sanitize_user(wp_unslash($_POST['user_login'] ?? ''));
+                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- kept slashed like core wp_signon()/edit_user(), which hash the slashed value.
+                $password = $_POST['mepr_user_password'] ?? '';
+                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- kept slashed like core wp_signon()/edit_user(), which hash the slashed value.
                 $password_confirm = $_POST['mepr_user_password_confirm'] ?? '';
 
                 if ($email && $username && $password && $password_confirm && $password === $password_confirm) {
@@ -1730,13 +1845,22 @@ class MeprAppCtrl extends MeprBaseCtrl
 
                     if ($user instanceof WP_User) {
                         try {
-                            $logged_in_user = wp_signon([
+                            list($logged_in_user, $cookie) = MeprCheckoutCtrl::signon_with_cookie([
                                 'user_login'    => $user->user_login,
                                 'user_password' => $password,
                             ]);
 
                             if ($logged_in_user instanceof WP_User) {
-                                wp_set_current_user($logged_in_user->ID);
+                                MeprCheckoutCtrl::adopt_session($logged_in_user->ID, $cookie);
+
+                                /*
+                                 * The posted guest nonce does not belong to the member who just signed in.
+                                 * Swap in one for the member's session so the signup handler accepts the request,
+                                 * and hand the browser fresh ones for any retry.
+                                 */
+                                $_POST['mepr_checkout_nonce']    = wp_create_nonce('logged_in_purchase');
+                                $_REQUEST['mepr_checkout_nonce'] = $_POST['mepr_checkout_nonce'];
+                                MeprCheckoutCtrl::send_nonce_headers();
                             }
                         } catch (Exception $e) {
                             // Ignore.

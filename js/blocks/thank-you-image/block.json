@@ -1,0 +1,55 @@
+{
+    "$schema": "https://schemas.wp.org/trunk/block.json",
+    "apiVersion": 3,
+    "name": "memberpress/thank-you-image",
+    "title": "Thank You Image",
+    "category": "memberpress",
+    "textdomain": "memberpress",
+    "ancestor": [
+        "memberpress/thank-you"
+    ],
+    "icon": "format-image",
+    "supports": {
+        "lock": false,
+        "align": [
+            "left",
+            "center",
+            "right",
+            "wide",
+            "full"
+        ],
+        "spacing": {
+            "margin": true,
+            "padding": true
+        },
+        "__experimentalBorder": {
+            "color": true,
+            "radius": true,
+            "style": true,
+            "width": true,
+            "__experimentalDefaultControls": {
+                "color": true,
+                "radius": true,
+                "style": true,
+                "width": true
+            }
+        },
+        "__experimentalDimensions": true,
+        "layout": {
+            "allowEditing": false
+        }
+    },
+    "attributes": {
+        "mediaId": {
+            "type": ["number", "null"],
+            "default": null
+        },
+        "mediaUrl": {
+            "type": ["string", "null"],
+            "default": null
+        }
+    },
+    "editorStyle": "file:../../build/blocks.css",
+    "style": "file:../../build/style-blocks.css"
+}
+

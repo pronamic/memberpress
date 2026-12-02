@@ -1,0 +1,193 @@
+/*--------------------------------------------------------------
+# Cart & Shop product meta box (side column)
+# Stack each field's label above its control — the side column is too
+# narrow for the default form-table label/field side-by-side layout.
+--------------------------------------------------------------*/
+
+.cart-shop .form-table,
+.cart-shop .form-table tbody,
+.cart-shop .form-table tr,
+.cart-shop .form-table th,
+.cart-shop .form-table td {
+  display: block;
+  width: auto;
+}
+
+.cart-shop .form-table th {
+  padding: 12px 0 4px;
+  font-weight: 600;
+}
+
+.cart-shop .form-table td {
+  padding: 0 0 8px;
+}
+
+.cart-shop .form-table input[type="text"],
+.cart-shop .form-table input[type="number"],
+.cart-shop .form-table select {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.cart-shop .mepr-tooltip {
+  margin-left: 4px;
+}
+
+/*--------------------------------------------------------------
+# Order-bumps tab CTAs (rendered by the funnels add-on into the product
+# editor). Outline button with brand-blue label; primary = brand fill.
+# a.button (0,2,1) beats WP core's `.wp-core-ui .button`.
+--------------------------------------------------------------*/
+.order-bumps a.button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mepr-cart-space-2);
+  height: 40px;
+  padding: 0 var(--mepr-cart-space-4);
+  border: 1px solid var(--mepr-cart-color-border);
+  border-radius: var(--mepr-cart-radius-md);
+  background: var(--mepr-cart-color-surface);
+  box-shadow: none;
+  color: var(--mepr-cart-color-primary);
+  font-size: var(--mepr-cart-font-size-base);
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  line-height: 1;
+  text-decoration: none;
+}
+
+.order-bumps a.button:hover {
+  background: var(--mepr-cart-color-surface-hover);
+  border-color: var(--mepr-cart-color-border);
+  color: var(--mepr-cart-color-primary-hover);
+}
+
+.order-bumps a.button.button-primary {
+  background: var(--mepr-cart-color-primary);
+  border-color: var(--mepr-cart-color-primary);
+  color: var(--mepr-cart-color-on-primary);
+}
+
+.order-bumps a.button.button-primary:hover {
+  background: var(--mepr-cart-color-primary-hover);
+  border-color: var(--mepr-cart-color-primary-hover);
+  color: var(--mepr-cart-color-on-primary);
+}
+
+/*--------------------------------------------------------------
+# Per-currency pricing table (product Options › Currencies tab)
+# Mirrors the admin Order Items table (.mepr-line-items-table) UX:
+# uppercase muted header on the subtle surface, generous row padding,
+# hairline row dividers, no card chrome. Classes are PHP/JS-driven
+# (auto/manual source is rewritten live) — style in place, never rename.
+--------------------------------------------------------------*/
+.mepr-currency-prices-table {
+  width: 100%;
+  border: 0;                 /* no outer frame — mirrors .mepr-line-items-table */
+  border-collapse: collapse;
+  box-shadow: none;
+  font-family: var(--mepr-cart-font-family);
+}
+
+/* Header — uppercase, muted, on the subtle surface */
+.mepr-currency-prices-table thead th {
+  text-align: start;
+  padding: var(--mepr-cart-space-3);
+  background: var(--mepr-cart-color-surface-subtle);
+  border: 0;
+  font-size: var(--mepr-cart-font-size-xs);
+  font-weight: var(--mepr-cart-font-weight-medium);
+  text-transform: uppercase;
+  color: var(--mepr-cart-color-text-muted);
+}
+
+/* Body cells — generous padding, dark text */
+.mepr-currency-prices-table tbody td {
+  padding: var(--mepr-cart-space-4) var(--mepr-cart-space-3);
+  vertical-align: middle;
+  border: 0;
+  font-size: var(--mepr-cart-font-size-base);
+  color: var(--mepr-cart-color-text);
+}
+
+/* Row separators between currencies (not under the header) */
+.mepr-currency-prices-table tbody tr + tr td {
+  border-top: 1px solid var(--mepr-cart-color-divider);
+}
+
+/* Currency code */
+.mepr-currency-price-row__code {
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  color: var(--mepr-cart-color-text);
+  letter-spacing: 0.02em;
+}
+
+/* Price / trial number inputs */
+.mepr-currency-prices-table .mepr-currency-price-input {
+  width: 100%;
+  max-width: 120px;
+  padding: var(--mepr-cart-space-1) var(--mepr-cart-space-2);
+  font-size: var(--mepr-cart-font-size-base);
+  color: var(--mepr-cart-color-text);
+  border: 1px solid var(--mepr-cart-color-border);
+  border-radius: var(--mepr-cart-radius-md);
+  box-shadow: var(--mepr-cart-shadow-xs);
+  transition: border-color var(--mepr-cart-transition),
+    box-shadow var(--mepr-cart-transition);
+}
+
+.mepr-currency-prices-table .mepr-currency-price-input:focus {
+  border-color: var(--mepr-cart-color-primary);
+  box-shadow: var(--mepr-cart-focus-ring);
+  outline: none;
+}
+
+/* Source pills — Auto neutral / Manual brand, matching the type-badge palette */
+.mepr-auto-badge,
+.mepr-manual-label {
+  display: inline-block;
+  padding: 4px var(--mepr-cart-space-2);
+  font-size: var(--mepr-cart-font-size-xs);
+  font-weight: var(--mepr-cart-font-weight-medium);
+  line-height: 1.2;
+  border-radius: var(--mepr-cart-radius-sm);
+  white-space: nowrap;
+}
+
+.mepr-auto-badge {
+  background: var(--mepr-cart-badge-neutral-bg);
+  color: var(--mepr-cart-badge-neutral-text);
+}
+
+.mepr-manual-label {
+  background: var(--mepr-cart-badge-brand-bg);
+  color: var(--mepr-cart-color-primary);
+}
+
+/* Reset-to-auto action — brand-blue link, like "View Subscription" */
+.mepr-reset-to-auto {
+  color: var(--mepr-cart-color-primary);
+  font-size: var(--mepr-cart-font-size-sm);
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.mepr-reset-to-auto:hover {
+  color: var(--mepr-cart-color-primary-hover);
+  text-decoration: underline;
+}
+
+/*--------------------------------------------------------------
+# Standalone registration page gating
+# When Standalone registration page is unchecked, hide registration-only
+# product options. !important wins over cart-product-type.js .show().
+--------------------------------------------------------------*/
+
+body.mepr-standalone-reg-off #mepr-product-payment-methods-wrap,
+body.mepr-standalone-reg-off #mepr-product-profile-fields-wrap,
+body.mepr-standalone-reg-off #mepr-product-thank-you-page-option,
+body.mepr-standalone-reg-off #mepr-product-manually-place-form,
+body.mepr-standalone-reg-off #mepr-product-registration-button-text {
+  display: none !important;
+}

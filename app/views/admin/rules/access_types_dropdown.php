@@ -7,7 +7,6 @@
 
 defined('ABSPATH') || exit;
 
-$onchange     = 'mepr_show_access_options(this)';
 $access_types = MeprRule::mepr_access_types();
 
 array_unshift(
@@ -22,7 +21,6 @@ array_unshift(
 <select
     name="mepr_access_row[type][]"
     class="mepr-rule-access-type-input"
-    onchange="<?php echo esc_attr($onchange); ?>"
     data-validation="required"
     data-validation-error-msg="<?php esc_attr_e('Rule Type cannot be blank', 'memberpress'); ?>"
 >

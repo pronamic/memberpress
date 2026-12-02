@@ -50,7 +50,30 @@ abstract class MeprBaseRealGateway extends MeprBaseGateway
         $txn->status     = MeprTransaction::$confirmed_str;
         $txn->txn_type   = MeprTransaction::$subscription_confirmation_str;
         $txn->expires_at = $expires_at;
-        $txn->set_subtotal(0.00); // Just a confirmation txn.
+
+        // Trials bake the trial trio here, so the confirmation row carries
+        // the trial charge (0.00 for a free trial); a non-trial confirmation
+        // keeps the first-period figures already stamped on the row at
+        // submission. Money-less rows are instead filled at render, gated by
+        // MeprTransaction::needs_first_period_figures().
+        //
+        // The trial MONEY comes from the subscription, which submission
+        // refreshes, but the rate label is the row's own: a prepared row
+        // carries the label from the calculation that priced its figures,
+        // while the subscription describes the renewals it will bill. Only a
+        // row created here, which was never priced, takes its label from the
+        // subscription.
+        if ($sub->trial && $sub->trial_days > 0) {
+            $breakdown = $sub->first_period_breakdown();
+
+            if ($txn->id > 0) {
+                $breakdown['tax_rate']  = (float) $txn->tax_rate;
+                $breakdown['tax_desc']  = (string) $txn->tax_desc;
+                $breakdown['tax_class'] = (string) $txn->tax_class;
+            }
+
+            $txn->apply_amount_breakdown($breakdown);
+        }
 
         // Ensure that the `mepr-txn-store` hook is called with an active subscription.
         $txn->store(true);
@@ -71,7 +94,7 @@ abstract class MeprBaseRealGateway extends MeprBaseGateway
         $order_bumps = [];
 
         try {
-            $order_bump_product_ids = isset($_GET['obs']) && is_array($_GET['obs']) ? array_map('intval', $_GET['obs']) : [];
+            $order_bump_product_ids = isset($_GET['obs']) && is_array($_GET['obs']) ? array_map('intval', $_GET['obs']) : []; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only order bump selection carried on the payment page URL.
             $order_bump_products    = MeprCheckoutCtrl::get_order_bump_products($ignore_product_id, $order_bump_product_ids);
 
             foreach ($order_bump_products as $product) {
@@ -108,9 +131,30 @@ abstract class MeprBaseRealGateway extends MeprBaseGateway
     {
         $prd              = $txn->product();
         $cpn              = $txn->coupon();
+
+        /*
+         * The coupon accessor degrades to false in builds that strip the
+         * MeprCoupon model, and instanceof never autoloads, so this stays
+         * fatal-free without the feature. mepr:coupon-surface
+         */
         $payment_required = $prd->is_payment_required($cpn instanceof MeprCoupon ? $cpn->post_title : null);
-        $order_bumps      = [];
-        $order            = $txn->order();
+
+        foreach ($order_bump_products as $product) {
+            if ($product->is_payment_required()) {
+                $payment_required = true;
+                break;
+            }
+        }
+
+        if (!$payment_required) {
+            // Nothing is due, so complete the base product and any free order bumps for free and
+            // redirect to the thank-you page.
+            MeprCheckoutCtrl::finalize_free_order($txn, $order_bump_products, $this->id);
+
+            return [];
+        }
+
+        $order_bumps = [];
 
         if (count($order_bump_products)) {
             $order                         = new MeprOrder();
@@ -137,36 +181,8 @@ abstract class MeprBaseRealGateway extends MeprBaseGateway
                     $this->id
                 );
 
-                if ($product->is_payment_required()) {
-                    $payment_required = true;
-                }
-
                 $order_bumps[] = $transaction;
             }
-        }
-
-        if (!$payment_required) {
-            MeprTransaction::create_free_transaction($txn, false);
-
-            foreach ($order_bumps as $order_bump_txn) {
-                MeprTransaction::create_free_transaction($order_bump_txn, false);
-            }
-
-            if ($order instanceof MeprOrder) {
-                $order->status  = 'complete';
-                $order->gateway = MeprTransaction::$free_gateway_str;
-                $order->store();
-            }
-
-            $mepr_options    = MeprOptions::fetch();
-            $sanitized_title = sanitize_title($prd->post_title);
-            $query_params    = [
-                'membership'    => $sanitized_title,
-                'trans_num'     => $txn->trans_num,
-                'membership_id' => $prd->ID,
-            ];
-
-            MeprUtils::wp_redirect($mepr_options->thankyou_page_url(build_query($query_params)));
         }
 
         return $order_bumps;
@@ -255,12 +271,17 @@ abstract class MeprBaseRealGateway extends MeprBaseGateway
     /**
      * Records a subscription payment and sends a receipt notification email.
      *
-     * @param  MeprSubscription $sub            The subscription object associated with the payment.
-     * @param  float            $total          The total amount of the payment to be recorded (including tax).
-     * @param  string           $trans_num      The transaction number associated with the payment.
-     * @param  array|null       $card           Optional card information to store with the subscription.
-     * @param  string|null      $txn_expires_at Optional expiration date override for the transaction.
-     * @param  integer          $order_id       Optional order ID associated with the payment. Defaults to 0.
+     * @param  MeprSubscription $sub              The subscription object associated with the payment.
+     * @param  float            $total            The total amount of the payment to be recorded (including tax).
+     * @param  string           $trans_num        The transaction number associated with the payment.
+     * @param  array|null       $card             Optional card information to store with the subscription.
+     * @param  string|null      $txn_expires_at   Optional expiration date override for the transaction.
+     * @param  integer          $order_id         Optional order ID associated with the payment. Defaults to 0.
+     * @param  array|null       $amount_breakdown Optional breakdown of the total into pre-resolved amount/tax
+     *                                            fields from the charging gateway's own records (amount,
+     *                                            total, tax_amount, tax_rate, tax_desc, tax_class,
+     *                                            tax_reversal_amount). When omitted the fields derive from
+     *                                            the total via set_gross().
      * @return void
      */
     public function record_sub_payment(
@@ -269,7 +290,8 @@ abstract class MeprBaseRealGateway extends MeprBaseGateway
         $trans_num,
         $card = null,
         $txn_expires_at = null,
-        $order_id = 0
+        $order_id = 0,
+        ?array $amount_breakdown = null
     ) {
         if (MeprTransaction::txn_exists($trans_num)) {
             return;
@@ -292,7 +314,19 @@ abstract class MeprBaseRealGateway extends MeprBaseGateway
         $txn->gateway         = $this->id;
         $txn->subscription_id = $sub->id;
         $txn->order_id        = $order_id;
-        $txn->set_gross($total);
+
+        if (is_array($amount_breakdown)) {
+            $txn->apply_amount_breakdown($amount_breakdown);
+        } else {
+            $txn->set_gross($total);
+        }
+
+        // Subscription's currency, else its first txn's, else the site primary. Stamped
+        // before set_amount_primary(), which converts from this row's currency.
+        $txn->currency = $txn->resolve_currency();
+
+        // Primary equivalent of the stored net (`amount`); $total is the charged gross.
+        $txn->set_amount_primary();
 
         if (!is_null($txn_expires_at)) {
             $txn->expires_at = $txn_expires_at;

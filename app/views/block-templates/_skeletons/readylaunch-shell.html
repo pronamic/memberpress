@@ -1,0 +1,53 @@
+<!--
+	ReadyLaunch Shell — starter skeleton for sidebar-style FSE templates.
+
+	This file is NOT a registered block template (the leading underscore on
+	`_skeletons/` keeps it out of the block-templates directory scan). It is a
+	reference skeleton for plugin authors building a ReadyLaunch-style template
+	with a sidebar layout (e.g. ReadyLaunch Account, ReadyLaunch Coaching).
+
+	How to use
+	----------
+	1. Copy this file to your plugin's block-templates directory and rename to
+	   `readylaunch-{your-name}.html` (e.g. `readylaunch-account.html`).
+	2. Replace `{your-name}` placeholders below with your template's identifier
+	   so the body class becomes e.g. `mepr-rl-account-page`.
+	3. Replace the SHELL BLOCK SLOT with your shell parent block, which should
+	   wrap your sidebar-menu and main-content child blocks. The shell block
+	   typically declares a `layout` attribute (vertical / horizontal) and uses
+	   InnerBlocks with template-lock so the menu + content pair is fixed.
+
+	Reference implementations
+	-------------------------
+	- readylaunch-account.html  — wp:memberpress/readylaunch-account
+	- (memberpress-coachkit) readylaunch-coaching.html — wp:memberpress-coachkit/readylaunch-coaching
+
+	When this skeleton is promoted to a registered block pattern (see
+	`register_block_pattern( 'memberpress/readylaunch-shell', … )`) the same
+	markup is reused verbatim. Keep slot placeholders valid block markup so
+	the pattern remains insertable in the Site Editor without edits.
+-->
+
+<!-- wp:template-part {"slug":"readylaunch-header","theme":"memberpress"} /-->
+
+<!-- wp:group {"tagName":"main","className":"mepr-rl-shell-page mepr-rl-{your-name}-page","style":{"spacing":{"padding":{"top":"0","right":"0","bottom":"0","left":"0"},"margin":{"top":"0","bottom":"0"},"blockGap":"0"}},"layout":{"type":"default"}} -->
+<main class="wp-block-group mepr-rl-shell-page mepr-rl-{your-name}-page" style="margin-top:0;margin-bottom:0;padding-top:0;padding-right:0;padding-bottom:0;padding-left:0">
+
+	<!-- SHELL BLOCK SLOT — replace this group with your shell parent block.
+	     The shell parent is responsible for rendering the
+	     `mepr-rl-shell` + `mepr-rl-shell--{layout}` classes plus your
+	     addon-specific class (e.g. `mepr-rl-account`, `mepr-rl-coaching`).
+	     Example:
+	         <!-\- wp:memberpress/readylaunch-account -\->
+	             <!-\- wp:memberpress/readylaunch-account-menu /-\->
+	             <!-\- wp:memberpress/readylaunch-account-content /-\->
+	         <!-\- /wp:memberpress/readylaunch-account -\->
+	-->
+	<!-- wp:group {"className":"mepr-rl-shell-slot"} -->
+	<div class="wp-block-group mepr-rl-shell-slot"></div>
+	<!-- /wp:group -->
+
+</main>
+<!-- /wp:group -->
+
+<!-- wp:template-part {"slug":"readylaunch-footer","theme":"memberpress"} /-->

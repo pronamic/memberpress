@@ -15,7 +15,7 @@ class MeprUserReceiptEmail extends MeprBaseOptionsUserEmail
     public function set_defaults($args = [])
     {
         $this->title       = __('<b>Payment Receipt</b> Notice', 'memberpress');
-        $this->description = __('This email is sent to a user when payment completes for one of your memberships in her behalf.', 'memberpress');
+        $this->description = __('This email is sent to a user when payment completes for one of your products on their behalf.', 'memberpress');
         $this->ui_order    = 1;
 
         $enabled = $use_template = $this->show_form = true;

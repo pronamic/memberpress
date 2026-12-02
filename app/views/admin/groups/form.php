@@ -11,13 +11,14 @@
             <?php esc_html_e('Upgrade Path', 'memberpress'); ?>
           </label>
           <?php
+            // Keep the translation calls in this file on ONE line with phpcs:ignore after
+            // the closing paren. The Lite text-domain converter skips any call carrying a
+            // directive inside its argument list, silently shipping the wrong domain
+            // (memberpress-lite#63). Re-wrap only once memberpress-lite#64 lands.
             MeprAppHelper::info_tooltip(
                 'mepr-group-page-upgrade-path',
-                __('This group is a membership upgrade path', 'memberpress'),
-                __( // phpcs:ignore Generic.Files.LineLength.TooLong
-                    'Enabling this will mean that users can only be subscribed to one of these memberships at a time. If un-checked, users may be subscribed to each of these memberships simultaneously.',
-                    'memberpress'
-                )
+                __('This group is a membership product upgrade path', 'memberpress'),
+                __('Enabling this will mean that users can only be subscribed to one of these membership products at a time. If un-checked, users may be subscribed to each of these membership products simultaneously.', 'memberpress') // phpcs:ignore Generic.Files.LineLength.TooLong
             );
             ?>
         </th>
@@ -48,7 +49,7 @@
                   'mepr-group-upgrade-path-reset-period',
                   __('Reset billing period when upgrading', 'memberpress'),
                   __(
-                      'If this is checked, the billing period will be reset when a recurring membership is upgraded.',
+                      'If this is checked, the billing period will be reset when a recurring membership product is upgraded.',
                       'memberpress'
                   )
               );
@@ -70,25 +71,19 @@
   <?php
     MeprAppHelper::info_tooltip(
         'mepr-group-page-downgrade-path',
-        __('Fallback group when membership expires or is cancelled', 'memberpress'),
-        __( // phpcs:ignore Generic.Files.LineLength.TooLong
-            'Select which membership in the group to fall back to when the paid subscription expires or is cancelled. If you are unsure, leave the default.',
-            'memberpress'
-        )
+        __('Fallback group when membership product expires or is cancelled', 'memberpress'),
+        __('Select which membership product in the group to fall back to when the paid subscription expires or is cancelled. If you are unsure, leave the default.', 'memberpress') // phpcs:ignore Generic.Files.LineLength.TooLong
     );
     ?>
   <?php MeprGroupsHelper::get_product_fallback_dropdown($group); ?>
-  <h4><strong><?php esc_html_e('Memberships:', 'memberpress'); ?></strong>
+  <h4><strong><?php esc_html_e('Membership Products:', 'memberpress'); ?></strong>
   <?php
     MeprAppHelper::info_tooltip(
         'mepr-group-products-list',
-        __('Memberships', 'memberpress'),
+        __('Membership Products', 'memberpress'),
         sprintf(
           // Translators: %1$s: line break.
-            __( // phpcs:ignore Generic.Files.LineLength.TooLong
-                'Here you can add/remove memberships from this group pricing page.%1$s%1$sThe order of the memberships is important here. Order the memberships so that the lowest tier membership is at the top of the list and the highest tier membership is at the bottom, with the other memberships in order in between.',
-                'memberpress'
-            ),
+            __('Here you can add/remove membership products from this group pricing page.%1$s%1$sThe order of the membership products is important here. Order the membership products so that the lowest tier membership product is at the top of the list and the highest tier membership product is at the bottom, with the other membership products in order in between.', 'memberpress'), // phpcs:ignore Generic.Files.LineLength.TooLong
             '<br />'
         )
     );
@@ -99,10 +94,7 @@
     id="readylaunch-group-limit"
     style="padding: 10px;">
     <?php
-    esc_html_e( // phpcs:ignore Generic.Files.LineLength.TooLong
-        'ReadyLaunch is enabled for Groups in your MemberPress > Settings > ReadyLaunch tab. ReadyLaunch can currently only show 5 Membership plans per Group.',
-        'memberpress'
-    );
+    esc_html_e('ReadyLaunch is enabled for Groups in your MemberPress > Settings > ReadyLaunch tab. ReadyLaunch can currently only show 5 Membership Products per Group.', 'memberpress'); // phpcs:ignore Generic.Files.LineLength.TooLong
     ?>
   </div>
 
@@ -111,7 +103,7 @@
     <?php MeprGroupsHelper::get_existing_products_list($group); ?>
   </ol>
   <a href="" id="add-new-product"
-    title="<?php esc_attr_e('Add Membership', 'memberpress'); ?>">
+    title="<?php esc_attr_e('Add Membership Product', 'memberpress'); ?>">
     <i class="mp-icon mp-icon-plus-circled mp-24"></i>
   </a>
   <div id="hidden-line-item">
@@ -119,14 +111,14 @@
       <?php MeprGroupsHelper::get_products_dropdown(); ?>
       <span class="remove-span">
         <a href="" class="remove-product-item"
-          title="Remove Membership">
+          title="<?php esc_attr_e('Remove Membership Product', 'memberpress'); ?>">
           <i class="mp-icon mp-icon-cancel-circled mp-16"></i>
         </a>
       </span>
     </li>
   </div>
 
-  <?php MeprView::render('/admin/groups/parts/group-coupons', get_defined_vars()); ?>
+  <?php MeprHooks::do_action('mepr_admin_group_form', $group, $mepr_options); ?>
 
   <br/><br/>
   <input type="checkbox"
@@ -141,10 +133,7 @@
     MeprAppHelper::info_tooltip(
         'mepr-disable-change-plan-pop-up',
         __('Disable Change Plan Pop-Up', 'memberpress'),
-        __( // phpcs:ignore Generic.Files.LineLength.TooLong
-            'This will take the user to the Group pricing page when they click on Change Plan instead of showing them the quick selection pop-up.',
-            'memberpress'
-        )
+        __('This will take the user to the Group pricing page when they click on Change Plan instead of showing them the quick selection pop-up.', 'memberpress') // phpcs:ignore Generic.Files.LineLength.TooLong
     );
     ?>
   <br/><br/>
@@ -160,10 +149,7 @@
     MeprAppHelper::info_tooltip(
         'mepr-group-disable-pricing-page',
         __('Disable Pricing Page', 'memberpress'),
-        __( // phpcs:ignore Generic.Files.LineLength.TooLong
-            'This will disable the pricing page from being accessed on the front end of your site. It will return a 404 (not found) page if a user attempts to access it.<br/><br/>You can optionally provide an alternate URL to take the member to if they try to visit this page.',
-            'memberpress'
-        )
+        __('This will disable the pricing page from being accessed on the front end of your site. It will return a 404 (not found) page if a user attempts to access it.<br/><br/>You can optionally provide an alternate URL to take the member to if they try to visit this page.', 'memberpress') // phpcs:ignore Generic.Files.LineLength.TooLong
     );
     ?>
   <br/>
@@ -237,10 +223,7 @@
       MeprAppHelper::info_tooltip(
           'mepr-group-manual-place-pricing-boxes',
           __('Manually place group price boxes', 'memberpress'),
-          __( // phpcs:ignore Generic.Files.LineLength.TooLong
-              'By default MemberPress will append the pricing boxes to the end of the Group page.<br/><br/>If you\'d like to show them in a different place on the group page or some other page on this site just copy and paste a shortcode where you\'d like the price boxes for this group to appear.',
-              'memberpress'
-          )
+          __('By default MemberPress will append the pricing boxes to the end of the Group page.<br/><br/>If you\'d like to show them in a different place on the group page or some other page on this site just copy and paste a shortcode where you\'d like the price boxes for this group to appear.', 'memberpress') // phpcs:ignore Generic.Files.LineLength.TooLong
       );
         ?>
     <div id="mepr-group-price-box-shortcodes" class="mepr-radius-border">

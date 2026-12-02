@@ -135,7 +135,7 @@ class MeprRemindersCtrl extends MeprCptCtrl
             'title'             => __('Reminder Title', 'memberpress'),
             'send_to_admin'     => __('Send Notice to Admin', 'memberpress'),
             'send_to_member'    => __('Send Reminder to Member', 'memberpress'),
-            'reminder_products' => __('Memberships', 'memberpress'),
+            'reminder_products' => __('Products', 'memberpress'),
         ];
 
         return $columns;
@@ -186,7 +186,7 @@ class MeprRemindersCtrl extends MeprCptCtrl
 
             if ('send_to_admin' === $column || 'send_to_member' === $column) {
                 $email_class = 'send_to_admin' === $column ? $aclass : $uclass;
-                $enabled = (int) $reminder->emails[$email_class]['enabled'] > 0;
+                $enabled     = (int) $reminder->emails[$email_class]['enabled'] > 0;
 
                 printf(
                     '<span style="color: %s; font-size: 120%%"><strong>%s</strong></span>',
@@ -341,7 +341,9 @@ class MeprRemindersCtrl extends MeprCptCtrl
         if (!empty($post) && $post->post_type === MeprReminder::$cpt) {
             $reminder = new MeprReminder($post_id);
 
-            $reminder->trigger_length   = sanitize_text_field(wp_unslash($_POST[MeprReminder::$trigger_length_str] ?? ''));
+            $reminder->trigger_length   = MeprReminder::sanitize_trigger_length(
+                sanitize_text_field(wp_unslash($_POST[MeprReminder::$trigger_length_str] ?? ''))
+            );
             $reminder->trigger_interval = sanitize_text_field(wp_unslash($_POST[MeprReminder::$trigger_interval_str] ?? ''));
             $reminder->trigger_timing   = sanitize_text_field(wp_unslash($_POST[MeprReminder::$trigger_timing_str] ?? ''));
             $reminder->trigger_event    = sanitize_text_field(wp_unslash($_POST[MeprReminder::$trigger_event_str] ?? ''));
@@ -356,14 +358,18 @@ class MeprRemindersCtrl extends MeprCptCtrl
 
             // Notification Settings.
             $emails = [];
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-            $reminder_emails = wp_unslash($_POST[MeprReminder::$emails_str] ?? []);
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized below.
+            $reminder_emails = (array) wp_unslash($_POST[MeprReminder::$emails_str] ?? []);
             foreach ($reminder_emails as $email => $vals) {
+                if (!is_array($vals)) {
+                    continue;
+                }
+
                 $emails[sanitize_text_field($email)] = [
                     'enabled'      => isset($vals['enabled']),
                     'use_template' => isset($vals['use_template']),
-                    'subject'      => sanitize_text_field($vals['subject']),
-                    'body'         => MeprUtils::maybe_wpautop(wp_kses_post($vals['body'])),
+                    'subject'      => sanitize_text_field($vals['subject'] ?? ''),
+                    'body'         => MeprUtils::maybe_wpautop(wp_kses_post($vals['body'] ?? '')),
                 ];
             }
 
@@ -396,6 +402,23 @@ class MeprRemindersCtrl extends MeprCptCtrl
         ];
 
         return $schedules;
+    }
+
+    /**
+     * Get the reminder ID out of an event's args.
+     *
+     * Subscription based reminders store compound args, such as "3714|10" for Trial Ends and
+     * "3714|12|2026" for Credit Card Expires, so the reminder ID is the first segment.
+     *
+     * @param string|integer $args The args stored on the event.
+     *
+     * @return integer The reminder ID, or 0 when the args don't start with one.
+     */
+    public function get_reminder_id_from_event_args($args): int
+    {
+        $id = explode('|', (string) $args, 2)[0];
+
+        return is_numeric($id) ? (int) $id : 0;
     }
 
     /**
@@ -460,11 +483,10 @@ class MeprRemindersCtrl extends MeprCptCtrl
         $reminder = $this->get_valid_reminder($reminder_id);
 
         if ($reminder !== false) {
-            if (function_exists('set_time_limit')) {
-                // Unlimited run time.
-                set_time_limit(0); // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
-            }
             $run_limit = MeprUtils::minutes(10); // Limit to 10 minutes.
+
+            // Keep the PHP limit above the loop limit so the last iteration can finish.
+            MeprUtils::extend_time_limit($run_limit + MeprUtils::minutes(1));
 
             // The event name will be the same no matter what we're doing here.
             $event = "{$reminder->trigger_timing}-{$reminder->trigger_event}-reminder";
@@ -600,7 +622,7 @@ class MeprRemindersCtrl extends MeprCptCtrl
 
             $usr      = $txn->user();
             $prd      = new MeprProduct($txn->product_id);
-            $reminder = $this->get_valid_reminder($event->args);
+            $reminder = $this->get_valid_reminder($this->get_reminder_id_from_event_args($event->args));
 
             // Fail silently if reminder is invalid.
             if ($reminder === false) {
@@ -676,7 +698,7 @@ class MeprRemindersCtrl extends MeprCptCtrl
                     $uclass = $aclass = '';
             }
 
-            $args = [['reminder_id' => $event->args]];
+            $args = [['reminder_id' => $reminder->ID]];
 
             $disable_email = MeprHooks::apply_filters("mepr_{$reminder->trigger_event}_reminder_disable", $disable_email, $reminder, $usr, $prd, $event);
             if (!$disable_email) {
@@ -687,7 +709,7 @@ class MeprRemindersCtrl extends MeprCptCtrl
 
             $usr      = $sub->user();
             $prd      = new MeprProduct($sub->product_id);
-            $reminder = $this->get_valid_reminder($event->args);
+            $reminder = $this->get_valid_reminder($this->get_reminder_id_from_event_args($event->args));
 
             // Fail silently if reminder is invalid.
             if ($reminder === false) {

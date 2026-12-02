@@ -1,11 +1,42 @@
 <?php
 
+use MemberPress\GroundLevel\Container\Concerns\InjectsDependencies;
+use MemberPress\GroundLevel\Mothership\AbstractPluginConnection;
+use MemberPress\GroundLevel\Mothership\Api\Request\Products;
+use MemberPress\GroundLevel\Mothership\Manager\LicenseManager;
+use MemberPress\GroundLevel\Package\Bootstrap;
+
 if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
+/*
+ * Add-ons built against older versions of this class `require_once` this file
+ * directly from their main plugin file, which runs before MemberPress's own
+ * autoloader is registered whenever MemberPress is not first in `active_plugins`.
+ * Bootstrap the prefixed autoloader ourselves so the traits below resolve.
+ */
+if (!trait_exists(InjectsDependencies::class)) {
+    $mepr_prefixed_autoload = __DIR__ . '/../../vendor-prefixed/autoload.php';
+
+    if (file_exists($mepr_prefixed_autoload)) {
+        require_once $mepr_prefixed_autoload;
+    }
+
+    unset($mepr_prefixed_autoload);
+}
+
+/**
+ * Add-on updates.
+ *
+ * @property MemberPress\GroundLevel\Mothership\AbstractPluginConnection $plugin
+ * @property MemberPress\GroundLevel\Mothership\Api\Request\Products     $products
+ * @property MemberPress\GroundLevel\Mothership\Manager\LicenseManager   $license_manager
+ */
 class MeprAddonUpdates
 {
+    use InjectsDependencies;
+
     /**
      * Indicates if the MemberPress plugin is active.
      *
@@ -56,6 +87,18 @@ class MeprAddonUpdates
     public $path;
 
     /**
+     * Defines the dependencies to be injected.
+     */
+    protected function inject(): array
+    {
+        return [
+            'license_manager' => LicenseManager::class,
+            'plugin'          => AbstractPluginConnection::class,
+            'products'        => Products::class,
+        ];
+    }
+
+    /**
      * Constructor.
      *
      * @param  string $slug        The slug.
@@ -77,12 +120,46 @@ class MeprAddonUpdates
         add_action('after_setup_theme', [$this, 'load_language']);
         add_filter('pre_set_site_transient_update_plugins', [$this, 'queue_update']);
         add_action("in_plugin_update_message-$main_file", [$this, 'check_incorrect_edition']);
-        add_action('mepr_plugin_edition_changed', [$this, 'clear_update_transient']);
-        add_action('mepr_license_activated_before_queue_update', [$this, 'clear_update_transient']);
-        add_action('mepr_license_deactivated_before_queue_update', [$this, 'clear_update_transient']);
 
-        include_once(ABSPATH . 'wp-admin/includes/plugin.php');
-        $this->memberpress_active = is_plugin_active('memberpress/memberpress.php');
+        // See register_plugin_hooks(): the container may not exist yet. Activation
+        // requests load add-ons after plugins_loaded already fired, so deferring is
+        // only safe while that action is still ahead of us.
+        if (null === Bootstrap::instance() && !did_action('plugins_loaded')) {
+            add_action('plugins_loaded', [$this, 'register_plugin_hooks'], 0);
+        } else {
+            $this->register_plugin_hooks();
+        }
+
+        if (!function_exists('is_plugin_active')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+
+        $this->memberpress_active = is_plugin_active(defined('MEPR_PLUGIN_SLUG') ? MEPR_PLUGIN_SLUG : 'memberpress/memberpress.php');
+    }
+
+    /**
+     * Registers the hooks that need a container-injected service to name themselves.
+     *
+     * Kept out of the constructor because add-ons built against older versions of
+     * this class instantiate it from their main plugin file. When MemberPress is not
+     * first in `active_plugins` that happens before MemberPress has bootstrapped, and
+     * touching an injected property that early throws from
+     * InjectsDependencies::getContainer(). Deferring to `plugins_loaded` guarantees
+     * every plugin file has run, so the container is always available.
+     *
+     * @return void
+     */
+    public function register_plugin_hooks()
+    {
+        if (null === Bootstrap::instance()) {
+            return;
+        }
+
+        $plugin_id = $this->plugin->pluginId;
+
+        add_action("{$plugin_id}_edition_changed", [$this, 'clear_update_transient']);
+        add_action("{$plugin_id}_license_activated", [$this, 'clear_update_transient']);
+        add_action("{$plugin_id}_license_deactivated", [$this, 'clear_update_transient']);
     }
 
     /**
@@ -98,66 +175,39 @@ class MeprAddonUpdates
             return $transient;
         }
 
+        /**
+         * Add-ons controller.
+         *
+         * @var MeprAddonsCtrl $addons_ctrl
+         */
         $addons_ctrl       = MeprCtrlFactory::fetch('addons');
         $plugin_info       = $addons_ctrl->curr_plugin_info($this->main_file);
         $installed_version = (!$first_time_install && isset($plugin_info['Version'])) ? $plugin_info['Version'] : '0.0.0';
         $update_info       = get_site_transient('mepr_update_info_' . $this->slug);
 
         if (!is_array($update_info)) {
-            $license = $this->license();
+            $check = $this->products->getVersionCheck(
+                $this->slug,
+                [
+                    'prerelease' => $this->plugin->allowPrereleaseVersions(),
+                    '_embed'     => 'version',
+                ]
+            );
 
-            if (empty($license)) {
-                // Just here to query for the current version.
-                $args = [];
-                if (defined('MEMBERPRESS_EDGE') && MEMBERPRESS_EDGE) {
-                    $args['edge'] = 'true';
+            if ($check->isError()) {
+                if (isset($transient->response[$this->main_file])) {
+                    unset($transient->response[$this->main_file]);
                 }
 
-                try {
-                    $version_info = $this->send_mothership_request('/versions/latest/' . $this->slug, $args);
-                    $curr_version = $version_info['version'];
-                    $download_url = '';
-                } catch (Exception $e) {
-                    if (isset($transient->response[$this->main_file])) {
-                        unset($transient->response[$this->main_file]);
-                    }
+                return $transient;
+            }
 
-                    return $transient;
-                }
-            } else {
-                try {
-                    $domain = urlencode(MeprUtils::site_domain());
-                    $args   = compact('domain');
+            $version      = $check->getEmbed('version');
+            $curr_version = $check->getData('number', $installed_version);
+            $download_url = $version->url ?? '';
 
-                    if (defined('MEMBERPRESS_EDGE') && MEMBERPRESS_EDGE) {
-                        $args['edge'] = 'true';
-                    }
-                    $license_info = $this->send_mothership_request('/versions/info/' . $this->slug . "/{$license}", $args);
-                    $curr_version = $license_info['version'];
-                    $download_url = $license_info['url'];
-
-                    if (MeprUtils::is_incorrect_edition_installed()) {
-                        $download_url = '';
-                    }
-                } catch (Exception $e) {
-                    try {
-                        // Just here to query for the current version.
-                        $args = [];
-                        if (defined('MEMBERPRESS_EDGE') && MEMBERPRESS_EDGE) {
-                            $args['edge'] = 'true';
-                        }
-
-                        $version_info = $this->send_mothership_request('/versions/latest/' . $this->slug, $args);
-                        $curr_version = $version_info['version'];
-                        $download_url = '';
-                    } catch (Exception $e) {
-                        if (isset($transient->response[$this->main_file])) {
-                            unset($transient->response[$this->main_file]);
-                        }
-
-                        return $transient;
-                    }
-                }
+            if ($this->license_manager->isIncorrectEditionInstalled()) {
+                $download_url = '';
             }
 
             set_site_transient(
@@ -172,7 +222,7 @@ class MeprAddonUpdates
 
         if (isset($curr_version) && version_compare($curr_version, $installed_version, '>')) {
             $transient->response[$this->main_file] = (object)[
-                'id'          => $curr_version,
+                'id'          => $this->slug,
                 'slug'        => $this->slug,
                 'plugin'      => $this->main_file,
                 'new_version' => $curr_version,
@@ -184,91 +234,6 @@ class MeprAddonUpdates
         }
 
         return $transient;
-    }
-
-    /**
-     * Send mothership request.
-     *
-     * @param  string  $endpoint The endpoint.
-     * @param  array   $args     The args.
-     * @param  string  $method   The method.
-     * @param  string  $domain   The domain.
-     * @param  boolean $blocking The blocking.
-     * @return object
-     * @throws Exception If the mothership request fails.
-     */
-    public function send_mothership_request(
-        $endpoint,
-        $args = [],
-        $method = 'get',
-        $domain = 'https://mothership.caseproof.com',
-        $blocking = true
-    ) {
-        $mepr_options = MeprOptions::fetch();
-        $domain       = defined('MEPR_MOTHERSHIP_DOMAIN') ? MEPR_MOTHERSHIP_DOMAIN : $domain;
-        $uri          = $domain . $endpoint;
-
-        $arg_array = [
-            'method'    => strtoupper($method),
-            'body'      => $args,
-            'timeout'   => 15,
-            'blocking'  => $blocking,
-            'sslverify' => $mepr_options->sslverify,
-        ];
-
-        $resp = wp_remote_request($uri, $arg_array);
-
-        // If we're not blocking then the response is irrelevant
-        // So we'll just return true.
-        if ($blocking === false) {
-            return true;
-        }
-
-        if (is_wp_error($resp)) {
-            throw new Exception(esc_html__('You had an HTTP error connecting to Caseproof\'s Mothership API', 'memberpress'));
-        } else {
-            $json_res = json_decode($resp['body'], true);
-            if (null !== $json_res) {
-                if (isset($json_res['error'])) {
-                    throw new Exception(esc_html($json_res['error']));
-                } else {
-                    return $json_res;
-                }
-            } else {
-                throw new Exception(esc_html__('Your License Key was invalid', 'memberpress'));
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * Manually queue update.
-     *
-     * @param  boolean $first_time_install The first time install.
-     * @return void
-     */
-    public function manually_queue_update($first_time_install = false)
-    {
-        $transient = get_site_transient('update_plugins');
-        set_site_transient('update_plugins', $this->queue_update($transient, $first_time_install));
-    }
-
-    /**
-     * License.
-     *
-     * @return string
-     */
-    private function license()
-    {
-        if ($this->memberpress_active) {
-            $mepr_options = MeprOptions::fetch();
-            return $mepr_options->mothership_license;
-        } elseif (!empty($this->options_key)) {
-            return get_option($this->options_key);
-        }
-
-        return false;
     }
 
     /**
@@ -291,7 +256,7 @@ class MeprAddonUpdates
      */
     public function check_incorrect_edition()
     {
-        if (MeprUtils::is_incorrect_edition_installed()) {
+        if (false !== $this->license_manager->isIncorrectEditionInstalled()) {
             printf(
                 // Translators: %1$s: open link tag, %2$s: close link tag.
                 ' <strong>' . esc_html__('To restore automatic updates, %1$sinstall the correct edition%2$s of MemberPress.', 'memberpress') . '</strong>',

@@ -6,6 +6,7 @@
   <div class="mepro-boxed">
     <div class="mepro-login-contents">
       <?php
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only error flag for display.
         $reset_error = isset($_REQUEST['error']) ? sanitize_text_field(wp_unslash($_REQUEST['error'])) : '';
 
         if (!empty($reset_error)) {

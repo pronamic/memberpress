@@ -16,7 +16,7 @@ class MeprMembersCtrl extends MeprBaseCtrl
         // Screen Options.
         $hook = 'memberpress_page_memberpress-members';
         add_action("load-{$hook}", [$this,'add_screen_options']);
-        add_filter('set_screen_option_mp_members_perpage', [$this,'setup_screen_options'], 10, 3);
+        add_filter('set_screen_option_mepr_members_perpage', [$this,'setup_screen_options'], 10, 3);
         add_filter("manage_{$hook}_columns", [$this, 'get_columns'], 0);
         add_action('admin_enqueue_scripts', [$this, 'enqueue_scripts']);
 
@@ -46,13 +46,14 @@ class MeprMembersCtrl extends MeprBaseCtrl
         add_action('mepr_control_table_footer', [$this, 'export_footer_link'], 10, 3);
 
         // Keeping members up to date.
-        add_filter('cron_schedules', [$this,'intervals']);
-        add_action('mepr_member_data_updater_worker', [$this,'updater']);
+        add_filter('cron_schedules', [$this, 'intervals']);
+        add_action('mepr_member_data_updater_worker', [$this, 'ensure_sync_job_queued']);
 
-        $member_data_timestamp = wp_next_scheduled('mepr_member_data_updater_worker');
-        if (!$member_data_timestamp) {
-            wp_schedule_event(time() + MeprUtils::hours(6), 'mepr_member_data_updater_interval', 'mepr_member_data_updater_worker');
-        }
+        MeprUtils::schedule_event_on_init(
+            time() + MeprUtils::minutes(10),
+            'mepr_member_data_updater_interval',
+            'mepr_member_data_updater_worker'
+        );
     }
 
     /**
@@ -65,7 +66,7 @@ class MeprMembersCtrl extends MeprBaseCtrl
     public function intervals($schedules)
     {
         $schedules['mepr_member_data_updater_interval'] = [
-            'interval' => MeprUtils::hours(6), // Run four times a day.
+            'interval' => MeprUtils::minutes(10),
             'display'  => 'MemberPress Member Data Update Interval',
         ];
 
@@ -73,15 +74,33 @@ class MeprMembersCtrl extends MeprBaseCtrl
     }
 
     /**
-     * Updates member data in the background.
+     * Unschedules the member data heartbeat.
      *
      * @return void
      */
-    public function updater()
+    public static function unschedule_events()
     {
-        MeprUtils::debug_log('Start Updating Missing Members');
-        MeprUser::update_all_member_data(true, 100);
-        MeprUtils::debug_log('End Updating Missing Members');
+        wp_clear_scheduled_hook('mepr_member_data_updater_worker');
+    }
+
+    /**
+     * Ensures a member data sync job is queued.
+     *
+     * The job itself batches, paces, and re-queues its own work; this
+     * heartbeat only restores it when the queue holds no copy, so the
+     * recurring sweep survives lost or failed job rows.
+     *
+     * @return void
+     */
+    public function ensure_sync_job_queued()
+    {
+        $jobs = new MeprJobs();
+
+        if ($jobs->is_job_queued(MeprMemberDataSyncJob::class)) {
+            return;
+        }
+
+        $jobs->enqueue(MeprMemberDataSyncJob::class, [], 'now', MeprMemberDataSyncJob::PRIORITY);
     }
 
     /**
@@ -118,7 +137,7 @@ class MeprMembersCtrl extends MeprBaseCtrl
      */
     public function listing()
     {
-        $action = (isset($_REQUEST['action']) && !empty($_REQUEST['action'])) ? sanitize_text_field(wp_unslash($_REQUEST['action'])) : false;
+        $action = MeprAppCtrl::get_param('action', false);
         if ($action === 'new') {
             $this->new_member();
         } elseif (MeprUtils::is_post_request() && $action === 'create') {
@@ -153,8 +172,8 @@ class MeprMembersCtrl extends MeprBaseCtrl
             // 'col_active_sub_count' => __('Enabled Subscriptions'),
             // 'col_suspended_sub_count' => __('Paused Subscriptions'),
             // 'col_cancelled_sub_count' => __('Stopped Subscriptions'),
-            'col_memberships'          => __('Memberships', 'memberpress'),
-            'col_inactive_memberships' => __('Inactive Memberships', 'memberpress'),
+            'col_memberships'          => __('Products', 'memberpress'),
+            'col_inactive_memberships' => __('Inactive Products', 'memberpress'),
             'col_last_login_date'      => __('Last Login', 'memberpress'),
             'col_login_count'          => __('Logins', 'memberpress'),
             'col_total_spent'          => __('Value', 'memberpress'),
@@ -229,7 +248,7 @@ class MeprMembersCtrl extends MeprBaseCtrl
         $member->send_notification = isset($_POST['member']['send_notification']);
 
         // Just here in case things fail so we can show the same password when the new_member page is re-displayed.
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- kept slashed like core wp_signon()/edit_user(), which hash the slashed value.
         $member->password   = $_POST['member']['user_pass'] ?? '';
         $member->user_email = sanitize_email(wp_unslash($_POST['member']['user_email'] ?? ''));
 
@@ -243,7 +262,7 @@ class MeprMembersCtrl extends MeprBaseCtrl
 
         if (count($errors) <= 0) {
             try {
-                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- kept slashed like core wp_signon()/edit_user(), which hash the slashed value.
                 $member->set_password($_POST['member']['user_pass'] ?? '');
                 $member->store();
 
@@ -296,7 +315,7 @@ class MeprMembersCtrl extends MeprBaseCtrl
         $args = [
             'label'   => __('Members', 'memberpress'),
             'default' => 10,
-            'option'  => 'mp_members_perpage',
+            'option'  => 'mepr_members_perpage',
         ];
 
         add_screen_option($option, $args);
@@ -313,7 +332,7 @@ class MeprMembersCtrl extends MeprBaseCtrl
      */
     public function setup_screen_options($status, $option, $value)
     {
-        if ('mp_members_perpage' === $option) {
+        if ('mepr_members_perpage' === $option) {
             return $value;
         }
 
@@ -396,6 +415,8 @@ class MeprMembersCtrl extends MeprBaseCtrl
      */
     public function validate_new_member()
     {
+        check_admin_referer('mepr_create_member', 'mepr_members_nonce');
+
         $errors = [];
         $usr    = new MeprUser();
 
@@ -424,7 +445,7 @@ class MeprMembersCtrl extends MeprBaseCtrl
         }
 
         // Check password length.
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- kept slashed like core wp_signon()/edit_user(), which hash the slashed value.
         if (isset($_POST['member']['user_pass']) && ! MeprUser::validate_password_length($_POST['member']['user_pass'])) {
             $errors[] = __('Password is too long.', 'memberpress');
         }
@@ -452,9 +473,9 @@ class MeprMembersCtrl extends MeprBaseCtrl
      */
     public function table_search_box()
     {
-        if (isset($_REQUEST['page']) && $_REQUEST['page'] === 'memberpress-members') {
-            $membership = (isset($_REQUEST['membership']) ? sanitize_text_field(wp_unslash($_REQUEST['membership'])) : false);
-            $status     = (isset($_REQUEST['status']) ? sanitize_text_field(wp_unslash($_REQUEST['status'])) : 'all');
+        if (MeprAppCtrl::get_param('page') === 'memberpress-members') {
+            $membership = MeprAppCtrl::get_param('membership', false);
+            $status     = MeprAppCtrl::get_param('status', 'all');
             $prds       = MeprCptModel::all('MeprProduct', false, [
                 'orderby' => 'title',
                 'order'   => 'ASC',
@@ -472,6 +493,10 @@ class MeprMembersCtrl extends MeprBaseCtrl
     {
         check_ajax_referer('export_members', 'mepr_members_nonce');
 
+        if (!MeprUtils::is_mepr_admin()) {
+            MeprUtils::exit_with_status(403, __('Forbidden', 'memberpress'));
+        }
+
         $filename = 'members-' . time();
 
         // Since we're running WP_List_Table headless we need to do this.
@@ -481,10 +506,13 @@ class MeprMembersCtrl extends MeprBaseCtrl
         $screen = get_current_screen();
         $tab    = new MeprMembersTable($screen, $this->get_columns());
 
+        // Both export branches need this; render_csv() exits, so it stays request scoped.
+        add_filter('mepr_process_csv_cell', [$this,'process_membership_ids'], 10, 2);
+
         if (isset($_REQUEST['all']) && !empty($_REQUEST['all'])) {
-            $search       = isset($_REQUEST['search']) && !empty($_REQUEST['search']) ? esc_sql(sanitize_text_field(wp_unslash($_REQUEST['search'])))  : '';
-            $search_field = isset($_REQUEST['search']) && !empty($_REQUEST['search-field'])  ? esc_sql(sanitize_text_field(wp_unslash($_REQUEST['search-field'])))  : 'any';
-            $search_field = isset($tab->db_search_cols[$search_field]) ? $tab->db_search_cols[$search_field] : 'any';
+            $params       = MeprUtils::list_search_params();
+            $search       = $params['search'];
+            $search_field = $tab->db_search_cols[$params['search-field']] ?? 'any';
 
             $all = MeprUser::list_table(
                 'user_login',
@@ -493,11 +521,11 @@ class MeprMembersCtrl extends MeprBaseCtrl
                 $search,
                 $search_field,
                 '',
-                $_REQUEST,
+                null,
                 true
             );
 
-            add_filter('mepr_process_csv_cell', [$this,'process_custom_field'], 10, 2);
+            add_filter('mepr_process_csv_cell', [$this,'process_custom_field'], 10, 3);
             MeprUtils::render_csv($all['results'], $filename);
         } else {
             $tab->prepare_items();
@@ -508,12 +536,14 @@ class MeprMembersCtrl extends MeprBaseCtrl
     /**
      * Processes custom fields for CSV export.
      *
-     * @param mixed  $field The field value.
-     * @param string $label The field label.
+     * @param mixed             $field The field value.
+     * @param string            $label The field label.
+     * @param array|object|null $row   The row the cell came from. Re-reading the stored value
+     *                                 needs an `ID` key or property on it.
      *
      * @return mixed The processed field value.
      */
-    public function process_custom_field($field, $label)
+    public function process_custom_field($field, $label, $row = null)
     {
         $mepr_options = MeprOptions::fetch();
 
@@ -525,16 +555,77 @@ class MeprMembersCtrl extends MeprBaseCtrl
                 return $field;
             }
 
-            if ($field_settings->field_type === 'multiselect') {
-                $field = unserialize($field);
-                return implode(',', $field);
-            } elseif ($field_settings->field_type === 'checkboxes') {
-                $field = unserialize($field);
-                return implode(',', array_keys($field));
+            if ($field_settings->field_type === 'multiselect' || $field_settings->field_type === 'checkboxes') {
+                $value = maybe_unserialize($field);
+
+                // Only a cut on a token boundary reaches this - is_serialized() rejects the
+                // rest above - so the re-read is a backstop, not the truncation fix.
+                if (!is_array($value)) {
+                    $value = self::stored_custom_field_value($row, $label);
+                }
+
+                // Broken meta unserializes to false, so export it raw rather than fatal.
+                if (!is_array($value)) {
+                    MeprUtils::debug_log("Unreadable serialized value for custom field {$label}; exported raw.");
+                    return $field;
+                }
+
+                $value = $field_settings->field_type === 'checkboxes' ? array_keys($value) : $value;
+
+                return implode(',', array_filter($value, 'is_scalar'));
             }
         }
 
         return $field;
+    }
+
+    /**
+     * Formats the membership ID columns for CSV export.
+     *
+     * The IDs are stored comma separated, which spreadsheets read as one number
+     * once the cell is inside a comma delimited CSV, so the list is rejoined with
+     * a separator they leave alone. Storage is untouched - filtering relies on it.
+     *
+     * @param mixed  $field The field value.
+     * @param string $label The column key.
+     *
+     * @return mixed The processed field value.
+     */
+    public function process_membership_ids($field, $label)
+    {
+        if (!in_array($label, ['memberships', 'inactive_memberships'], true) || !is_string($field)) {
+            return $field;
+        }
+
+        $ids = array_filter(array_map('trim', explode(',', $field)), 'strlen');
+
+        // Keep the space: process_csv_row() only quotes a cell holding the delimiter,
+        // the enclosure or whitespace, and an unquoted ';' splits a cell in some locales.
+        return implode('; ', $ids);
+    }
+
+    /**
+     * Reads a member's custom field straight from usermeta.
+     *
+     * @param  array|object $row   The member row the cell came from.
+     * @param  string       $label The field label, which is also the meta key.
+     * @return mixed The stored value, or false when the row carries no member ID.
+     */
+    private static function stored_custom_field_value($row, $label)
+    {
+        $user_id = 0;
+
+        if (is_array($row) && isset($row['ID'])) {
+            $user_id = (int) $row['ID'];
+        } elseif (is_object($row) && isset($row->ID)) {
+            $user_id = (int) $row->ID;
+        }
+
+        if ($user_id < 1) {
+            return false;
+        }
+
+        return get_user_meta($user_id, $label, true);
     }
 
     /**
@@ -552,16 +643,14 @@ class MeprMembersCtrl extends MeprBaseCtrl
             MeprAppHelper::export_table_link($action, 'export_members', 'mepr_members_nonce', $itemcount);
             ?> | <?php
       MeprAppHelper::export_table_link($action, 'export_members', 'mepr_members_nonce', $totalitems, true);
+            $exports = [
+                'mepr-export-users-csv'          => __('Export users CSV', 'memberpress'),
+                'mepr-export-inactive-users-csv' => __('Export inactive users CSV', 'memberpress'),
+            ];
+            foreach ($exports as $param => $label) {
+                $url = wp_nonce_url(admin_url('admin.php?page=memberpress-options&' . $param), 'mepr_export_users_csv');
+                ?> | <a href="<?php echo esc_url($url); ?>"><?php echo esc_html($label); ?></a><?php
+            }
         }
-    }
-
-    /**
-     * Displays the DRM listing.
-     *
-     * @return void
-     */
-    public function listing_drm()
-    {
-        $this->display_list();
     }
 }

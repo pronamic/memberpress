@@ -110,7 +110,7 @@ class MeprProactiveSupportHelper
                 if ($installed_at === 0 || $complete) {
                     return $results;
                 }
-                $cta_url = MeprHooks::apply_filters('mepr_onboarding_cta_url', '');
+                $cta_url                       = MeprHooks::apply_filters('mepr_onboarding_cta_url', '');
                 $results['ready']              = ($now - $installed_at) >= self::get_triggers()[self::TRIGGER_FAILED_ONBOARDING]['delay'];
                 $results['met']                = $results['ready'] && $cta_url !== '';
                 $results['context']['cta_url'] = $cta_url;
@@ -342,8 +342,8 @@ class MeprProactiveSupportHelper
     {
         global $wpdb;
         $table = MeprDb::fetch()->transactions;
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        return (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(id) FROM {$table} WHERE status = %s", MeprTransaction::$complete_str));
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Custom table, no WP API.
+        return (int) $wpdb->get_var($wpdb->prepare('SELECT COUNT(id) FROM %i WHERE status = %s', $table, MeprTransaction::$complete_str));
     }
 
     /**
@@ -356,10 +356,8 @@ class MeprProactiveSupportHelper
     {
         global $wpdb;
         $table = MeprDb::fetch()->members;
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $query = $wpdb->prepare("SELECT COUNT(id) FROM {$table} WHERE created_at >= %s", gmdate('Y-m-d H:i:s', $timestamp));
-        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-        return (int) $wpdb->get_var($query);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Custom table, no WP API.
+        return (int) $wpdb->get_var($wpdb->prepare('SELECT COUNT(id) FROM %i WHERE created_at >= %s', $table, gmdate('Y-m-d H:i:s', $timestamp)));
     }
 
     /**

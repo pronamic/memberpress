@@ -8,7 +8,7 @@ use MemberPress\Lcobucci\Clock\Clock;
 use MemberPress\Lcobucci\JWT\Token;
 use MemberPress\Lcobucci\JWT\Validation\Constraint;
 
-/** @deprecated Use \Lcobucci\JWT\Validation\Constraint\LooseValidAt */
+/** @deprecated Use \MemberPress\Lcobucci\JWT\Validation\Constraint\LooseValidAt */
 final class ValidAt implements Constraint
 {
     private LooseValidAt $constraint;

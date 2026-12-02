@@ -3,7 +3,7 @@
 } ?>
 
 <?php
-  $products       = $group->products();
+  $products       = $group->pricing_page_products();
   $group_theme    = preg_replace('~\.css$~', '', (is_null($theme) ? $group->group_theme : $theme));
   $group_template = $group->group_template();
 ?>

@@ -828,9 +828,6 @@ h2.mepr-wizard-finished {
   text-align: center;
   color: #091D2E;
 }
-#mepr-wizard-activate-license-key {
-  margin-top: 25px;
-}
 .mepr-wizard-button-group {
   display: flex;
   gap: 10px;
@@ -1269,11 +1266,6 @@ div.mepr-wizard-feature-plusmore{
 .mepr-wizard-payments-stripe img,
 .mepr-wizard-payment-gateway-stripe .mepr-wizard-payment-gateway-logo img {
   width: 144px;
-  height: auto;
-}
-.mepr-wizard-payments-paypal img,
-.mepr-wizard-payment-gateway-paypal .mepr-wizard-payment-gateway-logo img {
-  width: 112px;
   height: auto;
 }
 .mepr-wizard-payments-authorize img,

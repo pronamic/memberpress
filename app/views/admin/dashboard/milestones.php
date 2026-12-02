@@ -20,8 +20,8 @@ $mrr_progress     = $mrr_target > 0 ? min(100, ($mrr / $mrr_target) * 100) : 0;
 $members_progress = $members_target > 0 ? min(100, ($total_members / $members_target) * 100) : 0;
 
 // Get active subscriptions count and dynamic target.
-$subscriptions_count  = MeprDashboardHelper::get_active_subscription_count();
-$subscriptions_target = MeprDashboardHelper::get_subscriptions_milestone_target($subscriptions_count);
+$subscriptions_count    = MeprDashboardHelper::get_active_subscription_count();
+$subscriptions_target   = MeprDashboardHelper::get_subscriptions_milestone_target($subscriptions_count);
 $subscriptions_progress = $subscriptions_target > 0 ? min(100, ($subscriptions_count / $subscriptions_target) * 100) : 0;
 ?>
 
@@ -97,7 +97,7 @@ $subscriptions_progress = $subscriptions_target > 0 ? min(100, ($subscriptions_c
     <div class="mepr-dash-quick-actions">
         <a href="<?php echo esc_url(admin_url('post-new.php?post_type=memberpressproduct')); ?>" class="mepr-dash-quick-action">
             <img src="<?php echo esc_url($images_url . '/icon-plus.svg'); ?>" alt="" width="16" height="16">
-            <?php esc_html_e('Create Membership', 'memberpress'); ?>
+            <?php esc_html_e('Create Product', 'memberpress'); ?>
         </a>
         <a href="<?php echo esc_url(admin_url('admin.php?page=memberpress-trans')); ?>" class="mepr-dash-quick-action">
             <img src="<?php echo esc_url($images_url . '/icon-file.svg'); ?>" alt="" width="16" height="16">

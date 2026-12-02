@@ -31,14 +31,18 @@ class MeprFilesystem
      */
     private static function initialize(): bool
     {
-        require_once ABSPATH . 'wp-admin/includes/file.php';
+        if (!function_exists('get_filesystem_method')) {
+            require_once ABSPATH . 'wp-admin/includes/file.php';
+        }
 
         if ('direct' === get_filesystem_method()) {
             $initialized = WP_Filesystem();
         } else {
-            ob_start();
-            $credentials = request_filesystem_credentials('');
-            ob_end_clean();
+            $credentials = false;
+
+            MeprView::capture(static function () use (&$credentials) {
+                $credentials = request_filesystem_credentials('');
+            });
 
             $initialized = $credentials && WP_Filesystem($credentials);
         }

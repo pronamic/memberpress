@@ -7,6 +7,11 @@ defined('ABSPATH') || exit;
  *
  * - https://stripe.com/docs/payments/payment-methods/integration-options
  * - https://stripe.com/docs/api/subscriptions/create#create_subscription-payment_settings-payment_method_types
+ *
+ * Several methods also carry a minimum or maximum payment amount. Those limits
+ * live in MeprStripeGateway::filter_incompatible_payment_method_types(), which
+ * judges an order's whole payment range against them, so a capability granted
+ * here is only safe for the orders that range can carry.
  */
 
 return MeprHooks::apply_filters('mepr_stripe_payment_methods', [
@@ -92,7 +97,7 @@ return MeprHooks::apply_filters('mepr_stripe_payment_methods', [
         'key'          => 'twint',
         'name'         => 'TWINT',
         'currencies'   => ['CHF'],
-        'capabilities' => ['payment_intents'],
+        'capabilities' => ['payment_intents', 'setup_future_usage', 'setup_intents', 'subscriptions'],
     ],
     // Buy now, pay later.
     [
@@ -114,6 +119,12 @@ return MeprHooks::apply_filters('mepr_stripe_payment_methods', [
         'capabilities' => ['payment_intents'],
     ],
     // Real-time payments.
+    [
+        'key'          => 'pay_by_bank',
+        'name'         => 'Pay by Bank',
+        'currencies'   => ['GBP'],
+        'capabilities' => ['payment_intents'],
+    ],
     [
         'key'          => 'paynow',
         'name'         => 'PayNow',

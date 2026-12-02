@@ -3,7 +3,7 @@
 } ?>
 
 <?php
-$products         = $group->products();
+$products         = $group->pricing_page_products();
 $carousel_enabled = !empty($group->carousel_enabled);
 $template_slug    = esc_attr($group->modern_template);
 $style            = MeprGroupsHelper::build_modern_style_string($group);

@@ -8,11 +8,12 @@ import Edit from './edit';
 import './editor.scss';
 
 registerBlockType("memberpress/subscriptions", {
+  apiVersion: 3,
   title: __("Subscriptions", "memberpress"),
   icon: "groups",
   category: "memberpress",
   description: __("Display the subscriptions list of currently logged-in user.", "memberpress"),
-  keywords: [__("membership subscriptions", "memberpress")],
+  keywords: [__("product subscriptions", "memberpress")],
   supports: {
     customClassName: false, // Removes "Custom CSS Class" from "Advanced" tab of block
     html: false // User cannot edit block as HTML

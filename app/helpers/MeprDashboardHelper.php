@@ -48,33 +48,33 @@ class MeprDashboardHelper
 
         // Get active subscriptions that have at least one non-expired transaction.
         // This ensures we only count subscriptions with actual active access.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table names are safe.
-        $subscriptions = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $subscriptions = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
             $wpdb->prepare(
-                "SELECT s.id, s.price, s.period, s.period_type
-                FROM {$mepr_db->subscriptions} AS s
+                'SELECT s.id, s.price, s.period, s.period_type
+                FROM %i AS s
                 WHERE s.status = %s
                 AND EXISTS (
                     SELECT 1
-                    FROM {$mepr_db->transactions} AS t
+                    FROM %i AS t
                     WHERE t.subscription_id = s.id
                     AND t.status IN (%s, %s)
                     AND (t.expires_at >= %s OR t.expires_at IS NULL OR t.expires_at = %s)
-                )",
+                )',
+                $mepr_db->subscriptions,
                 MeprSubscription::$active_str,
+                $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
                 $now,
                 MeprUtils::db_lifetime()
             )
         );
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
         $mrr = 0.0;
 
         foreach ($subscriptions as $sub) {
             $monthly_amount = self::normalize_to_monthly($sub->price, $sub->period, $sub->period_type);
-            $mrr += $monthly_amount;
+            $mrr           += $monthly_amount;
         }
 
         set_transient(self::CACHE_PREFIX . 'mrr', $mrr, self::CACHE_DURATION);
@@ -185,37 +185,37 @@ class MeprDashboardHelper
         // Count unique users whose transactions expired during the period
         // AND who have no other active transactions remaining.
         // This covers both one-time and recurring membership transactions.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table names are safe.
-        $total_churned = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $total_churned = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
             $wpdb->prepare(
-                "SELECT COUNT(DISTINCT t.user_id)
-                FROM {$mepr_db->transactions} AS t
+                'SELECT COUNT(DISTINCT t.user_id)
+                FROM %i AS t
                 WHERE t.status IN (%s, %s)
                 AND t.expires_at >= %s
                 AND t.expires_at < %s
                 AND t.expires_at <> %s
                 AND NOT EXISTS (
                     SELECT 1
-                    FROM {$mepr_db->transactions} AS t2
+                    FROM %i AS t2
                     WHERE t2.user_id = t.user_id
                     AND t2.status IN (%s, %s)
                     AND (t2.expires_at >= %s OR t2.expires_at IS NULL OR t2.expires_at = %s)
-                )",
+                )',
+                $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
                 $start_date,
                 $now,
                 MeprUtils::db_lifetime(),
+                $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
                 $now,
                 MeprUtils::db_lifetime()
             )
         );
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
         // Get current active members and add churned to approximate starting count.
-        $current_active = (int) MeprReports::get_active_members_count();
+        $current_active  = (int) MeprReports::get_active_members_count();
         $starting_active = $current_active + $total_churned;
 
         if ($starting_active === 0) {
@@ -358,8 +358,8 @@ class MeprDashboardHelper
         } else {
             // Previous month.
             $prev_month_date = new \DateTimeImmutable('first day of last month', new \DateTimeZone('UTC'));
-            $month = (int) $prev_month_date->format('n');
-            $year  = (int) $prev_month_date->format('Y');
+            $month           = (int) $prev_month_date->format('n');
+            $year            = (int) $prev_month_date->format('Y');
         }
 
         return (float) MeprReports::get_revenue($month, false, $year);
@@ -389,25 +389,26 @@ class MeprDashboardHelper
         }
 
         // Count new members (first completed transaction in period).
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table names are safe.
-        $new_members = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $new_members = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
             $wpdb->prepare(
-                "SELECT COUNT(DISTINCT t.user_id)
-                FROM {$mepr_db->transactions} AS t
+                'SELECT COUNT(DISTINCT t.user_id)
+                FROM %i AS t
                 WHERE t.status IN (%s, %s)
                 AND t.created_at >= %s
                 AND t.created_at < %s
                 AND NOT EXISTS (
                     SELECT 1
-                    FROM {$mepr_db->transactions} AS t2
+                    FROM %i AS t2
                     WHERE t2.user_id = t.user_id
                     AND t2.status IN (%s, %s)
                     AND t2.created_at < %s
-                )",
+                )',
+                $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
                 $start_date,
                 $end_date,
+                $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
                 $start_date
@@ -416,34 +417,36 @@ class MeprDashboardHelper
 
         // Count churned members during the period (users whose transactions expired
         // and who have no other active transactions remaining).
-        $total_churned = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $total_churned = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
             $wpdb->prepare(
-                "SELECT COUNT(DISTINCT t.user_id)
-                FROM {$mepr_db->transactions} AS t
+                'SELECT COUNT(DISTINCT t.user_id)
+                FROM %i AS t
                 WHERE t.status IN (%s, %s)
                 AND t.expires_at >= %s
                 AND t.expires_at < %s
                 AND t.expires_at <> %s
                 AND NOT EXISTS (
                     SELECT 1
-                    FROM {$mepr_db->transactions} AS t2
+                    FROM %i AS t2
                     WHERE t2.user_id = t.user_id
                     AND t2.status IN (%s, %s)
                     AND (t2.expires_at >= %s OR t2.expires_at IS NULL OR t2.expires_at = %s)
-                )",
+                )',
+                $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
                 $start_date,
                 $end_date,
                 MeprUtils::db_lifetime(),
+                $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
                 $end_date,
                 MeprUtils::db_lifetime()
             )
         );
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $net_change    = $new_members - $total_churned;
+
+        $net_change = $new_members - $total_churned;
 
         return (float) $net_change;
     }
@@ -471,37 +474,37 @@ class MeprDashboardHelper
 
         // Count unique users whose transactions expired during the period
         // AND who have no other active transactions remaining.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table names are safe.
-        $total_churned = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $total_churned = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
             $wpdb->prepare(
-                "SELECT COUNT(DISTINCT t.user_id)
-                FROM {$mepr_db->transactions} AS t
+                'SELECT COUNT(DISTINCT t.user_id)
+                FROM %i AS t
                 WHERE t.status IN (%s, %s)
                 AND t.expires_at >= %s
                 AND t.expires_at < %s
                 AND t.expires_at <> %s
                 AND NOT EXISTS (
                     SELECT 1
-                    FROM {$mepr_db->transactions} AS t2
+                    FROM %i AS t2
                     WHERE t2.user_id = t.user_id
                     AND t2.status IN (%s, %s)
                     AND (t2.expires_at >= %s OR t2.expires_at IS NULL OR t2.expires_at = %s)
-                )",
+                )',
+                $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
                 $start_date,
                 $end_date,
                 MeprUtils::db_lifetime(),
+                $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
                 $end_date,
                 MeprUtils::db_lifetime()
             )
         );
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
         // Get current active members as approximation.
-        $current_active = (int) MeprReports::get_active_members_count();
+        $current_active  = (int) MeprReports::get_active_members_count();
         $starting_active = $current_active + $total_churned;
 
         if ($starting_active <= 0) {
@@ -551,11 +554,11 @@ class MeprDashboardHelper
         global $wpdb;
         $mepr_db = MeprDb::fetch();
 
-        $count = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $count = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
             $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is safe.
-                "SELECT COUNT(*) FROM {$mepr_db->transactions}
-                WHERE status = %s AND txn_type = %s AND amount > 0",
+                'SELECT COUNT(*) FROM %i
+                WHERE status = %s AND txn_type = %s AND amount > 0',
+                $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$payment_str
             )
@@ -709,27 +712,27 @@ class MeprDashboardHelper
         $now     = MeprUtils::db_now();
 
         // Count subscriptions that are active AND have at least one non-expired transaction.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table names are safe.
-        $count = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $count = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
             $wpdb->prepare(
-                "SELECT COUNT(*)
-                FROM {$mepr_db->subscriptions} AS s
+                'SELECT COUNT(*)
+                FROM %i AS s
                 WHERE s.status = %s
                 AND EXISTS (
                     SELECT 1
-                    FROM {$mepr_db->transactions} AS t
+                    FROM %i AS t
                     WHERE t.subscription_id = s.id
                     AND t.status IN (%s, %s)
                     AND (t.expires_at >= %s OR t.expires_at IS NULL OR t.expires_at = %s)
-                )",
+                )',
+                $mepr_db->subscriptions,
                 MeprSubscription::$active_str,
+                $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
                 $now,
                 MeprUtils::db_lifetime()
             )
         );
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
         return $count;
     }

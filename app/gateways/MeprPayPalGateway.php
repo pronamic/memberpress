@@ -249,7 +249,7 @@ class MeprPayPalGateway extends MeprBasePayPalGateway
         }
 
         if ($sub) {
-            $timestamp = isset($_POST['payment_date']) ? strtotime(sanitize_text_field(wp_unslash($_POST['payment_date']))) : time();
+            $timestamp = $this->get_ipn_timestamp();
             $first_txn = $sub->first_txn();
 
             if (!($first_txn instanceof MeprTransaction)) {
@@ -416,10 +416,7 @@ class MeprPayPalGateway extends MeprBasePayPalGateway
 
         $this->email_status("DoExpressCheckoutPayment Response:\n" . MeprUtils::object_to_string($res, true) . "\n", $this->settings->debug);
 
-        $_REQUEST['paypal_response'] = $res;
-        $_REQUEST['transaction']     = $txn;
-
-        return $this->record_payment();
+        return $this->record_payment($res, $txn);
     }
 
     /**
@@ -427,17 +424,18 @@ class MeprPayPalGateway extends MeprBasePayPalGateway
      * the ability to record a successful payment or a failure. It is this method
      * that should be used when receiving an IPN from PayPal or a Silent Post
      * from Authorize.net.
+     *
+     * @param array|null           $res The PayPal response.
+     * @param MeprTransaction|null $txn The transaction to record.
+     *
+     * @return MeprTransaction|boolean
      */
-    public function record_payment()
+    public function record_payment($res = null, $txn = null)
     {
-        if (!isset($_REQUEST['paypal_response']) or !isset($_REQUEST['transaction'])) {
+        // Only in-process values passed by the caller are accepted, never request data.
+        if (!$txn instanceof MeprTransaction || !is_array($res)) {
             return false;
         }
-
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-        $res = wp_unslash($_REQUEST['paypal_response']);
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-        $txn = wp_unslash($_REQUEST['transaction']);
 
         if ($txn->status === MeprTransaction::$complete_str) {
             return false;
@@ -507,7 +505,7 @@ class MeprPayPalGateway extends MeprBasePayPalGateway
             throw new MeprGatewayException(esc_html__('The refund was unsuccessful. Please login at PayPal and refund the transaction there.', 'memberpress'));
         }
 
-        $_POST['parent_txn_id'] = $txn->id;
+        $_POST['parent_txn_id'] = $txn->trans_num;
         return $this->record_refund();
     }
 
@@ -662,11 +660,7 @@ class MeprPayPalGateway extends MeprBasePayPalGateway
 
         $res = $this->send_nvp_request('CreateRecurringPaymentsProfile', $args);
 
-        $_REQUEST['paypal_response'] = $res;
-        $_REQUEST['transaction']     = $txn;
-        $_REQUEST['subscription']    = $sub;
-
-        return $this->record_create_subscription();
+        return $this->record_create_subscription($res, $sub);
     }
 
     /**
@@ -712,14 +706,18 @@ class MeprPayPalGateway extends MeprBasePayPalGateway
      * that should be used when receiving an IPN from PayPal or a Silent Post
      * from Authorize.net.
      *
+     * @param array|null            $res The PayPal response.
+     * @param MeprSubscription|null $sub The subscription to record.
+     *
      * @return array|boolean
      */
-    public function record_create_subscription()
+    public function record_create_subscription($res = null, $sub = null)
     {
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-        $res = wp_unslash($_REQUEST['paypal_response'] ?? '');
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-        $sub = wp_unslash($_REQUEST['subscription'] ?? '');
+        // Only in-process values passed by the caller are accepted, never request data.
+        if (!$sub instanceof MeprSubscription) {
+            return false;
+        }
+
         $this->email_status("Paypal Create Subscription Response \$res:\n" . MeprUtils::object_to_string($res, true) . "\n", $this->settings->debug);
 
         if (isset($res['L_ERRORCODE0']) and intval($res['L_ERRORCODE0']) === 10004) {
@@ -863,8 +861,11 @@ class MeprPayPalGateway extends MeprBasePayPalGateway
             return false;
         }
 
-        // Seriously ... if sub was already suspended what are we doing here?
-        if ($sub->status === MeprSubscription::$suspended_str) {
+        // A suspend must never override a terminal status: a cancelled subscription
+        // stays cancelled. PayPal emits both a suspend and a cancel IPN for the same
+        // max-failed-payment event, so an out-of-order suspend must not resurrect it.
+        // Bail too if it is already suspended (nothing to do).
+        if ($sub->status === MeprSubscription::$suspended_str || $sub->status === MeprSubscription::$cancelled_str) {
             return $sub;
         }
 
@@ -1438,12 +1439,12 @@ class MeprPayPalGateway extends MeprBasePayPalGateway
         $mepr_options = MeprOptions::fetch();
         ?>
       <h4><?php esc_html_e('Your payment at PayPal was cancelled.', 'memberpress'); ?></h4>
-      <p><?php echo MeprHooks::apply_filters('mepr_paypal_cancel_message', sprintf( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+      <p><?php echo wp_kses(MeprHooks::apply_filters('mepr_paypal_cancel_message', sprintf(
         // Translators: %1$s: opening anchor tag, %2$s: closing anchor tag.
           esc_html__('You can retry your purchase by %1$sclicking here%2$s.', 'memberpress'),
           '<a href="' . esc_url(MeprUtils::get_permalink()) . '">',
           '</a>'
-      )); ?><br/></p>
+      )), MeprAppHelper::kses_form_tags()); ?><br/></p>
         <?php
     }
 
@@ -1457,12 +1458,12 @@ class MeprPayPalGateway extends MeprBasePayPalGateway
         $mepr_options = MeprOptions::fetch();
         ?>
       <h4><?php esc_html_e('Your payment at PayPal failed.', 'memberpress'); ?></h4>
-      <p><?php echo MeprHooks::apply_filters('mepr_paypal_cancel_message', sprintf( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+      <p><?php echo wp_kses(MeprHooks::apply_filters('mepr_paypal_cancel_message', sprintf(
         // Translators: %1$s: opening anchor tag, %2$s: closing anchor tag.
           esc_html__('You can retry your purchase by %1$sclicking here%2$s. If you continue having troubles paying, please contact PayPal support to find out why the payments are not being approved.', 'memberpress'),
           '<a href="' . esc_url(MeprUtils::get_permalink()) . '">',
           '</a>'
-      )); ?><br/></p>
+      )), MeprAppHelper::kses_form_tags()); ?><br/></p>
         <?php
     }
 
@@ -1498,7 +1499,7 @@ class MeprPayPalGateway extends MeprBasePayPalGateway
             __('** PayPal Payment ERROR on %s', 'memberpress'),
             MeprUtils::blogname()
         );
-        $body    = sprintf(
+        $body = sprintf(
             // Translators: %s: the documentation link URL.
             __('Your PayPal account isn\'t set up to sell Digital Goods.
 

@@ -27,8 +27,8 @@ class MeprNextBestActionHelper
      */
     public static function get_recommendation()
     {
-        $actions    = self::get_available_actions();
-        $dismissed  = self::get_dismissed_actions();
+        $actions                 = self::get_available_actions();
+        $dismissed               = self::get_dismissed_actions();
         $is_checklist_incomplete = self::is_checklist_incomplete();
 
         // Filter out dismissed actions.
@@ -50,8 +50,8 @@ class MeprNextBestActionHelper
         // Score each action using RICE.
         $scored_actions = [];
         foreach ($actions as $action) {
-            $action['rice_score']   = self::calculate_rice_score($action);
-            $scored_actions[]       = $action;
+            $action['rice_score'] = self::calculate_rice_score($action);
+            $scored_actions[]     = $action;
         }
 
         // Sort by RICE score (highest first).
@@ -103,19 +103,19 @@ class MeprNextBestActionHelper
         // Create first membership.
         if (!MeprPostSetupChecklistHelper::has_membership()) {
             $actions[] = [
-                'id'          => 'create_membership',
-                'title'       => __('Create your first Membership', 'memberpress'),
-                'description' => __('Set up a membership product so customers can start purchasing access to your content.', 'memberpress'),
-                'action_url'  => admin_url('post-new.php?post_type=memberpressproduct'),
-                'action_text' => __('Create Membership', 'memberpress'),
-                'effort'      => __('Takes ~5 minutes', 'memberpress'),
-                'type'        => self::TYPE_ADOPTION,
-                'priority'    => 1,
-                'applicable'  => true,
+                'id'           => 'create_membership',
+                'title'        => __('Create your first Product', 'memberpress'),
+                'description'  => __('Set up a product so customers can start purchasing access to your content.', 'memberpress'),
+                'action_url'   => admin_url('post-new.php?post_type=memberpressproduct'),
+                'action_text'  => __('Create Product', 'memberpress'),
+                'effort'       => __('Takes ~5 minutes', 'memberpress'),
+                'type'         => self::TYPE_ADOPTION,
+                'priority'     => 1,
+                'applicable'   => true,
                 // RICE factors.
-                'reach'       => 100,
-                'impact'      => 3,
-                'confidence'  => 100,
+                'reach'        => 100,
+                'impact'       => 3,
+                'confidence'   => 100,
                 'effort_score' => 1,
             ];
         }
@@ -123,18 +123,18 @@ class MeprNextBestActionHelper
         // Create first rule.
         if (MeprPostSetupChecklistHelper::has_membership() && !MeprPostSetupChecklistHelper::has_rule()) {
             $actions[] = [
-                'id'          => 'create_rule',
-                'title'       => __('Your content isn\'t protected yet', 'memberpress'),
-                'description' => __('Create your first Rule to lock your pages and posts so only paying members can access them.', 'memberpress'),
-                'action_url'  => admin_url('post-new.php?post_type=memberpressrule'),
-                'action_text' => __('Create Rule', 'memberpress'),
-                'effort'      => __('Takes ~5 minutes', 'memberpress'),
-                'type'        => self::TYPE_ADOPTION,
-                'priority'    => 2,
-                'applicable'  => true,
-                'reach'       => 100,
-                'impact'      => 3,
-                'confidence'  => 100,
+                'id'           => 'create_rule',
+                'title'        => __('Your content isn\'t protected yet', 'memberpress'),
+                'description'  => __('Create your first Rule to lock your pages and posts so only paying members can access them.', 'memberpress'),
+                'action_url'   => admin_url('post-new.php?post_type=memberpressrule'),
+                'action_text'  => __('Create Rule', 'memberpress'),
+                'effort'       => __('Takes ~5 minutes', 'memberpress'),
+                'type'         => self::TYPE_ADOPTION,
+                'priority'     => 2,
+                'applicable'   => true,
+                'reach'        => 100,
+                'impact'       => 3,
+                'confidence'   => 100,
                 'effort_score' => 1,
             ];
         }
@@ -142,18 +142,18 @@ class MeprNextBestActionHelper
         // Connect payment gateway.
         if (!MeprPostSetupChecklistHelper::is_payment_gateway_connected()) {
             $actions[] = [
-                'id'          => 'connect_gateway',
-                'title'       => __('Connect a payment gateway', 'memberpress'),
-                'description' => __('Set up Stripe or PayPal to start accepting real payments from your customers.', 'memberpress'),
-                'action_url'  => admin_url('admin.php?page=memberpress-options#integration'),
-                'action_text' => __('Connect Gateway', 'memberpress'),
-                'effort'      => __('Takes ~10 minutes', 'memberpress'),
-                'type'        => self::TYPE_ADOPTION,
-                'priority'    => 3,
-                'applicable'  => true,
-                'reach'       => 100,
-                'impact'      => 3,
-                'confidence'  => 100,
+                'id'           => 'connect_gateway',
+                'title'        => __('Connect a payment gateway', 'memberpress'),
+                'description'  => __('Set up Stripe or PayPal to start accepting real payments from your customers.', 'memberpress'),
+                'action_url'   => admin_url('admin.php?page=memberpress-options#integration'),
+                'action_text'  => __('Connect Gateway', 'memberpress'),
+                'effort'       => __('Takes ~10 minutes', 'memberpress'),
+                'type'         => self::TYPE_ADOPTION,
+                'priority'     => 3,
+                'applicable'   => true,
+                'reach'        => 100,
+                'impact'       => 3,
+                'confidence'   => 100,
                 'effort_score' => 2,
             ];
         }
@@ -161,18 +161,18 @@ class MeprNextBestActionHelper
         // Set up reminders (churn prevention).
         if (MeprPostSetupChecklistHelper::has_membership() && !MeprPostSetupChecklistHelper::has_reminder()) {
             $actions[] = [
-                'id'          => 'setup_reminder',
-                'title'       => __('Recover lost revenue', 'memberpress'),
-                'description' => __('Set up an automated credit card expiration reminder to prevent failed payments and reduce churn.', 'memberpress'),
-                'action_url'  => admin_url('post-new.php?post_type=mp-reminder'),
-                'action_text' => __('Create Reminder', 'memberpress'),
-                'effort'      => __('Takes ~2 minutes', 'memberpress'),
-                'type'        => self::TYPE_ADOPTION,
-                'priority'    => 4,
-                'applicable'  => true,
-                'reach'       => 80,
-                'impact'      => 2,
-                'confidence'  => 90,
+                'id'           => 'setup_reminder',
+                'title'        => __('Recover lost revenue', 'memberpress'),
+                'description'  => __('Set up an automated credit card expiration reminder to prevent failed payments and reduce churn.', 'memberpress'),
+                'action_url'   => admin_url('post-new.php?post_type=mp-reminder'),
+                'action_text'  => __('Create Reminder', 'memberpress'),
+                'effort'       => __('Takes ~2 minutes', 'memberpress'),
+                'type'         => self::TYPE_ADOPTION,
+                'priority'     => 4,
+                'applicable'   => true,
+                'reach'        => 80,
+                'impact'       => 2,
+                'confidence'   => 90,
                 'effort_score' => 0.5,
             ];
         }
@@ -187,28 +187,13 @@ class MeprNextBestActionHelper
      */
     private static function get_growth_actions()
     {
-        $actions       = [];
-        $total_revenue = MeprDashboardHelper::get_total_revenue();
-        $member_count  = MeprDashboardHelper::get_active_member_count();
+        $actions      = [];
+        $member_count = MeprDashboardHelper::get_active_member_count();
 
-        // Check coupons - suggest creating first one if none exist.
-        if (!MeprPostSetupChecklistHelper::has_coupon()) {
-            $actions[] = [
-                'id'          => 'create_coupon',
-                'title'       => __('Boost sales with a promotion', 'memberpress'),
-                'description' => __('Create a discount coupon to attract new members or reward existing ones.', 'memberpress'),
-                'action_url'  => admin_url('post-new.php?post_type=memberpresscoupon'),
-                'action_text' => __('Create Coupon', 'memberpress'),
-                'effort'      => __('Takes ~2 minutes', 'memberpress'),
-                'type'        => self::TYPE_GROWTH,
-                'priority'    => 6,
-                'applicable'  => $total_revenue > 0,
-                'reach'       => 60,
-                'impact'      => 2,
-                'confidence'  => 80,
-                'effort_score' => 0.5,
-            ];
-        }
+        /*
+         * The create-coupon growth action is added by MeprCouponsCtrl via the
+         * mepr_dashboard_nba_actions filter so it strips with the feature.
+         */
 
         // Upsell actions.
         $actions = array_merge($actions, self::get_upsell_actions($member_count));
@@ -253,42 +238,32 @@ class MeprNextBestActionHelper
     {
         $actions       = [];
         $total_revenue = MeprDashboardHelper::get_total_revenue();
-        $coupon_count  = self::get_coupon_count();
 
-        // Pretty Links suggestion after 3+ coupons.
-        if ($coupon_count >= 3 && !is_plugin_active('pretty-link/pretty-link.php')) {
-            $actions[] = [
-                'id'          => 'install_pretty_links',
-                'title'       => __('Managing lots of promo links?', 'memberpress'),
-                'description' => __('Pretty Links can organize and track your promotional links for better marketing insights.', 'memberpress'),
-                'action_url'  => self::get_utm_url('https://prettylinks.com/', 'pretty_links'),
-                'action_text' => __('Learn More', 'memberpress'),
-                'effort'      => __('Takes ~1 minute', 'memberpress'),
-                'type'        => self::TYPE_CROSS_SELL,
-                'priority'    => 10,
-                'applicable'  => true,
-                'reach'       => 40,
-                'impact'      => 1,
-                'confidence'  => 70,
-                'effort_score' => 0.5,
-            ];
-        }
+        /**
+         * Filters the published coupon count, answered by the coupons module.
+         *
+         * The count stays in the mepr_nba_cross_sell_actions signature for
+         * brand filters and is 0 in builds without the feature.
+         *
+         * @param integer $coupon_count The number of published coupons.
+         */
+        $coupon_count = (int) MeprHooks::apply_filters('mepr_coupon_count', 0);
 
         // Easy Affiliate suggestion at $5,000+ revenue.
         if ($total_revenue >= 5000 && !defined('ESAF_VERSION')) {
             $actions[] = [
-                'id'          => 'install_easy_affiliate',
-                'title'       => __('Ready to let others sell for you?', 'memberpress'),
-                'description' => __('Launch your own affiliate program with Easy Affiliate and let partners help grow your membership.', 'memberpress'),
-                'action_url'  => self::get_utm_url('https://easyaffiliate.com/', 'easy_affiliate'),
-                'action_text' => __('Learn More', 'memberpress'),
-                'effort'      => __('Takes ~7 minutes', 'memberpress'),
-                'type'        => self::TYPE_CROSS_SELL,
-                'priority'    => 11,
-                'applicable'  => true,
-                'reach'       => 30,
-                'impact'      => 2,
-                'confidence'  => 80,
+                'id'           => 'install_easy_affiliate',
+                'title'        => __('Ready to let others sell for you?', 'memberpress'),
+                'description'  => __('Launch your own affiliate program with Easy Affiliate and let partners help grow your membership.', 'memberpress'),
+                'action_url'   => self::get_utm_url('https://easyaffiliate.com/', 'easy_affiliate'),
+                'action_text'  => __('Learn More', 'memberpress'),
+                'effort'       => __('Takes ~7 minutes', 'memberpress'),
+                'type'         => self::TYPE_CROSS_SELL,
+                'priority'     => 11,
+                'applicable'   => true,
+                'reach'        => 30,
+                'impact'       => 2,
+                'confidence'   => 80,
                 'effort_score' => 2,
             ];
         }
@@ -370,18 +345,6 @@ class MeprNextBestActionHelper
 
         return !MeprPostSetupChecklistHelper::is_complete() &&
                !MeprPostSetupChecklistHelper::is_dismissed();
-    }
-
-    /**
-     * Get the count of coupons.
-     *
-     * @return integer The number of coupons.
-     */
-    private static function get_coupon_count()
-    {
-        $counts = wp_count_posts(MeprCoupon::$cpt);
-
-        return (int) ($counts->publish ?? 0);
     }
 
     /**

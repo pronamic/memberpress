@@ -19,8 +19,8 @@
       </table>
     </td>
     <td class="mepr-products-col">
-      <h4><?php esc_html_e('Memberships with Access:', 'memberpress'); ?></h4>
-      <p class="description"><?php esc_html_e('Members who are active on any of these memberships will be able to access this content. This list is calculated from the Rules that protect this content.', 'memberpress'); ?></p>
+      <h4><?php esc_html_e('Products with Access:', 'memberpress'); ?></h4>
+      <p class="description"><?php esc_html_e('Members who are active on any of these products will be able to access this content. This list is calculated from the Rules that protect this content.', 'memberpress'); ?></p>
       <table>
         <?php
         foreach ($product_ids as $product_id) :

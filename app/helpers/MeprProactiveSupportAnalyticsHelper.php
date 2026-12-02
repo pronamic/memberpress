@@ -38,8 +38,11 @@ class MeprProactiveSupportAnalyticsHelper
     private static function get_status_counts($table): array
     {
         global $wpdb;
-        $sql    = "SELECT status, COUNT(*) AS total FROM {$table} GROUP BY status";
-        $rows   = $wpdb->get_results($sql, ARRAY_A); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Custom table, no WP API.
+        $rows   = $wpdb->get_results(
+            $wpdb->prepare('SELECT status, COUNT(*) AS total FROM %i GROUP BY status', $table),
+            ARRAY_A
+        );
         $output = [];
         foreach ((array) $rows as $row) {
             $output[$row['status']] = (int) $row['total'];
@@ -57,8 +60,14 @@ class MeprProactiveSupportAnalyticsHelper
     private static function get_trigger_totals($table): array
     {
         global $wpdb;
-        $sql    = "SELECT trigger_type, COUNT(*) AS total, SUM(CASE WHEN email_sent_at IS NOT NULL THEN 1 ELSE 0 END) AS sent_count, SUM(CASE WHEN send_count > 1 THEN send_count - 1 ELSE 0 END) AS resend_count FROM {$table} GROUP BY trigger_type ORDER BY total DESC";
-        $rows   = $wpdb->get_results($sql, ARRAY_A); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Custom table, no WP API.
+        $rows   = $wpdb->get_results(
+            $wpdb->prepare(
+                'SELECT trigger_type, COUNT(*) AS total, SUM(CASE WHEN email_sent_at IS NOT NULL THEN 1 ELSE 0 END) AS sent_count, SUM(CASE WHEN send_count > 1 THEN send_count - 1 ELSE 0 END) AS resend_count FROM %i GROUP BY trigger_type ORDER BY total DESC',
+                $table
+            ),
+            ARRAY_A
+        );
         $output = [];
         foreach ((array) $rows as $row) {
             $output[] = [
@@ -81,8 +90,14 @@ class MeprProactiveSupportAnalyticsHelper
     private static function get_send_totals($table): array
     {
         global $wpdb;
-        $sql = "SELECT COUNT(*) AS sent_total, SUM(CASE WHEN send_count > 1 THEN send_count - 1 ELSE 0 END) AS resend_total FROM {$table} WHERE email_sent_at IS NOT NULL";
-        $row = $wpdb->get_row($sql, ARRAY_A); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Custom table, no WP API.
+        $row = $wpdb->get_row(
+            $wpdb->prepare(
+                'SELECT COUNT(*) AS sent_total, SUM(CASE WHEN send_count > 1 THEN send_count - 1 ELSE 0 END) AS resend_total FROM %i WHERE email_sent_at IS NOT NULL',
+                $table
+            ),
+            ARRAY_A
+        );
 
         return [
             'sent_total'   => isset($row['sent_total']) ? (int) $row['sent_total'] : 0,
@@ -102,8 +117,10 @@ class MeprProactiveSupportAnalyticsHelper
         global $wpdb;
         $total_admins = count(MeprProactiveSupportHelper::get_notification_emails());
 
-        $sql            = "SELECT COUNT(DISTINCT admin_email) FROM {$table} WHERE status = 'sent'";
-        $admins_reached = (int) $wpdb->get_var($sql); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.NotPrepared
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Custom table, no WP API.
+        $admins_reached = (int) $wpdb->get_var(
+            $wpdb->prepare("SELECT COUNT(DISTINCT admin_email) FROM %i WHERE status = 'sent'", $table)
+        );
 
         return [
             'total_admins'   => $total_admins,

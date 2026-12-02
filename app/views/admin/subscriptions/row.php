@@ -15,7 +15,7 @@ if (!empty($records)) {
         foreach ($columns as $column_name => $column_display_name) {
             // Style attributes for each col.
             $class_value = $column_name . ' column-' . $column_name;
-            $is_hidden = in_array($column_name, $hidden, true);
+            $is_hidden   = in_array($column_name, $hidden, true);
 
             $editlink = admin_url('user-edit.php?user_id=' . (int)$rec->user_id);
 
@@ -134,7 +134,7 @@ if (!empty($records)) {
           <td class="<?php echo esc_attr($class_value); ?>"<?php echo $is_hidden ? ' style="display:none;"' : ''; ?>>
                     <?php
                     if ($rec->product_id) {
-                        $prd          = new MeprProduct($rec->product_id);
+                        $prd = new MeprProduct($rec->product_id);
                         echo '<a href="' . esc_url($prd->edit_url()) . '">' . esc_html($rec->product_name) . '</a>';
                     } else {
                         esc_html_e('Unknown', 'memberpress');

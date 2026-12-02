@@ -1,5 +1,10 @@
 <?php
 
+use MemberPress\GroundLevel\Mothership\AbstractPluginConnection;
+use MemberPress\GroundLevel\Mothership\Credentials;
+use MemberPress\GroundLevel\Mothership\Manager\AddonsManager;
+use MemberPress\GroundLevel\Mothership\Util;
+
 if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
@@ -26,7 +31,6 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
         add_action('wp_ajax_mepr_onboarding_mark_content_steps_skipped', 'MeprOnboardingCtrl::mark_content_steps_skipped');
         add_action('wp_ajax_mepr_onboarding_mark_steps_complete', 'MeprOnboardingCtrl::mark_steps_complete');
         add_action('wp_ajax_mepr_onboarding_add_stripe_payment_method', 'MeprOnboardingCtrl::add_stripe_payment_method');
-        add_action('wp_ajax_mepr_onboarding_add_paypal_payment_method', 'MeprOnboardingCtrl::add_paypal_payment_method');
         add_action('wp_ajax_mepr_onboarding_add_authorize_payment_method', 'MeprOnboardingCtrl::add_authorize_payment_method');
         add_action('wp_ajax_mepr_onboarding_save_authorize_config', 'MeprOnboardingCtrl::save_authorize_config');
         add_action('wp_ajax_mepr_onboarding_add_offline_payment_method', 'MeprOnboardingCtrl::add_offline_payment_method');
@@ -35,18 +39,19 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
         add_action('wp_ajax_mepr_onboarding_get_rule', 'MeprOnboardingCtrl::get_rule');
         add_action('wp_ajax_mepr_onboarding_unset_rule', 'MeprOnboardingCtrl::unset_rule');
         add_action('wp_ajax_mepr_onboarding_unset_membership', 'MeprOnboardingCtrl::unset_membership');
-        add_action('wp_ajax_mepr_onboarding_install_correct_edition', 'MeprOnboardingCtrl::install_correct_edition');
         add_action('wp_ajax_mepr_onboarding_install_addons', 'MeprOnboardingCtrl::install_addons');
         add_action('wp_ajax_mepr_onboarding_load_complete_step', 'MeprOnboardingCtrl::load_complete_step');
         add_action('wp_ajax_mepr_onboarding_load_create_new_content', 'MeprOnboardingCtrl::load_create_new_content');
         add_action('wp_ajax_mepr_onboarding_enable_stripe_tax', 'MeprOnboardingCtrl::enable_stripe_tax');
         add_action('wp_ajax_mepr_onboarding_load_finish_step', 'MeprOnboardingCtrl::load_finish_step');
         add_action('wp_ajax_mepr_onboarding_finish', 'MeprOnboardingCtrl::finish');
-        add_action('mepr_license_activated', 'MeprOnboardingCtrl::license_activated');
-        add_action('mepr_license_deactivated', 'MeprOnboardingCtrl::license_deactivated');
-        add_action('admin_menu', 'MeprOnboardingCtrl::validate_step');
         add_action('load-memberpress_page_memberpress-onboarding', 'MeprOnboardingCtrl::settings_redirect');
         add_action('admin_notices', 'MeprOnboardingCtrl::admin_notice');
+
+        // Run after LicenseManager::controller() (priority 10) so the license form POST is processed first,
+        // then complete_license_step (11) updates the step count and validate_step (12) gates on it.
+        add_action('admin_init', 'MeprOnboardingCtrl::complete_license_step', 11);
+        add_action('admin_init', 'MeprOnboardingCtrl::validate_step', 12);
     }
 
     /**
@@ -139,7 +144,7 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
                 'save_new_membership_nonce'        => wp_create_nonce('mepr_onboarding_save_new_membership'),
                 'get_membership_nonce'             => wp_create_nonce('mepr_onboarding_get_membership'),
                 'get_rule_nonce'                   => wp_create_nonce('mepr_onboarding_get_rule'),
-                'install_correct_edition'          => wp_create_nonce('mepr_onboarding_install_correct_edition'),
+                'install_license_edition_nonce'    => wp_create_nonce('mepr_install_license_edition'),
                 'install_addons'                   => wp_create_nonce('mepr_onboarding_install_addons'),
                 'load_complete_step'               => wp_create_nonce('mepr_onboarding_load_complete_step'),
                 'load_create_new_content'          => wp_create_nonce('mepr_onboarding_load_create_new_content'),
@@ -155,8 +160,6 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
                 'remove_payment_method_nonce'      => wp_create_nonce('mepr_remove_payment_method'),
                 'save_authorize_config_nonce'      => wp_create_nonce('mepr_save_authorize_config'),
                 'deactivate_confirm'               => __('Are you sure? MemberPress will not be functional if this License Key is deactivated.', 'memberpress'),
-                'activate_license_nonce'           => wp_create_nonce('mepr_activate_license'),
-                'deactivate_license_nonce'         => wp_create_nonce('mepr_deactivate_license'),
                 'an_error_occurred'                => __('An error occurred', 'memberpress'),
                 'content_id'                       => MeprOnboardingHelper::get_content_post_id(),
                 'membership_id'                    => MeprOnboardingHelper::get_membership_post_id(),
@@ -189,7 +192,7 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
             'memberpress-developer-tools' => 'MemberPress Developer Tools',
             'memberpress-gifting'         => 'MemberPress Gifting',
             'memberpress-corporate'       => 'MemberPress Corporate Accounts',
-            'easy-affiliate'             => 'Easy Affiliate',
+            'easy-affiliate'              => 'Easy Affiliate',
             'memberpress-coachkit'        => 'CoachKit™',
             'memberpress-circles'         => 'ClubCircles™',
             'memberpress-directory'       => 'ClubDirectory™',
@@ -255,19 +258,31 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
             }
         }
 
-        $addons_installed             = [];
         $data                         = [];
         $data['features']             = $features;
         $data['addons_not_installed'] = [];
+        $data['addons_failed']        = [];
 
         if (!empty($features)) {
-            $license_addons = MeprUpdateCtrl::addons(true, true, true);
+            self::refresh_addons_cache();
 
             // Let's try to install and activate add-on.
             foreach ($features as $addon_slug) {
-                $response = self::maybe_install_activate_addons($license_addons, $addon_slug);
-                if (-1 === (int) $response) {
+                $response = self::maybe_install_activate_addons($addon_slug);
+
+                // Anything but 1 still needs installing, and belongs in the queue the finish
+                // step retries. Recording only -1 meant an outright failure — blocked host,
+                // filesystem error, upgrader error — was indistinguishable from success and
+                // the wizard moved on without telling anyone.
+                if (1 !== (int) $response) {
                     $data['addons_not_installed'][] = $addon_slug;
+                }
+
+                // Tracked separately because the queue also drives the plan recommendation.
+                // A failure says nothing about which licence the user needs, so it must not
+                // be counted as evidence they should upgrade.
+                if (0 === (int) $response) {
+                    $data['addons_failed'][] = $addon_slug;
                 }
             }
         }
@@ -279,36 +294,69 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Refreshes the cached add-ons list, once per request.
+     *
+     * The per-slug lookups in maybe_install_activate_addons() read the cached list, so this
+     * must run before them. A list fetched before the licence was activated, or an empty one
+     * cached by a failed fetch that had nothing to fall back on, would otherwise make every
+     * selected feature look like it needs a licence upgrade. Doing it here rather than per
+     * lookup keeps a ten-feature selection to one Mothership request instead of ten.
+     *
+     * @return void
+     */
+    private static function refresh_addons_cache()
+    {
+        memberpress()->container()->get(AddonsManager::class)->getAddons(false);
+    }
+
+    /**
      * Install and activate addons if necessary.
      *
-     * @param  object $license_addons The license addons object.
-     * @param  string $addon_slug     The addon slug.
+     * @param  string $addon_slug The addon slug.
      * @return integer
      */
-    public static function maybe_install_activate_addons($license_addons, $addon_slug)
+    public static function maybe_install_activate_addons($addon_slug)
     {
         $return_value = -1;
+        // Reads the cached list; callers refresh it once per request via refresh_addons_cache().
+        $addon        = memberpress()->container()->get(AddonsManager::class)->getAddon((string) $addon_slug);
 
-        if (! empty($license_addons) && isset($license_addons->$addon_slug)) {
-            $addon_info = $license_addons->$addon_slug;
+        if ($addon) {
+            // An add-on the licence does not cover has no version, so an empty URL here is
+            // expected rather than an error.
+            $version_url = $addon->version->url ?? '';
 
-            $plugin_url = $addon_info->url;
+            // Same host allowlist AddonsManager applies before handing a package to the
+            // upgrader, so a tampered or redirected API response cannot install anything.
+            $plugin_url = memberpress()->container()->get(Util::class)->sanitizeDownloadUrl($version_url);
 
-            $installed = isset($addon_info->extra_info->directory) && is_dir(WP_PLUGIN_DIR . '/' . $addon_info->extra_info->directory);
-            $active    = isset($addon_info->extra_info->main_file) && is_plugin_active($addon_info->extra_info->main_file);
+            if ('' !== $version_url && '' === $plugin_url) {
+                // A rejected host is an anomaly, not a licensing state. Return 0 so the user
+                // is told the install failed instead of being sold an add-on they own, and
+                // log it, since this is the one outcome here worth investigating.
+                MeprUtils::debug_log(sprintf(
+                    'Onboarding: refusing to install %s, download URL host is not allowlisted.',
+                    $addon_slug
+                ));
+
+                return 0;
+            }
+            $main_file  = $addon->main_file ?? '';
+            $installed  = array_key_exists($main_file, get_plugins());
+            $active     = is_plugin_active($main_file);
 
             if ($installed && $active) { // Already installed and active.
                 return 1;
             } elseif ($installed && !$active) { // Already installed and inactive.
-                if (isset($addon_info->extra_info->main_file)) {
+                if (!empty($main_file)) {
                     self::maybe_install_dependent_plugin($addon_slug);
-                    $result = activate_plugins(wp_unslash($addon_info->extra_info->main_file));
-                    return (int) is_wp_error($result);
+                    $result = activate_plugins(wp_unslash($main_file));
+                    return is_wp_error($result) ? 0 : 1;
                 } else {
                     return 0;
                 }
             } else {
-                return (int) self::download_and_activate_addon($addon_info, $plugin_url, $addon_slug);
+                return (int) self::download_and_activate_addon($addon_slug, $plugin_url);
             }
         }
 
@@ -321,51 +369,79 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
                 return 1;
             } elseif ($installed && !$active) { // Already installed and inactive.
                 $result = activate_plugins('easy-affiliate/easy-affiliate.php');
-                return (int) is_wp_error($result);
+                return is_wp_error($result) ? 0 : 1;
             } else {
-                $mepr_options = MeprOptions::fetch();
+                $credentials = memberpress()->container()->get(Credentials::class);
+                $license_key = $credentials->getLicenseKey();
 
-                if (empty($mepr_options->mothership_license)) {
+                if (empty($license_key)) {
                     return 0;
                 }
 
                 $domain = defined('MEPR_ONBOARDING_MP_URL') ? MEPR_ONBOARDING_MP_URL : MeprUtils::get_link_url('home');
                 $url    = rtrim($domain, '/') . '/wp-admin/admin-ajax.php?action=mepr_onboarding_get_ea_license';
 
-                $request_args = [
-                    'body' => [
-                        'key'   => $mepr_options->mothership_license,
-                        'nonce' => wp_create_nonce('mepr_onboarding_get_ea_license'),
-                    ],
-                ];
-                if (! empty($_SERVER['HTTP_COOKIE'])) {
-                    $request_args['headers'] = [
-                        'Cookie' => wp_unslash($_SERVER['HTTP_COOKIE']),
-                    ];
+                // Cross-site, server-to-server request: a nonce cannot secure it (it is generated here but
+                // validated on the brand site against different secret keys with no shared session), so the
+                // brand site authorizes the request by verifying this license is activated on our domain.
+                //
+                // Send Credentials::getDomain() — the exact value this license was activated with in
+                // Mothership (the stored activation domain; if unset it falls back to $_SERVER['HTTP_HOST'],
+                // which can include a port). The brand site matches the POSTed `site` against that stored
+                // activation record, so send it verbatim: re-deriving the domain here (e.g. via home_url()
+                // and parsing out the host) risks normalizing away a port and causing a mismatch (403).
+                //
+                // Server contract: caseproof/mu-plugins → mu-plugins/cspf-onboarding-return.php
+                // (OnboardingReturn::handleEaLicenseAjax) — expects POST fields `key` and `site`.
+                $activation_domain = $credentials->getDomain();
+
+                // The brand site can only authorize the request by matching this license's activation on the
+                // domain, so an empty domain can never succeed. Fail fast instead of POSTing an empty `site`
+                // (mirrors LicenseManager::checkLicenseActivationStatus()'s empty-domain guard).
+                if (empty($activation_domain)) {
+                    MeprUtils::debug_log('MemberPress onboarding: Easy Affiliate license request skipped, activation domain is empty.');
+                    return $return_value;
                 }
-                $response = wp_remote_post($url, $request_args);
+
+                $response = wp_remote_post($url, [
+                    'timeout' => 15,
+                    'body'    => [
+                        'key'  => $license_key,
+                        'site' => $activation_domain,
+                    ],
+                ]);
+
+                if (is_wp_error($response)) {
+                    MeprUtils::debug_log('MemberPress onboarding: Easy Affiliate license request failed: ' . $response->get_error_message());
+                    return $return_value;
+                }
 
                 $code = wp_remote_retrieve_response_code($response);
 
-                if ($code === 200) {
-                    $data = json_decode(wp_remote_retrieve_body($response), true);
+                if ($code !== 200) {
+                    // Security-sensitive path: log the HTTP status (never the license key) so brand-site
+                    // rejections such as a domain mismatch (403) or missing site (400) are diagnosable.
+                    MeprUtils::debug_log('MemberPress onboarding: Easy Affiliate license request returned HTTP ' . $code . '.');
+                    return $return_value;
+                }
 
-                    if (isset($data['success']) && is_bool($data['success'])) {
-                        if ($data['success']) {
-                            // Install Easy Affiliate.
-                            $result = self::download_and_activate_plugin($data['data']['download_url']);
+                $data = json_decode(wp_remote_retrieve_body($response), true);
 
-                            if ($result && class_exists('EasyAffiliate\\Lib\\CtrlFactory')) {
-                                try {
-                                    $ctrl = EasyAffiliate\Lib\CtrlFactory::fetch('UpdateCtrl');
-                                    $ctrl->activate_license($data['data']['license_key']);
-                                } catch (Exception $e) {
-                                    // Ignore.
-                                }
+                if (isset($data['success']) && is_bool($data['success'])) {
+                    if ($data['success']) {
+                        // Install Easy Affiliate.
+                        $result = self::download_and_activate_plugin($data['data']['download_url']);
+
+                        if ($result && class_exists('EasyAffiliate\\Lib\\CtrlFactory')) {
+                            try {
+                                $ctrl = EasyAffiliate\Lib\CtrlFactory::fetch('UpdateCtrl');
+                                $ctrl->activate_license($data['data']['license_key']);
+                            } catch (Exception $e) {
+                                // Ignore.
                             }
-
-                            return (int) $result;
                         }
+
+                        return (int) $result;
                     }
                 }
             }
@@ -534,43 +610,38 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
     }
 
     /**
-     * Handle license activation during onboarding.
+     * Mark the license step complete based on the current activation status.
      *
      * @return void
      */
-    public static function license_activated()
+    public static function complete_license_step(): void
     {
-
-        if (! isset($_GET['page']) || ! isset($_GET['step'])) {
+        if (!current_user_can('manage_options')) {
             return;
         }
 
-        MeprOnboardingHelper::maybe_set_steps_completed(1);
-
-        if ('memberpress-onboarding' === (string) sanitize_text_field(wp_unslash($_GET['page'])) && 1 === (int) $_GET['step']) {
-            // To rebuild the mepr_license_info transient.
-            MeprUpdateCtrl::manually_queue_update();
-
-            $editions = MeprUtils::is_incorrect_edition_installed();
-
-            if (is_array($editions) && $editions['license']['priority'] > $editions['installed']['priority']) {
-                $li     = get_site_transient('mepr_license_info');
-                $result = MeprOptionsCtrl::install_plugin_silently($li['url'], ['overwrite_package' => true]);
-                if ($result === true) {
-                    MeprHooks::do_action('mepr_plugin_edition_changed');
-                }
-            }
+        if (!isset($_GET['page']) || 'memberpress-onboarding' !== sanitize_text_field(wp_unslash($_GET['page']))) {
+            return;
         }
-    }
 
-    /**
-     * Handle license deactivation during onboarding.
-     *
-     * @return void
-     */
-    public static function license_deactivated()
-    {
-        MeprOnboardingHelper::set_steps_completed(0);
+        if ('1' === get_option('mepr_onboarding_complete')) {
+            return;
+        }
+
+        $plugin    = memberpress()->container()->get(AbstractPluginConnection::class);
+        $is_active = $plugin->getLicenseActivationStatus();
+        $step      = (int) MeprOnboardingHelper::get_steps_completed();
+
+        // License deactivated with progress made: reset so the user is gated back to the license step.
+        if (!$is_active && $step > 0) {
+            MeprOnboardingHelper::set_steps_completed(0);
+            return;
+        }
+
+        // License active but the step isn't recorded yet: mark it complete.
+        if ($is_active && $step < 1) {
+            MeprOnboardingHelper::maybe_set_steps_completed(1);
+        }
     }
 
     /**
@@ -580,6 +651,9 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
      */
     public static function validate_step()
     {
+        if (!current_user_can('manage_options')) {
+            return;
+        }
 
         if (! isset($_GET['page']) || ! isset($_GET['step'])) {
             return;
@@ -629,7 +703,6 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
      */
     private static function download_and_activate_plugin($plugin_url)
     {
-
         // Prepare variables.
         $url = esc_url_raw(
             add_query_arg(
@@ -658,11 +731,14 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
         // Do not allow WordPress to search/download translations, as this will break JS output.
         remove_action('upgrader_process_complete', ['Language_Pack_Upgrader', 'async_upgrade'], 20);
 
-        // Create the plugin upgrader with our custom skin.
-        $installer = new Plugin_Upgrader(new MeprAddonInstallSkin());
+        // Create the plugin upgrader and install the plugin.
+        $installer = new Plugin_Upgrader(new WP_Ajax_Upgrader_Skin());
+        $plugin    = wp_unslash($plugin_url);
+        $installed = $installer->install($plugin);
 
-        $plugin = wp_unslash($plugin_url);
-        $installer->install($plugin);
+        if (! $installed || is_wp_error($installed)) {
+            return false;
+        }
 
         // Flush the cache and return the newly installed plugin basename.
         wp_cache_flush();
@@ -686,15 +762,13 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
     /**
      * Download and activate an addon.
      *
-     * @param  object $addon_info The addon info object.
-     * @param  string $plugin_url The plugin URL.
      * @param  string $addon_slug The addon slug.
-     * @return boolean
+     * @param  string $plugin_url The plugin URL.
+     * @return boolean|integer
      */
-    private static function download_and_activate_addon($addon_info, $plugin_url, $addon_slug = '')
+    private static function download_and_activate_addon($addon_slug, $plugin_url)
     {
-
-        if (!$addon_info->installable) {
+        if (empty($plugin_url)) {
             return -1; // Upgrade required.
         }
 
@@ -726,11 +800,14 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
         // Do not allow WordPress to search/download translations, as this will break JS output.
         remove_action('upgrader_process_complete', ['Language_Pack_Upgrader', 'async_upgrade'], 20);
 
-        // Create the plugin upgrader with our custom skin.
-        $installer = new Plugin_Upgrader(new MeprAddonInstallSkin());
+        // Create the plugin upgrader and install the add-on.
+        $installer = new Plugin_Upgrader(new WP_Ajax_Upgrader_Skin());
+        $plugin    = wp_unslash($plugin_url);
+        $installed = $installer->install($plugin);
 
-        $plugin = wp_unslash($plugin_url);
-        $installer->install($plugin);
+        if (! $installed || is_wp_error($installed)) {
+            return false;
+        }
 
         // Flush the cache and return the newly installed plugin basename.
         wp_cache_flush();
@@ -1003,38 +1080,6 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
     }
 
     /**
-     * Add a PayPal payment method during onboarding.
-     *
-     * @return void
-     */
-    public static function add_paypal_payment_method()
-    {
-        $data = MeprUtils::get_json_request_data('mepr_add_payment_method');
-
-        $sandbox    = isset($data['sandbox']) && $data['sandbox'];
-        $auth_code  = isset($data['auth_code']) ? sanitize_text_field($data['auth_code']) : '';
-        $shared_id  = isset($data['shared_id']) ? sanitize_text_field($data['shared_id']) : '';
-        $gateway_id = isset($data['gateway_id']) ? sanitize_text_field($data['gateway_id']) : '';
-
-        if (empty($auth_code) || empty($shared_id) || empty($gateway_id)) {
-            wp_send_json_error(__('Bad request.', 'memberpress'));
-        }
-
-        try {
-            update_option('mepr_onboarding_payment_gateway', $gateway_id);
-
-            $ctrl = MeprCtrlFactory::fetch('MeprPayPalConnectCtrl');
-            $ctrl->handle_update_creds($sandbox, $auth_code, $shared_id, $gateway_id);
-
-            MeprOnboardingHelper::maybe_set_steps_completed(6);
-
-            wp_send_json_success(MeprOnboardingHelper::get_payment_gateway_html());
-        } catch (Exception $e) {
-            wp_send_json_error($e->getMessage());
-        }
-    }
-
-    /**
      * Add an Authorize.net payment method during onboarding.
      *
      * @return void
@@ -1158,10 +1203,15 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
             wp_send_json_error(__('Bad request.', 'memberpress'));
         }
 
+        // Only the gateway the wizard holds as its payment choice can be removed.
+        if ($gateway_id !== $saved_gateway_id) {
+            wp_send_json_error(__('Bad request.', 'memberpress'));
+        }
+
         $mepr_options = MeprOptions::fetch();
         $gateway      = $mepr_options->payment_method($saved_gateway_id);
 
-        if (!$gateway instanceof MeprStripeGateway && !$gateway instanceof MeprPayPalCommerceGateway && !$gateway instanceof MeprAuthorizeGateway) {
+        if (!MeprOnboardingHelper::is_onboarding_gateway($gateway)) {
             wp_send_json_error(__('Bad request.', 'memberpress'));
         }
 
@@ -1179,37 +1229,19 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
         $mepr_options->integrations = $integrations;
         $mepr_options->store(false);
 
+        // Settle the wizard's state before the remote disconnect: the page does not wait
+        // for this request, and the disconnect can take seconds.
+        delete_option('mepr_onboarding_payment_gateway');
+        MeprOnboardingHelper::set_steps_completed(5);
+
         if ($gateway instanceof MeprStripeGateway) {
             try {
-                $ctrl = MeprCtrlFactory::fetch('MeprStripConnectCtrl');
+                $ctrl = MeprCtrlFactory::fetch('MeprStripeConnectCtrl');
                 $ctrl->disconnect($gateway->id, 'remote');
             } catch (Exception $e) {
                 // Ignore.
             }
-        } elseif ($gateway instanceof MeprPayPalCommerceGateway) {
-            $jwt = MeprAuthenticatorCtrl::generate_jwt([
-                'site_uuid' => get_option('mepr_authenticator_site_uuid'),
-            ]);
-
-            $options = [
-                'method'  => 'DELETE',
-                'headers' => MeprUtils::jwt_header($jwt, MEPR_PAYPAL_SERVICE_DOMAIN),
-                'body'    => [
-                    'method-id' => $gateway->id,
-                ],
-            ];
-
-            if (MeprHooks::apply_filters('mepr_onboarding_paypal_sandbox', false)) {
-                $endpoint = "/sandbox/credentials/{$gateway->id}";
-            } else {
-                $endpoint = "/credentials/{$gateway->id}";
-            }
-
-            wp_remote_request(MEPR_PAYPAL_SERVICE_URL . $endpoint, $options);
         }
-
-        delete_option('mepr_onboarding_payment_gateway');
-        MeprOnboardingHelper::set_steps_completed(5);
 
         wp_send_json_success();
     }
@@ -1371,53 +1403,6 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
     }
 
     /**
-     * Install the correct edition of the plugin.
-     *
-     * @return void
-     */
-    public static function install_correct_edition()
-    {
-        MeprUtils::validate_json_request('mepr_onboarding_install_correct_edition');
-        $li = get_site_transient('mepr_license_info');
-
-        if (!empty($li) && is_array($li) && !empty($li['url']) && MeprUtils::is_url($li['url'])) {
-            $result = self::install_plugin_silently($li['url'], ['overwrite_package' => true]);
-
-            if ($result instanceof WP_Error) {
-                wp_send_json_error($result->get_error_message());
-            } elseif ($result === true) {
-                MeprHooks::do_action('mepr_plugin_edition_changed');
-                wp_send_json_success(__('The correct edition of MemberPress has been installed successfully.', 'memberpress'));
-            } else {
-                wp_send_json_error(__('Failed to install the correct edition of MemberPress, please download it from memberpress.com and install it manually.', 'memberpress'));
-            }
-        }
-
-        wp_send_json_error(__('License data not found', 'memberpress'));
-    }
-
-    /**
-     * Install a plugin silently.
-     *
-     * @param  string $url  The plugin URL.
-     * @param  array  $args The arguments for installation.
-     * @return boolean|WP
-     */
-    private static function install_plugin_silently($url, $args)
-    {
-        require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
-
-        $skin     = new Automatic_Upgrader_Skin();
-        $upgrader = new Plugin_Upgrader($skin);
-
-        if (!$skin->request_filesystem_credentials(false, WP_PLUGIN_DIR)) {
-            return new WP_Error('no_filesystem_access', __('Failed to get filesystem access', 'memberpress'));
-        }
-
-        return $upgrader->install($url, $args);
-    }
-
-    /**
      * Install addons during onboarding.
      *
      * @return void
@@ -1445,12 +1430,13 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
 
         if (!empty($features_data['addons_not_installed'])) {
             if (in_array($data['addon_slug'], $features_data['addons_not_installed'], true)) {
-                $license_addons = MeprUpdateCtrl::addons(true, true, true);
+                // This is the retry path, so the list must not be the stale one that failed.
+                self::refresh_addons_cache();
 
                 // Let's try to install and activate add-on.
                 foreach ($features_data['addons_not_installed'] as $i => $addon_slug) {
                     if ($addon_slug === $data['addon_slug']) {
-                        $response   = self::maybe_install_activate_addons($license_addons, $addon_slug);
+                        $response   = self::maybe_install_activate_addons($addon_slug);
                         $next_addon = isset($features_data['addons_not_installed'][$i + 1]) ? $features_data['addons_not_installed'][$i + 1] : '';
 
                         if (1 === (int) $response) {
@@ -1458,6 +1444,9 @@ class MeprOnboardingCtrl extends MeprBaseCtrl
                               $features_data['addons_installed']   = array_unique($features_data['addons_installed']);
 
                               unset($features_data['addons_not_installed'][$i]);
+
+                              // The retry succeeded, so it is no longer a failure.
+                              $features_data['addons_failed'] = array_values(array_diff($features_data['addons_failed'] ?? [], [$addon_slug]));
 
                               MeprOnboardingHelper::set_selected_features($features_data);
                               wp_send_json_success([

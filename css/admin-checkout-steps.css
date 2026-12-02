@@ -1,0 +1,19 @@
+/*
+ * Checkout steps editor on the options screen.
+ */
+
+#mepr-checkout-steps-editor.mepr-disabled { opacity: 0.5; pointer-events: none; }
+.mepr-checkout-steps-sortable { list-style: none; margin: 0; padding: 0; }
+.mepr-checkout-step-row { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid #ddd; background: #fff; margin-bottom: 6px; border-radius: 4px; flex-wrap: wrap; }
+.mepr-checkout-step-row--builtin { background: #f9f9f9; }
+.mepr-drag-disabled { opacity: 0.3; cursor: default !important; }
+.mepr-builtin-badge { background: #e2e2e2; font-size: 0.7rem; padding: 1px 6px; border-radius: 3px; color: #555; }
+.mepr-step-name-input { flex: 1; min-width: 0; }
+.mepr-step-field-count { font-size: 0.8rem; color: #888; white-space: nowrap; }
+.mepr-step-fields-panel { width: 100%; margin-top: 8px; padding: 8px; background: #fafafa; border-top: 1px solid #eee; }
+.mepr-step-fields-help { margin: 0 0 8px; color: #666; font-size: 0.85em; }
+.mepr-field-assigned-elsewhere { color: #aaa; }
+.mepr-field-location { font-style: italic; font-size: 0.8em; }
+a.mepr-goto-step { color: #2271b1; text-decoration: underline; cursor: pointer; }
+.mepr-step-flash { box-shadow: 0 0 0 2px #2271b1; transition: box-shadow 0.2s ease; border-radius: 3px; }
+#mepr-add-checkout-step { margin-top: 10px; }

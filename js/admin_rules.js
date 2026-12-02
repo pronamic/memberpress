@@ -125,6 +125,10 @@ function mepr_update_rule_post_title( type, content ) {
 }
 
 (function($) {
+  $(document).on('change', 'select.mepr-rule-access-type-input', function() {
+    mepr_show_access_options(this);
+  });
+
   $(document).on('click', 'a.remove-rule-condition', function() {
     var rule_access_condition_id = $(this).prevAll("input[type=hidden]").val();
     var access_row = $(this).parent().parent();

@@ -29,6 +29,14 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
             // Filter for signup / payment page.
             add_action('mepr_checkout_before_coupon_field', [$this,'signup']);
 
+            // Cart checkout VAT field injection (fires inside the billing step template).
+            add_action('mepr_cart_checkout_billing_fields', [$this, 'cart_checkout_vat_field']);
+
+            // Persist the VAT field into the cart session when the billing step is saved
+            // (validate_billing_step only whitelists address fields, so the VAT field
+            // must be merged in here to survive to place_order / reload).
+            add_action('mepr_checkout_billing_step_saved', [$this, 'save_cart_vat_to_session'], 10, 2);
+
             // Validate the VAT number.
             add_filter('mepr_validate_signup', [$this,'validate_signup']);
 
@@ -50,7 +58,7 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
             // TODO: VAT collected by month available as CSV download.
             add_action('mepr_report_footer', [$this,'vat_csv_buttons']);
             add_action('wp_ajax_mepr_vat_country_report', [$this,'country_vat_csv']);
-            add_filter('mepr_stripe_product_base_price', [$this, 'maybe_apply_vat_reversal'], 10, 3);
+            add_filter('mepr_stripe_product_base_price', [$this, 'maybe_apply_vat_removal'], 10, 3);
         }
     }
 
@@ -75,19 +83,10 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
                 $vat_country = strtoupper(get_option('mepr_vat_country'));
 
                 // Check if GB Brexit rule should be applied (for frontend JS).
-                $should_apply_gb_brexit_rule = (
-                    $mepr_options->attr('tax_calc_location') === 'customer'
-                    && $vat_country === 'GB'
-                    && strtotime('2020-12-31 23:59:59') < time()
-                );
+                $should_apply_gb_brexit_rule = $this->should_apply_gb_brexit_rule();
 
-                $should_apply_gb_brexit_rule = MeprHooks::apply_filters(
-                    'mepr_vat_should_apply_gb_brexit_rule',
-                    $should_apply_gb_brexit_rule
-                );
-
-                wp_enqueue_script('mpvat', MEPR_JS_URL . '/mpvat.js', ['jquery', 'mp-i18n']);
-                wp_localize_script('mpvat', 'MpVat', [
+                wp_enqueue_script('mpvat', MEPR_JS_URL . '/mpvat.js', ['jquery', 'mp-i18n'], MEPR_VERSION);
+                wp_localize_script('mpvat', 'MeprVat', [
                     'rates'                       => $countries,
                     'countries'                   => array_keys($countries),
                     'vat_country'                 => $vat_country,
@@ -128,10 +127,16 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
      */
     public function validate_signup($errors)
     {
-        $prd = new MeprProduct(intval(wp_unslash($_POST['mepr_product_id'] ?? 0)));
+        $prd = new MeprProduct((int) self::posted_value('mepr_product_id'));
 
         if ($this->vat_calc_possible() && ($prd->price > 0.00 || ($prd->price <= 0.00 && !$prd->disable_address_fields))) {
-            $country            = sanitize_text_field(wp_unslash($_POST['mepr-address-country'] ?? ''));
+            $country = strtoupper((string) self::posted_value('mepr-address-country'));
+
+            // The VAT fields are hidden outside the EU, so don't validate what the buyer can't see.
+            if (!$this->vat_fields_shown_for_country($country)) {
+                return $errors;
+            }
+
             $customer_type      = self::get_customer_type();
             $vat_number         = self::get_vat_number();
             $vat_tax_businesses = get_option('mepr_vat_tax_businesses', false);
@@ -153,12 +158,54 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Whether the checkout shows the VAT fields for a billing country.
+     *
+     * Mirrors the show/hide rule in mpvat.js: the country must be in the VAT
+     * country list, and the GB Brexit rule hides the fields for non-GB buyers.
+     *
+     * @param string $country ISO country code.
+     *
+     * @return boolean True if the VAT fields are shown.
+     */
+    private function vat_fields_shown_for_country($country)
+    {
+        if (!in_array($country, $this->get_vat_country_codes(), true)) {
+            return false;
+        }
+
+        return !($this->should_apply_gb_brexit_rule() && $country !== 'GB');
+    }
+
+    /**
+     * Whether the GB Brexit rule applies to the VAT fields.
+     *
+     * @return boolean True if the rule applies.
+     */
+    private function should_apply_gb_brexit_rule()
+    {
+        $mepr_options = MeprOptions::fetch();
+
+        $should_apply_gb_brexit_rule = (
+            $mepr_options->attr('tax_calc_location') === 'customer'
+            && strtoupper((string) get_option('mepr_vat_country')) === 'GB'
+            && strtotime('2020-12-31 23:59:59') < time()
+        );
+
+        return (bool) MeprHooks::apply_filters(
+            'mepr_vat_should_apply_gb_brexit_rule',
+            $should_apply_gb_brexit_rule
+        );
+    }
+
+    /**
      * Store VAT options from the admin panel.
      *
      * @return void
      */
     public function store_options()
     {
+        check_admin_referer('mepr_update_options', 'mepr_options_nonce');
+
         $vat_enabled                        = isset($_POST['mepr_vat_enabled']);
         $vat_country                        = isset($_POST['mepr_vat_country']) ? sanitize_text_field(wp_unslash($_POST['mepr_vat_country'])) : '';
         $vat_tax_businesses                 = isset($_POST['mepr_vat_tax_businesses']);
@@ -185,15 +232,135 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
     {
         $prd = new MeprProduct($prd_id);
 
-        if ($this->vat_calc_possible() && $prd->price > 0.00 && !isset($_GET['ca'])) {
+        if ($this->vat_calc_possible() && $prd->price > 0.00 && !isset($_GET['ca'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display flag.
             $vat_customer_type = self::get_customer_type();
             $vat_number        = self::get_vat_number();
 
             static $unique_suffix = 0;
-            $unique_suffix++;
+            ++$unique_suffix;
 
             MeprView::render('/taxes/vat_signup', get_defined_vars());
         }
+    }
+
+    /**
+     * Inject the EU VAT field into the cart checkout billing step.
+     *
+     * Fires via the mepr_cart_checkout_billing_fields action, which is
+     * triggered in the billing step template after the address fields.
+     * Renders Customer Type + VAT number; visibility matches the EU-country
+     * rule used by cart-checkout.js so a refresh keeps the field visible.
+     *
+     * @param  array $step_data Persisted billing step data (may include VAT fields).
+     * @return void
+     */
+    public function cart_checkout_vat_field($step_data = [])
+    {
+        if (!get_option('mepr_vat_enabled') || !get_option('mepr_calculate_taxes')) {
+            return;
+        }
+
+        if (!is_array($step_data)) {
+            $step_data = [];
+        }
+
+        // Use the same country the billing select shows (session, then user meta prefill).
+        $country = isset($step_data['country']) ? strtoupper(sanitize_text_field((string) $step_data['country'])) : '';
+        if (
+            $country === ''
+            && is_user_logged_in()
+            && empty($step_data['country'])
+            && empty($step_data['postcode'])
+        ) {
+            $mepr_user = new MeprUser(get_current_user_id());
+            $country   = strtoupper((string) $mepr_user->address('country', false));
+        }
+
+        $is_eu_country = ($country !== '' && in_array($country, $this->get_vat_country_codes(), true));
+
+        // Session billing first (current checkout), then user meta — signup parity.
+        $vat_customer_type = isset($step_data['mepr_vat_customer_type'])
+            ? sanitize_text_field((string) $step_data['mepr_vat_customer_type'])
+            : '';
+        if ($vat_customer_type === '') {
+            $vat_customer_type = self::get_customer_type();
+        }
+        if (!in_array($vat_customer_type, ['consumer', 'business'], true)) {
+            $vat_customer_type = 'consumer';
+        }
+
+        $vat_number = isset($step_data['mepr_vat_number'])
+            ? sanitize_text_field((string) $step_data['mepr_vat_number'])
+            : '';
+        if ($vat_number === '') {
+            $vat_number = self::get_vat_number();
+        }
+
+        $wrapper_class = 'mepr-checkout-field mepr-vat-field';
+        if (!$is_eu_country) {
+            $wrapper_class .= ' mepr-hidden';
+        }
+
+        $number_class = 'mepr-vat-number-field';
+        if (!$is_eu_country || $vat_customer_type !== 'business') {
+            $number_class .= ' mepr-hidden';
+        }
+        ?>
+        <div class="<?php echo esc_attr($wrapper_class); ?>" id="mepr-vat-field-wrapper">
+          <span class="mepr-checkout-label"><?php echo esc_html_x('Customer Type', 'ui', 'memberpress'); ?></span>
+          <div class="mepr-vat-customer-type" id="mepr-vat-customer-type">
+            <label class="mepr-vat-customer-type__option">
+              <input type="radio" name="mepr_vat_customer_type" value="consumer" <?php checked($vat_customer_type, 'consumer'); ?> />
+              <?php echo esc_html_x('Consumer', 'ui', 'memberpress'); ?>
+            </label>
+            <label class="mepr-vat-customer-type__option">
+              <input type="radio" name="mepr_vat_customer_type" value="business" <?php checked($vat_customer_type, 'business'); ?> />
+              <?php echo esc_html_x('Business', 'ui', 'memberpress'); ?>
+            </label>
+          </div>
+
+          <div class="<?php echo esc_attr($number_class); ?>" id="mepr-vat-number-wrapper">
+            <label class="mepr-checkout-label" for="mepr_vat_number"><?php echo esc_html_x('VAT Number', 'ui', 'memberpress'); ?></label>
+            <input type="text" id="mepr_vat_number" name="mepr_vat_number"
+              class="mepr-checkout-input" autocomplete="off"
+              value="<?php echo esc_attr($vat_number); ?>"
+              placeholder="<?php esc_attr_e('e.g. BE0123456789', 'memberpress'); ?>" />
+            <span class="mepr-vat-error mepr-hidden" id="mepr-vat-error"><?php echo esc_html_x('Invalid VAT Number', 'ui', 'memberpress'); ?></span>
+          </div>
+        </div>
+        <?php
+    }
+
+    /**
+     * Merge the VAT field values into the cart session's billing checkout_data.
+     *
+     * Hooked to mepr_checkout_billing_step_saved. validate_billing_step() only persists
+     * the address fields, so the VAT identity (flat-named inputs) is captured here so it
+     * survives to order completion and is restored on reload.
+     *
+     * @param  array           $post    The billing-step POST data.
+     * @param  MeprCartSession $session The active cart session.
+     * @return void
+     */
+    public function save_cart_vat_to_session($post, $session)
+    {
+        if (!class_exists('MeprCartCheckoutService') || !$session instanceof MeprCartSession) {
+            return;
+        }
+
+        $checkout_data = MeprCartCheckoutService::get_checkout_data($session);
+        $billing       = isset($checkout_data['billing']) && is_array($checkout_data['billing']) ? $checkout_data['billing'] : [];
+
+        if (isset($post['mepr_vat_number'])) {
+            $billing['mepr_vat_number'] = sanitize_text_field(wp_unslash($post['mepr_vat_number']));
+        }
+
+        if (isset($post['mepr_vat_customer_type'])) {
+            $billing['mepr_vat_customer_type'] = sanitize_text_field(wp_unslash($post['mepr_vat_customer_type']));
+        }
+
+        $checkout_data['billing'] = $billing;
+        MeprCartCheckoutService::save_checkout_data($session, $checkout_data);
     }
 
     /**
@@ -209,11 +376,11 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
     public function process_signup($amt, $usr, $pid, $tid)
     {
         if ($this->vat_calc_possible()) {
-            if (isset($_POST['mepr_vat_customer_type'])) {
+            if (self::posted_value('mepr_vat_customer_type') !== null) {
                 update_user_meta($usr->ID, 'mepr_vat_customer_type', self::get_customer_type());
             }
 
-            if (isset($_POST['mepr_vat_number'])) {
+            if (self::posted_value('mepr_vat_number') !== null) {
                 update_user_meta($usr->ID, 'mepr_vat_number', self::get_vat_number());
             }
         }
@@ -235,14 +402,13 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
      */
     public function find_rate($tax_rate, $country, $state, $postcode, $city, $street, $usr = null, $prd_id = null)
     {
-        $mepr_options       = MeprOptions::fetch();
-        $countries          = $this->get_vat_countries();
-        $customer_type      = self::get_customer_type($usr);
-        $vat_number         = self::get_vat_number($usr);
-        $vat_tax_businesses = get_option('mepr_vat_tax_businesses', false);
-        $usr_country        = null;
-        $vat_country        = get_option('mepr_vat_country');
-        $vies_country       = $country;
+        $mepr_options  = MeprOptions::fetch();
+        $countries     = $this->get_vat_countries();
+        $customer_type = self::get_customer_type($usr);
+        $vat_number    = self::get_vat_number($usr);
+        $usr_country   = null;
+        $vat_country   = get_option('mepr_vat_country');
+        $vies_country  = $country;
 
         if ($customer_type === 'business') {
             $tax_rate->customer_type = 'business';
@@ -254,7 +420,7 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
 
             // When updating pricing terms string with AJAX,user country should be the POST country.
             if ($use_address_from_request) {
-                $usr_country = sanitize_text_field(wp_unslash($_POST['mepr-address-country'] ?? ''));
+                $usr_country = (string) self::posted_value('mepr-address-country');
             }
 
             if ($customer_type === 'business') {
@@ -272,7 +438,7 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
                 $usr_zip            = (string)trim($usr->address('zip'));
 
                 if ($use_address_from_request) {
-                    $usr_zip = isset($_POST['mepr-address-zip']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-zip'])) : '';
+                    $usr_zip = (string) self::posted_value('mepr-address-zip');
                 }
 
                 foreach ($canary_island_zips as $zip_prefix) {
@@ -304,20 +470,19 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
             $is_valid_vat   = $this->vat_number_is_valid($vat_number, $vies_country);
             $is_vat_removal = $this->is_valid_vat_removal_rule($is_valid_vat, $customer_type, $vat_country, $usr_country);
 
-            // Conditions for calculating VAT or not
-            // If we're taxing all businesses then vat tax validation doesn't matter.
+            // Conditions for calculating VAT or not.
+            // Reverse charge (skip destination VAT) for valid foreign B2B VAT when
+            // "Tax all EU Businesses" is off — see is_reverse_charge_applicable().
             if (
                 $customer_type === 'consumer' ||
-                ( $customer_type === 'business' &&
-                ( $vat_country === $usr_country ||
-                $vat_tax_businesses ||
-                !$is_valid_vat )
-                ) || $is_vat_removal
+                ( $customer_type === 'business' && !self::is_reverse_charge_applicable($usr_country, $is_valid_vat) ) ||
+                $is_vat_removal
             ) {
                 $tax_rate = $this->get_rate($tax_rate, $country, $prd_id);
 
                 if ($is_vat_removal) {
-                    $tax_rate->reversal = true;
+                    $tax_rate->reverse_charge = true;
+                    $tax_rate->vat_removal    = true;
                 }
             }
         }
@@ -339,8 +504,7 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
         $countries = $this->get_vat_countries();
 
         if (empty($prd_id)) {
-            $prd_id = !empty($_POST['mepr_product_id']) ? (int) $_POST['mepr_product_id'] : 0;
-            $prd_id = !empty($_POST['prd_id']) ? (int) $_POST['prd_id'] : $prd_id;
+            $prd_id = (int) (self::posted_value('prd_id') ?: self::posted_value('mepr_product_id'));
         }
 
         $prd = new MeprProduct($prd_id);
@@ -350,7 +514,7 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
         if ($prd->ID && $prd->tax_class === 'reduced' && isset($countries[$country]['reduced_rate'])) {
             $tax_rate->tax_rate = $countries[$country]['reduced_rate'];
         }
-        $tax_rate->tax_desc  = sprintf(
+        $tax_rate->tax_desc = sprintf(
             // Translators: %s: country name.
             __('VAT (%s)', 'memberpress'),
             $countries[$country]['name']
@@ -438,6 +602,40 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Whether EU B2B reverse charge applies for a billing country + VAT validity.
+     *
+     * Reverse charge only for a valid foreign B2B VAT when "Tax all EU Businesses"
+     * is off. When that option is on, destination VAT applies instead.
+     *
+     * @param string  $country      ISO country code (customer / billing country).
+     * @param boolean $is_vat_valid Whether the VAT number validated successfully.
+     *
+     * @return boolean True when reverse charge should apply.
+     */
+    public static function is_reverse_charge_applicable($country, $is_vat_valid)
+    {
+        $vat_country           = strtoupper((string) get_option('mepr_vat_country', ''));
+        $tax_all_eu_businesses = (bool) get_option('mepr_vat_tax_businesses');
+
+        return (bool) $is_vat_valid
+            && !$tax_all_eu_businesses
+            && (strtoupper((string) $country) !== $vat_country);
+    }
+
+    /**
+     * Read a sanitized value the checkout request posted for the VAT and tax calculation.
+     *
+     * @param string $key The posted field name.
+     *
+     * @return string|null The sanitized value, or null when the field was not posted.
+     */
+    private static function posted_value($key)
+    {
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- read-only calculation input, the checkout request handler owns the nonce check.
+        return isset($_POST[$key]) && is_scalar($_POST[$key]) ? sanitize_text_field(wp_unslash($_POST[$key])) : null;
+    }
+
+    /**
      * Get the customer type for VAT purposes.
      *
      * @param MeprUser|null $usr The user object.
@@ -446,8 +644,9 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
      */
     public static function get_customer_type($usr = null)
     {
-        if (array_key_exists('mepr_vat_customer_type', $_POST)) {
-            return sanitize_text_field(wp_unslash($_POST['mepr_vat_customer_type']));
+        $posted_type = self::posted_value('mepr_vat_customer_type');
+        if ($posted_type !== null) {
+            return $posted_type;
         }
 
         // If the vat number is empty then grab the current user info.
@@ -473,10 +672,11 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
      *
      * @return string The VAT number.
      */
-    public static function get_vat_number($usr = null)
+    public static function get_vat_number($usr = null): string
     {
-        if (array_key_exists('mepr_vat_number', $_POST)) {
-            return sanitize_text_field(wp_unslash($_POST['mepr_vat_number']));
+        $posted_number = self::posted_value('mepr_vat_number');
+        if ($posted_number !== null) {
+            return $posted_number;
         }
 
         // If the vat number is empty then grab the current user info.
@@ -486,7 +686,7 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
 
         if (!empty($usr)) {
             $vnum = get_user_meta($usr->ID, 'mepr_vat_number', true);
-            if (!empty($vnum)) {
+            if (is_string($vnum) && !empty($vnum)) {
                 return $vnum;
             }
         }
@@ -590,52 +790,45 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
     {
         global $wpdb;
 
-        $query_params = [];
-        $month_clause = '';
-        $year_clause = '';
-        $product_clause = '';
+        $use_month   = $month ? 1 : 0;
+        $use_year    = $year ? 1 : 0;
+        $use_product = (isset($product) && !empty($product) && $product !== 'all') ? 1 : 0;
 
-        if ($month) {
-            $month_clause = ' AND MONTH(created_at) = %d';
-            $query_params[] = $month;
-        }
-
-        if ($year) {
-            $year_clause = ' AND YEAR(created_at) = %d';
-            $query_params[] = $year;
-        }
-
-        if (isset($product) && !empty($product) && $product !== 'all') {
-            $product_clause = ' AND product_id = %d';
-            $query_params[] = (int)$product; // Ensure product is treated as integer.
-        }
-
-        $q = '
-      SELECT um.meta_value AS "' . esc_sql(__('Country Code', 'memberpress')) . '",
-             SUM(tr.tax_amount) AS "' . esc_sql(__('Total', 'memberpress')) . '"
-        FROM ' . $wpdb->mepr_transactions . ' AS tr
-       INNER JOIN ' . $wpdb->usermeta . ' AS um
-          ON um.user_id=tr.user_id
-         AND um.meta_key=\'mepr-address-country\'
-       WHERE tr.tax_class=\'vat\'
-         AND tr.txn_type = %s
-         AND tr.status = %s'
-         . $month_clause
-         . $year_clause
-         . $product_clause .
-        ' GROUP BY um.meta_value';
-
-        // Prepare all parameters in the correct order.
-        $prepare_params = [
-            MeprTransaction::$payment_str,
-            MeprTransaction::$complete_str,
-        ];
-        $prepare_params = array_merge($prepare_params, $query_params);
-
-        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $res = $wpdb->get_results($wpdb->prepare($q, ...$prepare_params), ARRAY_A);
-
-        return $res;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        return $wpdb->get_results(
+            $wpdb->prepare(
+                'SELECT um.meta_value AS %i,
+                        SUM(CASE WHEN tr.amount > 0
+                            THEN tr.tax_amount
+                                * (CASE WHEN tr.amount_primary > 0 THEN tr.amount_primary ELSE tr.amount END)
+                                / tr.amount
+                            ELSE tr.tax_amount END) AS %i
+                   FROM %i AS tr
+                  INNER JOIN %i AS um
+                     ON um.user_id = tr.user_id
+                    AND um.meta_key = \'mepr-address-country\'
+                  WHERE tr.tax_class = \'vat\'
+                    AND tr.txn_type = %s
+                    AND tr.status = %s
+                    AND (%d = 0 OR MONTH(created_at) = %d)
+                    AND (%d = 0 OR YEAR(created_at) = %d)
+                    AND (%d = 0 OR product_id = %d)
+                  GROUP BY um.meta_value',
+                __('Country Code', 'memberpress'),
+                __('Total', 'memberpress'),
+                $wpdb->mepr_transactions,
+                $wpdb->usermeta,
+                MeprTransaction::$payment_str,
+                MeprTransaction::$complete_str,
+                $use_month,
+                (int) $month,
+                $use_year,
+                (int) $year,
+                $use_product,
+                (int) $product
+            ),
+            ARRAY_A
+        );
     }
 
     /**
@@ -703,21 +896,48 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
     /**
      * Save extra profile fields for VAT.
      *
+     * A change to either field flags a gateway billing sync: the VAT
+     * number and the customer type both feed the gateway customer's tax
+     * ID, so a stale value means the wrong reverse-charge treatment on
+     * the next renewal.
+     *
      * @param integer $user_id The user ID.
      *
      * @return void
      */
     public function save_extra_profile_fields($user_id)
     {
+        check_admin_referer('update-user_' . $user_id);
+
         if (MeprUtils::is_logged_in_and_an_admin()) {
+            $changed = false;
+
             if (isset($_POST['mepr_vat_number'])) {
-                update_user_meta($user_id, 'mepr_vat_number', wp_slash(sanitize_text_field(wp_unslash($_POST['mepr_vat_number']))));
+                $changed = update_user_meta($user_id, 'mepr_vat_number', wp_slash(sanitize_text_field(wp_unslash($_POST['mepr_vat_number'])))) !== false;
             }
 
             if (isset($_POST['mepr_vat_customer_type'])) {
-                update_user_meta($user_id, 'mepr_vat_customer_type', wp_slash(sanitize_text_field(wp_unslash($_POST['mepr_vat_customer_type']))));
+                $changed = update_user_meta($user_id, 'mepr_vat_customer_type', wp_slash(sanitize_text_field(wp_unslash($_POST['mepr_vat_customer_type'])))) !== false || $changed;
+            }
+
+            if ($changed) {
+                MeprUsersCtrl::mark_billing_sync_needed($user_id);
             }
         }
+    }
+
+    /**
+     * Return an array of EU/UK VAT country codes (ISO 3166-1 alpha-2).
+     *
+     * Public wrapper around the private get_vat_countries() method so callers
+     * (e.g. MeprCartCheckoutCtrl) can inline the country list for frontend JS
+     * without using Reflection.
+     *
+     * @return array Indexed array of country codes, e.g. ['AT', 'BE', 'BG', ...].
+     */
+    public function get_vat_country_codes(): array
+    {
+        return array_keys($this->get_vat_countries());
     }
 
     /**
@@ -804,13 +1024,21 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
     /**
      * Remove the VAT portion from the given price, if charging net price with a valid VAT number.
      *
+     * The rate's vat_removal flag comes from the mepr_find_tax_rate chain —
+     * the legacy VAT tables, or the Stripe Tax preview when Stripe Tax is
+     * enabled — and is set only when the removal treatment applies. The
+     * removal reads that flag alongside the net-price gates and strips the
+     * VAT from the inclusive price. Under automatic tax, Stripe
+     * reverse-charges 0% on the net price this filter produces, so the
+     * customer pays exactly the net amount.
+     *
      * @param string      $price The price.
      * @param MeprProduct $prd   The product object.
      * @param MeprUser    $usr   The user object.
      *
      * @return string The updated price.
      */
-    public function maybe_apply_vat_reversal($price, $prd, $usr)
+    public function maybe_apply_vat_removal($price, $prd, $usr)
     {
         $mepr_options = MeprOptions::fetch();
 
@@ -822,10 +1050,13 @@ class MeprVatTaxCtrl extends MeprBaseCtrl
         ) {
             $tax_rate = $usr->tax_rate($prd->ID);
 
-            if ($tax_rate->customer_type === 'business' && $tax_rate->reversal) {
-                $subtotal   = $usr->calculate_subtotal($price, null, 2, $prd);
-                $tax_amount = MeprUtils::format_float(($subtotal * ($tax_rate->tax_rate / 100.00)));
-                $price      = MeprUtils::format_float((float) $price - (float) $tax_amount);
+            if ($tax_rate->customer_type === 'business' && $tax_rate->vat_removal) {
+                // MeprUser::calculate_tax_from_gross() owns the strip:
+                // under VAT removal its total is the net price (clamped to
+                // the minimum charge and left at the gross when no reversal
+                // applies), so the charged base price always matches the
+                // booked figures.
+                list(, $price) = $usr->calculate_tax_from_gross((float) $price, 2, (int) $prd->ID);
             }
         }
 

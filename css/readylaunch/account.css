@@ -140,6 +140,17 @@
   vertical-align: top;
   text-align: left;
 }
+/*
+ * Classic account tables: .mp_wrapper inherits the container's overflow: hidden,
+ * which clipped the right-hand columns. Scroll sideways instead. No ancestor
+ * qualifier, so the FSE content block matches without the menu block around it.
+ */
+#mepr-account-content {
+  min-width: 0;
+}
+#mepr-account-content .mp_wrapper:has(> .mepr-account-table) {
+  overflow-x: auto;
+}
 
 @media screen and (max-width: 600px) {
   .mepr-account-container table {
@@ -579,6 +590,49 @@
 #mepr-account-nav .mepr-nav-item.mepr-logout a:before {
   content: "\e900";
 }
+
+/*
+ * Cart / Funnels account tabs — icomoon has no dedicated glyphs for these,
+ * so use currentColor SVG masks (same ::before slot as core tabs).
+ * Sized/stroke-weight matched to icomoon (~1.3rem, thin outline — not filled).
+ * Classes come from MeprAccountHelper::active_nav( $action ).
+ */
+#mepr-account-nav .mepr-nav-item.mepr-orders a::before,
+#mepr-account-nav .mepr-nav-item.mepr-payment-methods a::before,
+#mepr-account-nav .mepr-nav-item.mepr-special-offers a::before {
+  content: "";
+  font-family: inherit !important;
+  display: inline-block;
+  width: 1.05em;
+  height: 1.05em;
+  margin-right: 10px;
+  flex-shrink: 0;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+
+/* Orders — receipt (outline) */
+#mepr-account-nav .mepr-nav-item.mepr-orders a::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z'/%3E%3Cpath d='M8 7h8'/%3E%3Cpath d='M8 11h8'/%3E%3Cpath d='M8 15h5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z'/%3E%3Cpath d='M8 7h8'/%3E%3Cpath d='M8 11h8'/%3E%3Cpath d='M8 15h5'/%3E%3C/svg%3E");
+}
+
+/* Payment Methods — wallet outline (Payments already uses icomoon credit-card) */
+#mepr-account-nav .mepr-nav-item.mepr-payment-methods a::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M19 7V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1'/%3E%3Cpath d='M3 11h17a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H3z'/%3E%3Ccircle cx='16.5' cy='14' r='.75' fill='%23000' stroke='none'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M19 7V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1'/%3E%3Cpath d='M3 11h17a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H3z'/%3E%3Ccircle cx='16.5' cy='14' r='.75' fill='%23000' stroke='none'/%3E%3C/svg%3E");
+}
+
+/* Special Offers — price tag outline */
+#mepr-account-nav .mepr-nav-item.mepr-special-offers a::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12.586 2.586A2 2 0 0 0 11.172 2H3v8.172a2 2 0 0 0 .586 1.414l8.5 8.5a2 2 0 0 0 2.828 0l6.586-6.586a2 2 0 0 0 0-2.828l-8.914-8.914z'/%3E%3Ccircle cx='7.5' cy='7.5' r='1.25'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12.586 2.586A2 2 0 0 0 11.172 2H3v8.172a2 2 0 0 0 .586 1.414l8.5 8.5a2 2 0 0 0 2.828 0l6.586-6.586a2 2 0 0 0 0-2.828l-8.914-8.914z'/%3E%3Ccircle cx='7.5' cy='7.5' r='1.25'/%3E%3C/svg%3E");
+}
 #mepr-account-nav.open {
   display: block;
 }
@@ -624,6 +678,9 @@
 
 #mepr-account-nav ul {
   display: block;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .mepr-profile-wrapper__footer > * + * {
@@ -1011,7 +1068,7 @@ button.mepr-pro-account-table__badge:hover {
   .mepr-account-container {
     /* display: grid; */
     grid-template-columns: 250px auto;
-    gap: 2em;
+    gap: 1.5em;
   }
   #mepr-account-content {
     padding: 2em 2em 2em 0;

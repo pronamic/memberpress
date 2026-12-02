@@ -13,7 +13,7 @@
     ); ?></div>
     <div class="section" style="display: block; margin-bottom: 24px;"><?php printf(
         // Translators: %1$s: reminder description, %2$s: expiration date.
-        esc_html_x('Just a friendly reminder that your %1$s on <strong>%2$s</strong>.', 'ui', 'memberpress'),
+        wp_kses(_x('Just a friendly reminder that your %1$s on <strong>%2$s</strong>.', 'ui', 'memberpress'), ['strong' => []]),
         '{$reminder_description}',
         '{$subscr_expires_at}'
     ); ?></div>

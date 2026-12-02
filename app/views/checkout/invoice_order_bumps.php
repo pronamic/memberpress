@@ -2,7 +2,7 @@
     die('You are not allowed to call this page directly.');
 } ?>
 <div class="mp_wrapper mp_invoice">
-  <?php if (isset($sub_price_str)) : ?>
+  <?php if (isset($sub_price_str) && MeprHooks::apply_filters('mepr_invoice_show_terms', true)) : ?>
   <div class="mp_price_str">
     <strong><?php echo esc_html_x('Terms:', 'ui', 'memberpress'); ?></strong> <?php echo esc_html($sub_price_str); ?>
   </div>
@@ -26,7 +26,7 @@
                 echo wp_kses(
                     $item['description'],
                     [
-                        'br' => [],
+                        'br'    => [],
                         'small' => [],
                     ]
                 );
@@ -38,7 +38,8 @@
           <td class="mp-currency-cell"><?php echo esc_html(MeprAppHelper::format_currency($item['amount'], true, false)); ?></td>
         </tr>
       <?php endforeach; ?>
-      <?php if (isset($invoice['coupon']) && !empty($invoice['coupon']) && (int) $invoice['coupon']['id'] !== 0) : ?>
+      <?php // Renders only when the coupons module populated the row. mepr:coupon-surface. ?>
+      <?php if (!empty($invoice['coupon']) && (int) $invoice['coupon']['id'] !== 0) : ?>
         <tr>
           <td><?php echo esc_html($invoice['coupon']['desc']); ?></td>
             <?php if ($show_quantity) : ?>

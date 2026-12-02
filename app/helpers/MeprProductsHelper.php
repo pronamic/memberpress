@@ -121,7 +121,7 @@ class MeprProductsHelper
         $display_product = clone $product;
 
         if (!empty($coupon_code)) {
-            $coupon = MeprCoupon::get_one_from_code($coupon_code);
+            $coupon = MeprHooks::apply_filters('mepr_coupon_from_code', false, $coupon_code);
 
             if ($coupon !== false) {
                 $coupon->maybe_apply_trial_override($display_product);
@@ -135,6 +135,38 @@ class MeprProductsHelper
             $coupon_code,
             $show_prorated
         );
+    }
+
+    /**
+     * Return a short billing period suffix string for compact price display surfaces.
+     *
+     * Returns strings like '/month', '/3 months', '/year' — matching the format
+     * used on shop cards and cart line items. Returns empty string for one-time products
+     * (period = 0 or empty period_type or unrecognised period_type).
+     *
+     * @param integer $period      Billing interval count (e.g. 1, 3, 12).
+     * @param string  $period_type Billing interval unit: 'months', 'years', 'weeks', 'days'.
+     *
+     * @return string Suffix string (already escaped — safe for esc_html wrapping, but do NOT double-escape).
+     */
+    public static function billing_period_suffix(int $period, string $period_type): string
+    {
+        $period_labels = [
+            'months' => _x('month', 'billing period', 'memberpress'),
+            'years'  => _x('year', 'billing period', 'memberpress'),
+            'weeks'  => _x('week', 'billing period', 'memberpress'),
+            'days'   => _x('day', 'billing period', 'memberpress'),
+        ];
+
+        if ($period <= 0 || empty($period_type) || !isset($period_labels[$period_type])) {
+            return '';
+        }
+
+        if ($period > 1) {
+            return '/' . $period . ' ' . $period_labels[$period_type] . 's';
+        }
+
+        return '/' . $period_labels[$period_type];
     }
 
     /**
@@ -152,7 +184,7 @@ class MeprProductsHelper
     public static function get_discounted_price($product, $coupon_code)
     {
         $display_product = clone $product;
-        $coupon          = MeprCoupon::get_one_from_code($coupon_code);
+        $coupon          = MeprHooks::apply_filters('mepr_coupon_from_code', false, $coupon_code);
 
         if ($coupon !== false) {
             $coupon->maybe_apply_trial_override($display_product);
@@ -197,7 +229,7 @@ class MeprProductsHelper
               <a href="" class="remove-who-can-purchase-rule" title="Remove Rule"><i class="mp-icon mp-icon-cancel-circled mp-16"></i></a>
             </span>
           </li>
-                <?php $id++;
+                <?php ++$id;
             endforeach; ?>
         <?php else : ?>
             <?php self::get_blank_who_can_purchase_row($product); ?>
@@ -263,11 +295,11 @@ class MeprProductsHelper
 
         ?>
       <select name="<?php echo esc_attr(MeprProduct::$who_can_purchase_str . '-product_id'); ?>[]" id="<?php echo esc_attr(MeprProduct::$who_can_purchase_str . '-product_id'); ?>">
-        <option value="nothing" <?php selected($chosen, 'nothing'); ?>><?php esc_html_e('no active memberships', 'memberpress'); ?></option>
-        <option value="anything" <?php selected($chosen, 'anything'); ?>><?php esc_html_e('any membership', 'memberpress'); ?></option>
-        <option value="subscribed-before" <?php selected($chosen, 'subscribed-before'); ?>><?php esc_html_e('subscribed to this membership before', 'memberpress'); ?></option>
-        <option value="not-subscribed-before" <?php selected($chosen, 'not-subscribed-before'); ?>><?php esc_html_e('NOT subscribed to this membership before', 'memberpress'); ?></option>
-        <option value="not-subscribed-any-before" <?php selected($chosen, 'not-subscribed-any-before'); ?>><?php esc_html_e('NOT subscribed to any membership before', 'memberpress'); ?></option>
+        <option value="nothing" <?php selected($chosen, 'nothing'); ?>><?php esc_html_e('no active products', 'memberpress'); ?></option>
+        <option value="anything" <?php selected($chosen, 'anything'); ?>><?php esc_html_e('any product', 'memberpress'); ?></option>
+        <option value="subscribed-before" <?php selected($chosen, 'subscribed-before'); ?>><?php esc_html_e('subscribed to this product before', 'memberpress'); ?></option>
+        <option value="not-subscribed-before" <?php selected($chosen, 'not-subscribed-before'); ?>><?php esc_html_e('NOT subscribed to this product before', 'memberpress'); ?></option>
+        <option value="not-subscribed-any-before" <?php selected($chosen, 'not-subscribed-any-before'); ?>><?php esc_html_e('NOT subscribed to any product before', 'memberpress'); ?></option>
         <?php foreach ($products as $p) : ?>
             <?php if ($p->ID !== $my_id) : ?>
             <option value="<?php echo esc_attr($p->ID); ?>" <?php selected($p->ID, $chosen) ?>><?php echo esc_html($p->post_title); ?></option>
@@ -308,33 +340,47 @@ class MeprProductsHelper
         $permalink = MeprUtils::get_permalink($product->ID);
         $title     = ($content === '') ? $product->post_title : $content;
 
-        ob_start();
-        ?>
+        $link_html = MeprView::capture(static function () use ($permalink, $product, $title) {
+            ?>
       <a href="<?php echo esc_url($permalink); ?>" class="mepr_product_link mepr-product-link-<?php echo esc_attr($product->ID); ?>"><?php echo esc_html($title); ?></a>
-        <?php
+            <?php
+        });
 
-        return ob_get_clean();
+        return $link_html;
     }
 
     /**
      * Display an invoice for a product.
      *
-     * @param MeprProduct    $product       The product object.
-     * @param string|boolean $coupon_code   The coupon code.
-     * @param boolean        $display_title Whether to display the title.
+     * A given prepared row supplies the figures (a checkout preview
+     * passes its quote-applied transaction or subscription); otherwise a
+     * temporary row prices the product for the current user. The row is
+     * cloned, so the presentation fields never touch the caller's
+     * object.
+     *
+     * @param MeprProduct           $product       The product object.
+     * @param string|boolean        $coupon_code   The coupon code.
+     * @param boolean               $display_title Whether to display the title.
+     * @param MeprTransaction|null  $txn           Optional prepared transaction carrying the figures.
+     * @param MeprSubscription|null $sub           Optional prepared subscription carrying the figures.
      *
      * @return void
      */
-    public static function display_invoice($product, $coupon_code = false, $display_title = false)
+    public static function display_invoice($product, $coupon_code = false, $display_title = false, ?MeprTransaction $txn = null, ?MeprSubscription $sub = null)
     {
         $current_user = MeprUtils::get_currentuserinfo();
         MeprUtils::get_currentuserinfo();
 
         if ($product->is_one_time_payment() || !$product->is_payment_required($coupon_code)) {
-            $tmp_txn          = new MeprTransaction();
-            $tmp_txn->id      = 0;
-            $tmp_txn->user_id = (isset($current_user->ID)) ? $current_user->ID : 0;
-            $tmp_txn->load_product_vars($product, $coupon_code, true);
+            if ($txn instanceof MeprTransaction) {
+                $tmp_txn = clone $txn;
+            } else {
+                $tmp_txn          = new MeprTransaction();
+                $tmp_txn->id      = 0;
+                $tmp_txn->user_id = (isset($current_user->ID)) ? $current_user->ID : 0;
+                $tmp_txn->load_product_vars($product, $coupon_code, true);
+            }
+
             $tmp_txn               = MeprHooks::apply_filters('mepr_display_invoice_txn', $tmp_txn);
             $tmp_txn->expires_at   = gmdate(get_option('date_format'), $product->get_expires_at(time()));
             $tmp_txn->expire_type  = $product->expire_type;
@@ -356,18 +402,25 @@ class MeprProductsHelper
             } else {
                 echo esc_html(MeprAppHelper::format_price_string($tmp_txn, $tmp_txn->amount, true, $coupon_code));
             }
-            // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-            echo self::renewal_str($product); // Possibly print out the renewal string.
+            // Possibly print out the renewal string.
+            echo wp_kses(self::renewal_str($product), MeprAppHelper::kses_form_tags());
         } else {
             $current_user = MeprUtils::get_currentuserinfo();
             MeprUtils::get_currentuserinfo();
 
-            // Setup to possibly do a proration without actually creating a subscription record.
-            $tmp_sub          = new MeprSubscription();
-            $tmp_sub->id      = 0;
-            $tmp_sub->user_id = (isset($current_user->ID)) ? $current_user->ID : 0;
-            $tmp_sub->load_product_vars($product, $coupon_code, true);
-            $tmp_sub->maybe_prorate();
+            if ($sub instanceof MeprSubscription) {
+                // The prepared subscription is already priced and
+                // prorated; it only needs the presentation fields.
+                $tmp_sub = clone $sub;
+            } else {
+                // Setup to possibly do a proration without actually creating a subscription record.
+                $tmp_sub          = new MeprSubscription();
+                $tmp_sub->id      = 0;
+                $tmp_sub->user_id = (isset($current_user->ID)) ? $current_user->ID : 0;
+                $tmp_sub->load_product_vars($product, $coupon_code, true);
+                $tmp_sub->maybe_prorate();
+            }
+
             $tmp_sub->expires_at = gmdate(get_option('date_format'), $product->get_expires_at(time()));
 
             $tmp_sub = MeprHooks::apply_filters('mepr_display_invoice_sub', $tmp_sub);
@@ -439,7 +492,7 @@ class MeprProductsHelper
             $invoice_html = MeprTransactionsHelper::get_invoice($tmp_txn, $tmp_sub);
         }
 
-        echo $invoice_html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo wp_kses($invoice_html, MeprAppHelper::kses_form_tags());
     }
 
     /**
@@ -456,7 +509,11 @@ class MeprProductsHelper
         $terms = '';
 
         if ($product->is_one_time_payment()) {
-            if (empty($mepr_coupon_code) || !MeprCoupon::is_valid_coupon_code($mepr_coupon_code, $product->ID)) {
+            $valid_coupon = empty($mepr_coupon_code)
+                ? false
+                : MeprHooks::apply_filters('mepr_coupon_from_code', false, $mepr_coupon_code, ['product_id' => $product->ID]);
+
+            if ($valid_coupon === false) {
                 $terms = MeprProductsHelper::format_currency($product);
             } else {
                 $terms = MeprProductsHelper::format_currency($product, true, $mepr_coupon_code);
@@ -502,11 +559,7 @@ class MeprProductsHelper
 
                 // RL Thank you special case.
                 if ($is_thankyou_page) {
-                    if (!empty($_GET['trans_num'])) {
-                        $renewal_txn = MeprTransaction::get_one_by_trans_num(sanitize_text_field(wp_unslash($_GET['trans_num'])));
-                    } elseif (!empty($_GET['transaction_id'])) {
-                        $renewal_txn = MeprTransaction::get_one(sanitize_text_field(wp_unslash($_GET['transaction_id'])));
-                    }
+                    $renewal_txn = MeprTransactionsHelper::get_thankyou_transaction();
                     $active_txns = $user->transactions_for_product($product->ID);
 
                     // Ensure active txns larger than 1 and it's not an offline gateway renewal pending txn.
@@ -615,66 +668,51 @@ class MeprProductsHelper
     {
         global $wpdb;
 
-        // Prepare product IDs for IN clause using utility method.
-        $prepared_product_ids = MeprUtils::prepare_ids_in_sql($product_ids);
+        $product_ids = array_map('intval', array_values($product_ids));
 
-        if (empty($prepared_product_ids)) {
+        if (empty($product_ids)) {
             return [];
         }
 
-        // Extract product IDs from prepared string to ensure FIELD() uses same IDs as IN clause.
-        $field_product_ids = array_map('intval', explode(',', $prepared_product_ids));
-
-        // Build ORDER BY clause with FIELD() to maintain IN clause order.
-        $field_placeholders = implode(',', array_fill(0, count($field_product_ids), '%d'));
-        $order_by_query     = sprintf(
-            'ORDER BY FIELD(pm_product_group.post_id, %s) ASC',
-            $field_placeholders
+        // Order by FIELD() to maintain the IN clause order.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Postmeta join, no WP API.
+        return $wpdb->get_results(
+            // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The IN and FIELD() lists are built with array_fill() to match the bound ids.
+            $wpdb->prepare(
+                "SELECT
+                    pm_product_group.post_id AS product_id,
+                    g.ID AS group_id,
+                    pm_coupons.meta_value AS group_coupons
+                FROM %i AS pm_product_group
+                INNER JOIN %i AS g
+                    ON g.ID = pm_product_group.meta_value
+                    AND g.post_type = %s
+                    AND g.post_status = 'publish'
+                INNER JOIN %i AS pm_auto_apply
+                    ON g.ID = pm_auto_apply.post_id
+                    AND pm_auto_apply.meta_key = %s
+                    AND pm_auto_apply.meta_value = '1'
+                LEFT JOIN %i AS pm_coupons
+                    ON g.ID = pm_coupons.post_id
+                    AND pm_coupons.meta_key = %s
+                WHERE pm_product_group.meta_key = %s
+                    AND pm_product_group.post_id IN (" . implode(',', array_fill(0, count($product_ids), '%d')) . ')
+                GROUP BY pm_product_group.post_id, pm_coupons.meta_value
+                ORDER BY FIELD(pm_product_group.post_id, '
+                . implode(',', array_fill(0, count($product_ids), '%d')) . ') ASC',
+                $wpdb->postmeta,
+                $wpdb->posts,
+                MeprGroup::$cpt,
+                $wpdb->postmeta,
+                MeprGroup::$auto_apply_coupons_str,
+                $wpdb->postmeta,
+                MeprGroup::$group_coupons_str,
+                MeprProduct::$group_id_str,
+                ...$product_ids,
+                ...$product_ids
+            ),
+            ARRAY_A
         );
-        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $field_placeholders contains %d placeholders, $field_product_ids are sanitized integers.
-        $order_by_part = $wpdb->prepare($order_by_query, ...$field_product_ids);
-
-        // Build the query starting from product postmeta (we already have product_ids).
-        $query_string = sprintf(
-            "SELECT
-                pm_product_group.post_id AS product_id,
-                g.ID AS group_id,
-                pm_coupons.meta_value AS group_coupons
-            FROM {$wpdb->postmeta} AS pm_product_group
-            INNER JOIN {$wpdb->posts} AS g
-                ON g.ID = pm_product_group.meta_value
-                AND g.post_type = %s
-                AND g.post_status = 'publish'
-            INNER JOIN {$wpdb->postmeta} AS pm_auto_apply
-                ON g.ID = pm_auto_apply.post_id
-                AND pm_auto_apply.meta_key = %s
-                AND pm_auto_apply.meta_value = '1'
-            LEFT JOIN {$wpdb->postmeta} AS pm_coupons
-                ON g.ID = pm_coupons.post_id
-                AND pm_coupons.meta_key = %s
-            WHERE pm_product_group.meta_key = %s
-                AND pm_product_group.post_id IN (%s)
-            GROUP BY pm_product_group.post_id, pm_coupons.meta_value
-            %s",
-            '%s',
-            '%s',
-            '%s',
-            '%s',
-            $prepared_product_ids,
-            $order_by_part
-        );
-
-        $prepare_args = [
-            MeprGroup::$cpt,
-            MeprGroup::$auto_apply_coupons_str,
-            MeprGroup::$group_coupons_str,
-            MeprProduct::$group_id_str,
-        ];
-        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $query_string contains placeholders for prepare(), $prepared_product_ids is sanitized by MeprUtils::prepare_ids_in_sql(), $order_by_part is prepared above.
-        $query = $wpdb->prepare($query_string, ...$prepare_args);
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- prepared above.
-        return $wpdb->get_results($query, ARRAY_A);
     }
 
     /**

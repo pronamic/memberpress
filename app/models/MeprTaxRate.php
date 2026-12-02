@@ -14,11 +14,46 @@ class MeprTaxRate extends MeprBaseModel
     public $customer_type = 'customer';
 
     /**
-     * The tax reversal.
+     * The reverse-charge flag: this rate's VAT is reverse-charged to the
+     * customer rather than collected, so no tax is charged and the would-be
+     * rate is carried in tax_rate for display. The umbrella flag for every
+     * reverse-charge case (a qualifying business customer whose supply is
+     * reverse-charged), whether or not the price is stripped;
+     * MeprUser::calculate_tax() collects no tax when it is set.
      *
      * @var boolean
      */
-    public $reversal = false;
+    public $reverse_charge = false;
+
+    /**
+     * The VAT-removal flag: a reverse-charge that additionally strips the
+     * would-be VAT from the advertised price (vat_removal implies
+     * reverse_charge).
+     *
+     * Set if and only if the removal treatment applies — inclusive pricing
+     * with the charge-businesses-net-price option on and a qualifying
+     * business customer (every engine gates on
+     * MeprTransactionsHelper::is_charging_business_net_price()). Consumers:
+     * MeprUser::calculate_tax() books the removed VAT as
+     * tax_reversal_amount, and MeprVatTaxCtrl::maybe_apply_vat_removal()
+     * strips it from the advertised price.
+     *
+     * @var boolean
+     */
+    public $vat_removal = false;
+
+    /**
+     * The components behind a blended automatic-tax rate: compound
+     * jurisdictions levy several percentages on one sale (a federal plus
+     * a provincial component, for example); others carry a single
+     * component. Stripe rounds each component's tax half away from zero
+     * before summing, so estimate math with components present must round
+     * per component to match the charged amounts. Empty on rate-based
+     * engines, which keep the blended rounding.
+     *
+     * @var MeprTaxRateComponent[]
+     */
+    public array $components = [];
 
     /**
      * Constructor for the MeprTaxRate class.
@@ -45,7 +80,7 @@ class MeprTaxRate extends MeprBaseModel
             $obj
         );
 
-        if (is_integer($obj) && $obj > 0) {
+        if (is_int($obj) && $obj > 0) {
             $this->rec->cities    = [];
             $this->rec->postcodes = [];
 
@@ -61,6 +96,69 @@ class MeprTaxRate extends MeprBaseModel
                 }
             }
         }
+    }
+
+    /**
+     * Compute the tax an amount carries under a set of rate components:
+     * each component's tax rounds half away from zero at the requested
+     * precision and the rounded components are summed (Stripe Tax's
+     * measured arithmetic). The single convention behind every
+     * per-component tax and reversal figure; the 6-decimal pre-round makes
+     * half-cent ties exact before PHP's round() resolves them away from
+     * zero.
+     *
+     * @param  float                           $amount       The net amount the components apply to.
+     * @param  array<int,MeprTaxRateComponent> $components   The rate components.
+     * @param  integer                         $num_decimals The number of decimals.
+     * @return float The component-rounded tax.
+     */
+    public static function component_tax(float $amount, array $components, int $num_decimals = 2): float
+    {
+        $tax_amount = 0.00;
+
+        foreach ($components as $component) {
+            $tax_amount += round(round($amount * ($component->percentage / 100.00), 6), $num_decimals);
+        }
+
+        return round($tax_amount, $num_decimals);
+    }
+
+    /**
+     * Magic handler for the deprecated 'reversal' attribute.
+     *
+     * The VAT-removal flag was historically named 'reversal'; reads and
+     * writes under the old name map onto `$vat_removal` so existing
+     * mepr_find_tax_rate listeners keep working. A truthy write raises
+     * `$reverse_charge` too, because vat_removal implies reverse_charge
+     * at every setter: a legacy listener's rate would otherwise reach
+     * set_gross() with the percent-zero gate open and strip VAT a second
+     * time from an already-net gross. A falsy write leaves the umbrella
+     * standing, since reverse-charge exists without removal.
+     *
+     * @param  string $mgm The magic method (get, set, or isset).
+     * @param  mixed  $val The value being set.
+     * @return boolean|null
+     */
+    protected function mgm_reversal(string $mgm, $val = ''): ?bool
+    {
+        _doing_it_wrong('MeprTaxRate::$reversal', 'Use MeprTaxRate::$vat_removal instead.', '1.12.18');
+
+        switch ($mgm) {
+            case 'get':
+                return $this->vat_removal;
+            case 'set':
+                $this->vat_removal = (bool) $val;
+
+                if ($this->vat_removal) {
+                    $this->reverse_charge = true;
+                }
+
+                return $this->vat_removal;
+            case 'isset':
+                return true;
+        }
+
+        return null;
     }
 
     /**
@@ -108,8 +206,8 @@ class MeprTaxRate extends MeprBaseModel
         // Get product ID if there is data from webhook.
         $prd_id = !empty($args['prd_id']) ? (int) $args['prd_id'] : 0;
 
-        if (empty($prd_id) && !empty($_POST['mepr_product_id'])) {
-            $prd_id = (int) $_POST['mepr_product_id'];
+        if (empty($prd_id)) {
+            $prd_id = (int) ($_POST['mepr_product_id'] ?? 0); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- read-only product lookup selecting the tax class.
         }
 
         $prd = new MeprProduct($prd_id);
@@ -137,72 +235,75 @@ class MeprTaxRate extends MeprBaseModel
             return new MeprTaxRate();
         }
 
-        // Handle postcodes.
-        $valid_postcodes = ['*', strtoupper(MeprUtils::clean($postcode))];
+        $clean_postcode = strtoupper(MeprUtils::clean($postcode));
+        $clean_city     = strtoupper(MeprUtils::clean($city));
 
-        // Work out possible valid wildcard postcodes.
-        $postcode_length   = strlen($postcode);
-        $wildcard_postcode = strtoupper(MeprUtils::clean($postcode));
+        // Wildcard tokens: admin shows blank postcode/city as "*", and some stored rows use
+        // literal "*" or "" for "all". Always keep those tokens so a concrete customer
+        // postcode/city still matches the wildcard rate (cart checkout AJAX regression).
+        $valid_postcodes = ['*', '', $clean_postcode];
+
+        // Work out possible valid wildcard postcodes (e.g. PE* for PE12 3AB).
+        $wildcard_postcode = $clean_postcode;
+        $postcode_length   = strlen($clean_postcode);
 
         for ($i = 0; $i < $postcode_length; $i++) {
             $wildcard_postcode = substr($wildcard_postcode, 0, -1);
             $valid_postcodes[] = $wildcard_postcode . '*';
         }
 
-        // Attempt to cache the rate for a day using transients.
-        $rate_transient_key = 'mepr_tax_rate_id_' . md5(sprintf('%s+%s+%s+%s+%s', $country, $state, $city, implode(',', $valid_postcodes), $tax_class));
+        $valid_postcodes = array_values(array_unique($valid_postcodes));
+        $valid_cities    = array_values(array_unique(['*', '', $clean_city]));
+
+        // Attempt to cache the rate for a day using transients. The cache version in the key
+        // changes whenever rates are saved or deleted, so stale matches are never read.
+        $rate_transient_key = 'mepr_tax_rate_id_' . md5(sprintf('%s+%s+%s+%s+%s+%s', $country, $state, $city, implode(',', $valid_postcodes), $tax_class, self::get_cache_version()));
         $tax_rate           = get_transient($rate_transient_key);
 
         if (!$tax_rate instanceof MeprTaxRate) {
-            // Create placeholders for the valid_postcodes IN clauses.
-            $postcode_placeholders = array_fill(0, count($valid_postcodes), '%s');
-            $postcode_in_clause = join(', ', $postcode_placeholders);
+            // Prepare the parameters array.
+            $prepare_params = array_merge(
+                [
+                    $wpdb->mepr_tax_rates,
+                    $wpdb->mepr_tax_rate_locations,
+                    $wpdb->mepr_tax_rate_locations,
+                    strtoupper($country),
+                    strtoupper($state),
+                    strtolower($tax_class),
+                ],
+                $valid_postcodes, // First postcode IN clause.
+                $valid_cities, // First city IN clause.
+                $valid_cities, // Second city IN clause.
+                $valid_postcodes // Second postcode IN clause.
+            );
 
-            $q = "
-        SELECT txr.*, pc.location_code AS postcode, ct.location_code AS city
-          FROM {$wpdb->mepr_tax_rates} AS txr
-          LEFT JOIN {$wpdb->mepr_tax_rate_locations} AS pc
+            $found_rates = $wpdb->get_results($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+                "SELECT txr.*, pc.location_code AS postcode, ct.location_code AS city
+          FROM %i AS txr
+          LEFT JOIN %i AS pc
             ON pc.tax_rate_id=txr.id
            AND pc.location_type='postcode'
-          LEFT JOIN {$wpdb->mepr_tax_rate_locations} AS ct
+          LEFT JOIN %i AS ct
             ON ct.tax_rate_id=txr.id
            AND ct.location_type='city'
          WHERE txr.tax_country IN ( %s, '' )
            AND txr.tax_state IN ( %s, '' )
            AND txr.tax_class = %s
-           AND (
-             (
-                pc.location_code IN ($postcode_in_clause)
-                AND ct.location_code = %s
+           AND ((
+                pc.location_code IN (" . implode(', ', array_fill(0, count($valid_postcodes), '%s')) . ')
+                AND ct.location_code IN (' . implode(', ', array_fill(0, count($valid_cities), '%s')) . ')
              ) OR (
                 pc.location_code IS NULL
-                AND ct.location_code = %s
+                AND ct.location_code IN (' . implode(', ', array_fill(0, count($valid_cities), '%s')) . ')
              ) OR (
-                pc.location_code IN ($postcode_in_clause)
+                pc.location_code IN (' . implode(', ', array_fill(0, count($valid_postcodes), '%s')) . ')
                 AND ct.location_code IS NULL
              ) OR (
                 pc.location_code IS NULL
                 AND ct.location_code IS NULL
-             )
-           )
-         ORDER BY txr.tax_priority, txr.tax_order";
-
-            // Prepare the parameters array.
-            $prepare_params = array_merge(
-                [
-                    strtoupper($country),
-                    strtoupper($state),
-                    strtolower($tax_class),
-                ],
-                $valid_postcodes, // First set of postcodes for first IN clause.
-                [strtoupper($city)], // First city parameter.
-                [strtoupper($city)], // Second city parameter.
-                $valid_postcodes  // Second set of postcodes for second IN clause.
-            );
-
-            $q = $wpdb->prepare($q, ...$prepare_params); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-
-            $found_rates = $wpdb->get_results($q); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+             ) ) ORDER BY txr.tax_priority, txr.tax_order',
+                ...$prepare_params
+            ));
 
             if (!empty($found_rates)) {
                 $tax_rate = new MeprTaxRate($found_rates[0]->id);
@@ -236,45 +337,74 @@ class MeprTaxRate extends MeprBaseModel
     /**
      * Retrieves all tax rates.
      *
-     * @param string $separator   The separator for concatenating location codes.
-     * @param string $return_type The return type (default: OBJECT).
+     * Location codes are grouped in PHP rather than with GROUP_CONCAT ... SEPARATOR,
+     * which is MySQL only, so any separator works on every database engine.
      *
-     * @return mixed The list of all tax rates.
+     * @param string $separator   The separator for concatenating location codes.
+     * @param string $return_type One of OBJECT (list of objects), OBJECT_K (objects keyed by
+     *                            tax rate ID), ARRAY_A (list of associative arrays) or
+     *                            ARRAY_N (list of numerically indexed arrays).
+     *
+     * @return array The list of all tax rates.
      */
     public static function get_all($separator = ',', $return_type = OBJECT)
     {
         global $wpdb;
 
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $q = $wpdb->prepare(
-            "SELECT txr.*,
-              ( SELECT GROUP_CONCAT(
-                         DISTINCT txrp.location_code
-                         ORDER BY txrp.location_code
-                         SEPARATOR %s
-                       )
-                  FROM {$wpdb->mepr_tax_rate_locations} AS txrp
-                 WHERE txrp.location_type = %s
-                   AND txrp.tax_rate_id=txr.id
-              ) AS postcodes,
-              ( SELECT GROUP_CONCAT(
-                         DISTINCT txrc.location_code
-                         ORDER BY txrc.location_code
-                         SEPARATOR %s
-                       )
-                  FROM {$wpdb->mepr_tax_rate_locations} AS txrc
-                 WHERE txrc.location_type = %s
-                   AND txrc.tax_rate_id=txr.id
-              ) AS cities
-         FROM {$wpdb->mepr_tax_rates} AS txr
-        ORDER BY txr.tax_country, txr.tax_state, postcodes, cities",
-            $separator,
-            'postcode',
-            $separator,
-            'city'
-        ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $tax_rates = (array) $wpdb->get_results($wpdb->prepare('SELECT * FROM %i', $wpdb->mepr_tax_rates), ARRAY_A); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $locations = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+            $wpdb->prepare(
+                'SELECT DISTINCT tax_rate_id, location_type, location_code
+                   FROM %i
+                  WHERE location_type IN (%s, %s)
+                  ORDER BY location_code',
+                $wpdb->mepr_tax_rate_locations,
+                'postcode',
+                'city'
+            )
+        );
 
-        return $wpdb->get_results($q, $return_type); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $codes = [];
+        foreach ((array) $locations as $location) {
+            $codes[$location->tax_rate_id][$location->location_type][] = $location->location_code;
+        }
+
+        foreach ($tax_rates as $key => $tax_rate) {
+            $rate_codes = $codes[$tax_rate['id']] ?? [];
+
+            $tax_rates[$key]['postcodes'] = isset($rate_codes['postcode']) ? implode($separator, $rate_codes['postcode']) : null;
+            $tax_rates[$key]['cities']    = isset($rate_codes['city']) ? implode($separator, $rate_codes['city']) : null;
+        }
+
+        usort($tax_rates, function ($a, $b) {
+            foreach (['tax_country', 'tax_state', 'postcodes', 'cities'] as $column) {
+                $order = strcasecmp((string) $a[$column], (string) $b[$column]);
+
+                if ($order !== 0) {
+                    return $order;
+                }
+            }
+
+            return 0;
+        });
+
+        if ($return_type === ARRAY_A) {
+            return $tax_rates;
+        }
+
+        if ($return_type === ARRAY_N) {
+            return array_map('array_values', $tax_rates);
+        }
+
+        $tax_rates = array_map(function ($tax_rate) {
+            return (object) $tax_rate;
+        }, $tax_rates);
+
+        if ($return_type === OBJECT_K) {
+            return array_column($tax_rates, null, 'id');
+        }
+
+        return $tax_rates;
     }
 
     /**
@@ -292,8 +422,11 @@ class MeprTaxRate extends MeprBaseModel
             $obj->destroy();
         }
 
-        // We should prolly clear out all transients here yo!
-        $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name LIKE '%_mepr_tax_rate_id_%'"); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        // Remove the stored transients too, not just invalidate them.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $wpdb->query(
+            $wpdb->prepare('DELETE FROM %i WHERE option_name LIKE %s', $wpdb->options, '%_mepr_tax_rate_id_%')
+        );
     }
 
     /**
@@ -333,6 +466,8 @@ class MeprTaxRate extends MeprBaseModel
                 $this->import_locations($this->id, $location, $vals[$col]);
             }
         }
+
+        self::clear_cache();
 
         return MeprHooks::apply_filters('mepr_tax_rate_store', $this->id, $vals);
     }
@@ -404,7 +539,32 @@ class MeprTaxRate extends MeprBaseModel
         $id      = $this->id;
         $args    = compact('id');
         $this->destroy_locations_by_tax_rate();
-        return MeprHooks::apply_filters('mepr_tax_rate_destroy', $mepr_db->delete_records($mepr_db->tax_rates, $args), $args);
+        $result = $mepr_db->delete_records($mepr_db->tax_rates, $args);
+        self::clear_cache();
+        return MeprHooks::apply_filters('mepr_tax_rate_destroy', $result, $args);
+    }
+
+    /**
+     * Gets the version used in the find_rate() transient keys.
+     *
+     * @return string The cache version.
+     */
+    public static function get_cache_version()
+    {
+        return (string) get_option('mepr_tax_rates_cache_version', '0');
+    }
+
+    /**
+     * Invalidates the cached find_rate() matches so the next lookup reads the current rates.
+     *
+     * Changing the version in the transient key works with persistent object caches too,
+     * where transients aren't stored in the options table.
+     *
+     * @return void
+     */
+    public static function clear_cache()
+    {
+        update_option('mepr_tax_rates_cache_version', uniqid('', true), true);
     }
 
     /**
@@ -420,6 +580,11 @@ class MeprTaxRate extends MeprBaseModel
     {
         $mepr_db = new MeprDb();
         foreach ($locations as $location) {
+            $location = trim((string) $location);
+            // "*" / blank mean "all" — store no location row (NULL join matches any value).
+            if ($location === '' || $location === '*') {
+                continue;
+            }
             $vals = [
                 'location_code' => $location,
                 'location_type' => $type,
@@ -457,16 +622,23 @@ class MeprTaxRate extends MeprBaseModel
 
         foreach ($this->postcodes as $i => $postcode) {
             $postcode = trim(MeprUtils::clean($postcode));
-            if ($postcode !== '*' && !empty($postcode)) {
-                $this->rec->postcodes[$i] = $postcode = MeprUtils::clean(strtoupper($postcode));
+            // "*" / blank = all postcodes; do not persist a location row for them.
+            if ($postcode === '*' || $postcode === '') {
+                unset($this->rec->postcodes[$i]);
+                continue;
             }
+            $this->rec->postcodes[$i] = MeprUtils::clean(strtoupper($postcode));
         }
+        $this->rec->postcodes = array_values($this->rec->postcodes);
 
         foreach ($this->cities as $i => $city) {
             $city = trim(MeprUtils::clean($city));
-            if ($city !== '*' && !empty($city)) {
-                $this->rec->cities[$i] = $city = MeprUtils::clean(strtoupper($city));
+            if ($city === '*' || $city === '') {
+                unset($this->rec->cities[$i]);
+                continue;
             }
+            $this->rec->cities[$i] = MeprUtils::clean(strtoupper($city));
         }
+        $this->rec->cities = array_values($this->rec->cities);
     }
 }

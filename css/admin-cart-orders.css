@@ -1,0 +1,994 @@
+/* Cart Orders Admin Styles — tokens from cart/mepr-cart-tokens.css */
+
+/* Column widths */
+th#col_trans_num,
+.column-col_trans_num {
+    width: 14em;
+}
+
+th#col_customer,
+.column-col_customer {
+    width: 18em;
+}
+
+th#col_items,
+.column-col_items {
+    width: 6em;
+}
+
+th#col_total,
+.column-col_total {
+    width: 8em;
+}
+
+th#col_status,
+.column-col_status {
+    width: 8em;
+}
+
+th#col_gateway,
+.column-col_gateway {
+    width: 10em;
+}
+
+th#col_created_at,
+.column-col_created_at {
+    width: 12em;
+}
+
+/* Status badge base (classes are PHP/JS-driven — never rename) */
+.mepr-order-status {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: var(--mepr-cart-radius-pill);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1.4;
+    text-transform: capitalize;
+    white-space: nowrap;
+}
+
+/* Status colors — full enum: pending, complete, confirmed, refunded, failed, cancelled */
+.mepr-order-status-pending {
+    background-color: var(--mepr-cart-admin-pill-warning-bg);
+    color: var(--mepr-cart-admin-pill-warning-text);
+}
+
+.mepr-order-status-partial {
+    background-color: var(--mepr-cart-admin-pill-warning-bg);
+    color: var(--mepr-cart-admin-pill-warning-text);
+}
+
+.mepr-order-detail-admin-wrap .mepr-line-items-table .mepr-txn-status-badge + .mepr-tooltip {
+    margin-left: 0;
+}
+
+.mepr-order-status-complete {
+    background-color: var(--mepr-cart-badge-success-bg);
+    color: var(--mepr-cart-badge-success-text);
+}
+
+/* A free trial's confirmation row — access granted, nothing charged. */
+.mepr-order-status-confirmed {
+    background-color: var(--mepr-cart-badge-success-bg);
+    color: var(--mepr-cart-badge-success-text);
+}
+
+.mepr-order-status-refunded {
+    background-color: var(--mepr-cart-badge-error-bg);
+    color: var(--mepr-cart-badge-error-text);
+}
+
+.mepr-order-status-failed {
+    background-color: var(--mepr-cart-badge-neutral-bg);
+    color: var(--mepr-cart-badge-neutral-text);
+}
+
+.mepr-order-status-cancelled {
+    background-color: var(--mepr-cart-admin-pill-error-bg);
+    color: var(--mepr-cart-admin-pill-error-text);
+}
+
+/* Filter + search toolbar — uses shared .mepr-search-box (float right, column flex). */
+.mepr-cart-orders-search-box {
+    margin: 0 0 var(--mepr-cart-space-4);
+}
+
+.mepr-cart-orders-search-box .mepr-filter-by,
+.mepr-cart-orders-search-box .mepr-search-fields {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.mepr-cart-orders-search-box .mepr-filter-by label {
+    margin-right: 2px;
+}
+
+.mepr-cart-orders-search-box input[type="search"] {
+    min-width: 280px;
+    max-width: 100%;
+}
+
+.mepr-cart-orders-search-box .mepr-currency-filter-select {
+    vertical-align: middle;
+    max-width: 220px;
+}
+
+/* ============================================================
+   Order Detail Page Layout
+   ============================================================ */
+
+.mepr-order-detail-admin-wrap {
+    font-family: var(--mepr-cart-font-family);
+}
+
+.mepr-order-detail-admin-wrap .wp-heading-inline {
+    display: flex;
+    align-items: center;
+    gap: var(--mepr-cart-space-3);
+    flex-wrap: wrap;
+    color: var(--mepr-cart-color-text);
+}
+
+/* Design shows clean links; WP core underlines them. Restore on hover. */
+.mepr-order-detail-admin-wrap a {
+    text-decoration: none;
+    color: var(--mepr-cart-color-primary);
+}
+
+.mepr-order-detail-admin-wrap a:hover {
+    text-decoration: underline;
+}
+
+/* Button-styled links never underline on hover. */
+.mepr-order-detail-admin-wrap a.page-title-action:hover,
+.mepr-order-detail-admin-wrap a.button:hover {
+    text-decoration: none;
+}
+
+.mepr-order-detail-layout {
+    display: flex;
+    gap: var(--mepr-cart-space-6);
+    margin-top: var(--mepr-cart-space-5);
+    align-items: flex-start;
+}
+
+.mepr-order-detail-main {
+    flex: 0 0 72%;
+    min-width: 0;
+}
+
+.mepr-order-detail-sidebar {
+    flex: 0 0 calc(28% - var(--mepr-cart-space-6));
+    min-width: 0;
+}
+
+/* Postbox → design-system card (16px radius, border, shadow-xs) */
+.mepr-order-postbox {
+    margin-bottom: var(--mepr-cart-space-6);
+    background: var(--mepr-cart-color-surface);
+    border: 1px solid var(--mepr-cart-color-border-subtle);
+    border-radius: var(--mepr-cart-radius-card);
+    box-shadow: var(--mepr-cart-shadow-xs);
+}
+
+/* Card header carrying a right-aligned action (e.g. Refund All) */
+.mepr-order-postbox .hndle.mepr-hndle--with-action {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--mepr-cart-space-4);
+}
+
+.mepr-order-postbox .hndle .mepr-btn-refund-all {
+    display: inline-flex;
+    align-items: center;
+    height: 40px;
+    padding: 0 var(--mepr-cart-space-4);
+    border: 1px solid var(--mepr-cart-color-border);
+    border-radius: var(--mepr-cart-radius-md);
+    background: var(--mepr-cart-color-surface);
+    box-shadow: var(--mepr-cart-shadow-xs);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    color: var(--mepr-cart-color-text);
+}
+
+.mepr-order-postbox .hndle .mepr-btn-refund-all:hover {
+    background: var(--mepr-cart-color-surface-hover);
+}
+
+/* Higher specificity than WP's `.js .postbox .hndle { cursor: move }` —
+   these postboxes are not draggable, so no move cursor. */
+.mepr-order-detail-admin-wrap .mepr-order-postbox .hndle {
+    cursor: default;
+}
+
+.mepr-order-postbox .hndle {
+    cursor: default;
+    font-size: var(--mepr-cart-font-size-lg);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    color: var(--mepr-cart-color-text);
+    margin: 0;
+    padding: var(--mepr-cart-space-6) var(--mepr-cart-space-6) 0;
+    border-bottom: 0;
+    line-height: 1.2;
+}
+
+.mepr-order-postbox .inside {
+    padding: var(--mepr-cart-space-4) var(--mepr-cart-space-6) var(--mepr-cart-space-6);
+    margin: 0;
+}
+
+.mepr-order-postbox .inside > :first-child {
+    margin-top: 0;
+}
+
+.mepr-order-postbox .inside hr {
+    border: 0;
+    border-top: 1px solid var(--mepr-cart-color-border-subtle);
+    margin: var(--mepr-cart-space-4) 0;
+}
+
+/* ============================================================
+   Line Items Table (Figma Table spec)
+   ============================================================ */
+
+/* Horizontal-scroll safety net for mid widths (above the stacking breakpoint)
+   when the column count won't fit the container. */
+.mepr-table-scroll {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.mepr-line-items-table {
+    width: 100%;
+    min-width: 680px; /* keeps columns legible; scrolls below this (see 782px query) */
+    border-collapse: collapse;
+}
+
+.mepr-line-items-table thead th {
+    text-align: start;
+    padding: var(--mepr-cart-space-3) var(--mepr-cart-space-3);
+    background: var(--mepr-cart-color-surface-subtle);
+    border: 0;
+    font-weight: var(--mepr-cart-font-weight-medium);
+    font-size: var(--mepr-cart-font-size-xs);
+    text-transform: uppercase;
+    color: var(--mepr-cart-color-text-muted);
+}
+
+.mepr-line-items-table tbody tr:nth-child(even) {
+    background: transparent;
+}
+
+.mepr-line-items-table tbody td {
+    padding: var(--mepr-cart-space-4) var(--mepr-cart-space-3);
+    vertical-align: middle;
+    border: 0;
+    font-size: var(--mepr-cart-font-size-base);
+    color: var(--mepr-cart-color-text);
+}
+
+/* Row separators (#EFEFEF) between line items — not under the header. */
+.mepr-line-items-table tbody tr + tr td {
+    border-top: 1px solid var(--mepr-cart-color-divider);
+}
+
+/* Product name: brand-blue semibold; txn subtitle small muted (not italic). */
+.mepr-line-items-table tbody td > a:first-child {
+    font-weight: var(--mepr-cart-font-weight-semibold);
+}
+
+.mepr-line-items-table .description {
+    font-size: var(--mepr-cart-font-size-xs);
+    font-style: normal;
+}
+
+/* Txn # subtitle (span.description, may wrap a link) — muted. */
+.mepr-line-items-table span.description,
+.mepr-line-items-table span.description a {
+    color: var(--mepr-cart-color-text-muted);
+    font-weight: var(--mepr-cart-font-weight-regular);
+}
+
+/* "View Subscription" under product — brand-blue semibold; hover/focus only. */
+.mepr-line-items-table a.description {
+    color: var(--mepr-cart-color-primary);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+}
+
+.mepr-line-items-table .mepr-line-view-sub {
+    opacity: 0;
+}
+
+.mepr-line-items-table tbody tr:hover .mepr-line-view-sub,
+.mepr-line-items-table .mepr-line-view-sub:focus {
+    opacity: 1;
+}
+
+.mepr-line-item-actions {
+    white-space: nowrap;
+}
+
+/* Row action buttons — 32px tall, 13px medium. Scoped under the page wrap
+   (3 classes) so they beat WP core's `.wp-core-ui .button` on specificity.
+   Refund = neutral outline (#D4D4D4); Cancel = destructive outline (#D92D20). */
+.mepr-order-detail-admin-wrap .mepr-line-item-actions .button,
+.mepr-order-detail-admin-wrap .mepr-line-item-actions .button-small {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 var(--mepr-cart-space-3);
+    margin-right: var(--mepr-cart-space-2);
+    border: 1px solid var(--mepr-cart-color-border);
+    border-radius: var(--mepr-cart-radius-md);
+    background: var(--mepr-cart-color-surface);
+    box-shadow: none;
+    font-size: var(--mepr-cart-font-size-sm);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1;
+    color: var(--mepr-cart-color-text);
+}
+
+.mepr-order-detail-admin-wrap .mepr-line-item-actions .button:hover {
+    background: var(--mepr-cart-color-surface-hover);
+    color: var(--mepr-cart-color-text);
+}
+
+.mepr-order-detail-admin-wrap .mepr-line-item-actions .button:last-child {
+    margin-right: 0;
+}
+
+.mepr-order-detail-admin-wrap .mepr-line-item-actions .mepr-btn-cancel-item {
+    color: var(--mepr-cart-color-danger);
+    border-color: var(--mepr-cart-color-danger);
+}
+
+.mepr-order-detail-admin-wrap .mepr-line-item-actions .mepr-btn-cancel-item:hover {
+    background: var(--mepr-cart-badge-error-bg);
+    border-color: var(--mepr-cart-color-danger);
+    color: var(--mepr-cart-color-danger);
+}
+
+/* Product type badges (classes from MeprProduct::get_type_badge()) */
+.mepr-type-badge {
+    display: inline-block;
+    padding: 4px var(--mepr-cart-space-2);
+    border-radius: var(--mepr-cart-radius-sm);
+    font-size: var(--mepr-cart-font-size-xs);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1.2;
+    white-space: nowrap;
+}
+
+.mepr-type-badge-membership {
+    background: #eff4ff;
+    color: var(--mepr-cart-color-primary);
+}
+
+.mepr-type-badge-digital {
+    background: #f5f5f5;
+    color: var(--mepr-cart-badge-neutral-text);
+}
+
+.mepr-type-badge-physical {
+    background: var(--mepr-cart-admin-pill-warning-bg);
+    color: var(--mepr-cart-admin-pill-warning-text);
+}
+
+/* ============================================================
+   Order Totals Table
+   ============================================================ */
+
+.mepr-totals-table {
+    width: 100%;
+    max-width: 240px;
+    margin-left: auto;
+    border-collapse: collapse;
+}
+
+.mepr-totals-table th,
+.mepr-totals-table td {
+    padding: 10px 0;
+    border: 0;
+    text-align: start;
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-regular);
+    color: var(--mepr-cart-color-text);
+}
+
+.mepr-totals-table td {
+    text-align: end;
+}
+
+/* Divider above the Total row and everything after it (Amount Paid/Refunded). */
+.mepr-totals-total th,
+.mepr-totals-total td,
+.mepr-totals-total ~ tr th,
+.mepr-totals-total ~ tr td {
+    border-top: 1px solid var(--mepr-cart-color-divider);
+}
+
+.mepr-totals-total th {
+    font-weight: var(--mepr-cart-font-weight-semibold);
+}
+
+.mepr-totals-total td {
+    font-weight: var(--mepr-cart-font-weight-bold);
+}
+
+.mepr-totals-refunded th,
+.mepr-totals-refunded td {
+    color: var(--mepr-cart-color-error);
+}
+
+/* ============================================================
+   Order Summary Sidebar Table
+   ============================================================ */
+
+.mepr-summary-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.mepr-summary-table th,
+.mepr-summary-table td {
+    padding: var(--mepr-cart-space-2) 0;
+    border: 0;
+    vertical-align: top;
+    font-size: var(--mepr-cart-font-size-md);
+    line-height: var(--mepr-cart-line-height);
+}
+
+.mepr-summary-table th {
+    font-weight: var(--mepr-cart-font-weight-regular);
+    color: var(--mepr-cart-color-text-muted);
+    width: 45%;
+    padding-right: var(--mepr-cart-space-2);
+    text-align: start;
+}
+
+.mepr-summary-table td {
+    text-align: end;
+    color: var(--mepr-cart-color-text);
+}
+
+/* ============================================================
+   Customer Info
+   ============================================================ */
+
+.mepr-customer-name {
+    font-size: var(--mepr-cart-font-size-md);
+    margin: 0 0 var(--mepr-cart-space-1);
+}
+
+.mepr-customer-name a {
+    color: var(--mepr-cart-color-primary);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    text-decoration: none;
+}
+
+.mepr-customer-email {
+    margin: 0;
+    font-size: var(--mepr-cart-font-size-md);
+}
+
+.mepr-customer-email a {
+    color: var(--mepr-cart-color-primary);
+    text-decoration: none;
+}
+
+.mepr-address {
+    font-style: normal;
+    line-height: 1.6;
+    font-size: var(--mepr-cart-font-size-md);
+    color: var(--mepr-cart-color-text);
+}
+
+.mepr-order-postbox h4 {
+    margin: var(--mepr-cart-space-4) 0 var(--mepr-cart-space-2);
+    font-size: var(--mepr-cart-font-size-xs);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--mepr-cart-color-text-muted);
+}
+
+/* ============================================================
+   Order Notes
+   ============================================================ */
+
+.mepr-notes-add-form {
+    margin-bottom: var(--mepr-cart-space-5);
+    padding-bottom: var(--mepr-cart-space-4);
+    border-bottom: 1px solid var(--mepr-cart-color-border-subtle);
+}
+
+.mepr-notes-add-form textarea {
+    width: 100%;
+    box-sizing: border-box;
+    margin-bottom: var(--mepr-cart-space-2);
+    resize: vertical;
+    padding: var(--mepr-cart-space-2) var(--mepr-cart-space-3);
+    border: 1px solid var(--mepr-cart-color-border);
+    border-radius: var(--mepr-cart-radius-md);
+    box-shadow: var(--mepr-cart-shadow-xs);
+    color: var(--mepr-cart-color-text);
+}
+
+.mepr-notes-add-form textarea:focus {
+    outline: none;
+    border-color: var(--mepr-cart-color-primary);
+    box-shadow: var(--mepr-cart-focus-ring);
+}
+
+.mepr-notes-add-form .mepr-notes-add-row {
+    display: flex;
+    align-items: center;
+    gap: var(--mepr-cart-space-3);
+}
+
+.mepr-notes-timeline {
+    /* Note card colors from Figma (scoped; close badge tokens differ slightly) */
+    --mepr-note-bg-customer: #f0fcf5;
+    --mepr-note-bg-admin: #eff4ff;
+    --mepr-note-color-message: #171717;
+    --mepr-note-font-size-label: 0.6875rem; /* 11px */
+
+    display: flex;
+    flex-direction: column;
+    gap: var(--mepr-cart-space-3);
+}
+
+.mepr-note-item {
+    border-radius: var(--mepr-cart-radius-md);
+    padding: 9px var(--mepr-cart-space-4) var(--mepr-cart-space-3);
+    border-left: 3px solid transparent;
+    box-sizing: border-box;
+}
+
+.mepr-note-item--system {
+    background: var(--mepr-cart-color-surface-subtle); /* #FAFAFA */
+    border-left-color: var(--mepr-cart-color-primary); /* #06429E */
+}
+
+.mepr-note-item--admin {
+    background: var(--mepr-note-bg-admin); /* #EFF4FF */
+    border-left-color: var(--mepr-cart-color-primary); /* #06429E */
+}
+
+.mepr-note-item--customer {
+    background: var(--mepr-note-bg-customer); /* #F0FCF5 */
+    border-left-color: var(--mepr-cart-color-success); /* #16A34A */
+}
+
+.mepr-note-item__header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: var(--mepr-cart-space-3);
+    margin-bottom: var(--mepr-cart-space-1);
+}
+
+.mepr-note-item__type {
+    font-size: var(--mepr-note-font-size-label);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1.4;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--mepr-cart-color-text-muted); /* system default #737373 */
+}
+
+.mepr-note-item--admin .mepr-note-item__type {
+    color: var(--mepr-cart-color-primary); /* #06429E */
+}
+
+.mepr-note-item--customer .mepr-note-item__type {
+    color: var(--mepr-cart-color-success); /* #16A34A */
+}
+
+.mepr-note-item__date {
+    flex-shrink: 0;
+    font-size: var(--mepr-cart-font-size-xs); /* 12px */
+    color: var(--mepr-cart-color-text-muted); /* #737373 */
+}
+
+.mepr-note-item__message {
+    margin: 0;
+    font-size: var(--mepr-cart-font-size-base); /* 14px */
+    line-height: var(--mepr-cart-line-height);
+    color: var(--mepr-note-color-message); /* #171717 */
+    word-break: break-word;
+}
+
+.mepr-notes-empty {
+    color: var(--mepr-cart-color-text-muted);
+    font-style: italic;
+    font-size: var(--mepr-cart-font-size-sm);
+    text-align: center;
+    padding: var(--mepr-cart-space-4) 0;
+}
+
+/* ============================================================
+   Inline action forms (refund/cancel)
+   ============================================================ */
+
+.mepr-inline-action-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    padding: 6px 0;
+}
+
+.mepr-inline-action-form label {
+    display: flex;
+    align-items: center;
+    gap: var(--mepr-cart-space-1);
+    font-size: var(--mepr-cart-font-size-xs);
+}
+
+.mepr-item-action-status {
+    font-size: var(--mepr-cart-font-size-xs);
+    color: var(--mepr-cart-color-text-muted);
+    font-style: italic;
+}
+
+.mepr-order-bulk-actions {
+    margin: 0 0 var(--mepr-cart-space-3);
+    text-align: right;
+}
+
+/* ============================================================
+   Buttons (scoped overrides — WP .button/.page-title-action
+   markup stays; design-system look via tokens)
+   ============================================================ */
+
+.mepr-order-detail-admin-wrap .page-title-action,
+.mepr-order-detail-admin-wrap .button {
+    border-radius: var(--mepr-cart-radius-md);
+    border: 1px solid var(--mepr-cart-color-border);
+    background: var(--mepr-cart-color-surface);
+    box-shadow: var(--mepr-cart-shadow-xs);
+    color: var(--mepr-cart-color-text-secondary);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    transition: background-color var(--mepr-cart-transition),
+        border-color var(--mepr-cart-transition),
+        color var(--mepr-cart-transition);
+}
+
+.mepr-order-detail-admin-wrap .page-title-action:hover,
+.mepr-order-detail-admin-wrap .button:hover {
+    background: var(--mepr-cart-color-surface-hover);
+    border-color: var(--mepr-cart-color-border);
+    color: var(--mepr-cart-color-text);
+}
+
+.mepr-order-detail-admin-wrap .button-primary {
+    background: var(--mepr-cart-color-primary);
+    border-color: var(--mepr-cart-color-primary);
+    color: var(--mepr-cart-color-on-primary);
+}
+
+.mepr-order-detail-admin-wrap .button-primary:hover {
+    background: var(--mepr-cart-color-primary-hover);
+    border-color: var(--mepr-cart-color-primary-hover);
+    color: var(--mepr-cart-color-on-primary);
+}
+
+/* Destructive-outline: header Cancel Order (row Cancel handled in the
+   line-item actions block with the #D92D20 danger token). */
+.mepr-order-detail-admin-wrap .mepr-btn-cancel-order {
+    color: var(--mepr-cart-color-danger);
+    border-color: var(--mepr-cart-color-danger);
+}
+
+.mepr-order-detail-admin-wrap .mepr-btn-cancel-order:hover {
+    background: var(--mepr-cart-badge-error-bg);
+    border-color: var(--mepr-cart-color-danger);
+    color: var(--mepr-cart-color-danger);
+}
+
+/* ============================================================
+   Responsive — stack to single column below 1024px
+   ============================================================ */
+
+@media screen and (max-width: 1024px) {
+    .mepr-order-detail-layout {
+        flex-direction: column;
+    }
+
+    .mepr-order-detail-main,
+    .mepr-order-detail-sidebar {
+        flex: 1 1 100%;
+        width: 100%;
+    }
+
+    .mepr-totals-table {
+        max-width: 100%;
+    }
+}
+
+/* Order Items → stacked cards on mobile (WP admin breakpoint 782px).
+   Each row becomes a card; each cell shows its data-label. */
+@media screen and (max-width: 782px) {
+    .mepr-line-items-table thead {
+        /* visually hidden but kept for a11y */
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    .mepr-line-items-table,
+    .mepr-line-items-table tbody,
+    .mepr-line-items-table tr,
+    .mepr-line-items-table td {
+        display: block;
+        width: 100%;
+    }
+
+    /* Stacked mode owns the width — drop the desktop min-width so it never
+       triggers horizontal scroll on phones. */
+    .mepr-line-items-table {
+        min-width: 0;
+    }
+
+    .mepr-line-items-table tbody tr {
+        padding: var(--mepr-cart-space-4) 0;
+    }
+
+    .mepr-line-items-table tbody tr + tr td {
+        border-top: 0;
+    }
+
+    .mepr-line-items-table tbody td {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--mepr-cart-space-4);
+        padding: var(--mepr-cart-space-1) 0;
+        text-align: end;
+    }
+
+    /* Cell label from data-label */
+    .mepr-line-items-table tbody td::before {
+        content: attr(data-label);
+        font-size: var(--mepr-cart-font-size-xs);
+        font-weight: var(--mepr-cart-font-weight-medium);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--mepr-cart-color-text-muted);
+        text-align: start;
+    }
+
+    /* Product cell = card title (first cell has no data-label) */
+    .mepr-line-items-table tbody td:first-child {
+        display: block;
+        margin-bottom: var(--mepr-cart-space-2);
+        text-align: start;
+    }
+
+    .mepr-line-items-table tbody td:first-child::before {
+        content: none;
+    }
+
+    /* Actions align right, wrap as needed */
+    .mepr-line-item-actions {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }
+}
+
+/* Payment Intents cross-links */
+.mepr-stripe-link {
+    margin-left: var(--mepr-cart-space-2);
+    font-size: var(--mepr-cart-font-size-xs);
+    text-decoration: none;
+    color: var(--mepr-cart-color-primary);
+}
+/* Payment Intents / Stripe refs — one row per ref: label · id chip · link. */
+.mepr-pi-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.mepr-pi-table th,
+.mepr-pi-table td {
+    padding: var(--mepr-cart-space-2) 0;
+    border: 0;
+    text-align: start;
+    vertical-align: middle;
+}
+
+.mepr-pi-table th {
+    width: 160px;
+    font-size: var(--mepr-cart-font-size-md);
+    font-weight: var(--mepr-cart-font-weight-regular);
+    color: var(--mepr-cart-color-text);
+}
+
+.mepr-pi-table td {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--mepr-cart-space-5);
+}
+
+.mepr-pi-table code {
+    font-size: var(--mepr-cart-font-size-base);
+    background: var(--mepr-cart-neutral-100);
+    padding: 6px var(--mepr-cart-space-3);
+    border-radius: var(--mepr-cart-radius-md);
+    color: var(--mepr-cart-color-text-secondary);
+    word-break: break-all;
+}
+
+.mepr-pi-table .mepr-stripe-link {
+    margin-left: 0;
+    font-size: var(--mepr-cart-font-size-md);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    white-space: nowrap;
+}
+
+/* -------------------------------------------------------------------------
+   Refund/Cancel modal (Figma Modal/Shell)
+   ------------------------------------------------------------------------- */
+.mepr-order-modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: var(--mepr-cart-color-overlay);
+    z-index: 100000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.mepr-order-modal {
+    position: relative;
+    background: var(--mepr-cart-color-surface);
+    border-radius: var(--mepr-cart-radius-lg);
+    box-shadow: var(--mepr-cart-shadow-lg);
+    width: 400px;
+    max-width: 95vw;
+    padding: var(--mepr-cart-space-6);
+    font-family: var(--mepr-cart-font-family);
+}
+
+/* Position only — chip look comes from .mepr-ds-modal__close (design system). */
+.mepr-order-modal__close {
+    position: absolute;
+    top: var(--mepr-cart-space-4);
+    right: var(--mepr-cart-space-4);
+    z-index: 1;
+}
+
+.mepr-order-modal__title {
+    font-size: var(--mepr-cart-font-size-lg);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    margin: 0 0 var(--mepr-cart-space-4);
+    padding-right: 40px; /* clear the 32px close chip */
+    color: var(--mepr-cart-color-text);
+}
+
+.mepr-order-modal__body {
+    font-size: var(--mepr-cart-font-size-base);
+    line-height: var(--mepr-cart-line-height);
+    color: var(--mepr-cart-color-text-secondary);
+    margin: 0 0 var(--mepr-cart-space-4);
+}
+
+.mepr-order-modal__field {
+    margin-bottom: var(--mepr-cart-space-3);
+}
+
+.mepr-order-modal__field label {
+    display: block;
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    margin-bottom: 6px;
+    color: var(--mepr-cart-color-text-secondary);
+}
+
+.mepr-order-modal__field input[type="number"],
+.mepr-order-modal__field input[type="text"],
+.mepr-order-modal__field select,
+.mepr-order-modal__field .mepr-cancel-reason-select {
+    width: 100%;
+    max-width: 100%; /* override WP admin forms.css max-width cap */
+    height: 40px;
+    margin: 0;
+    box-sizing: border-box;
+    padding: var(--mepr-cart-space-2) var(--mepr-cart-space-3);
+    border: 1px solid var(--mepr-cart-color-border);
+    border-radius: var(--mepr-cart-radius-md);
+    box-shadow: var(--mepr-cart-shadow-xs);
+    font-size: var(--mepr-cart-font-size-md);
+    line-height: 24px;
+    color: var(--mepr-cart-color-text);
+    background-color: var(--mepr-cart-color-surface);
+}
+
+.mepr-order-modal__field input:focus,
+.mepr-order-modal__field select:focus {
+    outline: none;
+    border-color: var(--mepr-cart-color-primary);
+    box-shadow: var(--mepr-cart-focus-ring);
+}
+
+.mepr-order-modal__error {
+    margin: 0 0 var(--mepr-cart-space-4);
+    padding: var(--mepr-cart-space-3) var(--mepr-cart-space-4);
+    background: var(--mepr-cart-badge-error-bg);
+    border: 1px solid var(--mepr-cart-badge-error-border);
+    border-radius: var(--mepr-cart-radius-md);
+    font-size: var(--mepr-cart-font-size-base);
+    line-height: var(--mepr-cart-line-height);
+    color: var(--mepr-cart-badge-error-text);
+}
+
+.mepr-order-modal__actions {
+    display: flex;
+    gap: var(--mepr-cart-space-3);
+    margin-top: var(--mepr-cart-space-6);
+    justify-content: flex-end;
+}
+
+/* Modal renders on <body> (outside the page wrap) — style its WP buttons here */
+.mepr-order-modal .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    padding: 10px var(--mepr-cart-space-5);
+    border-radius: var(--mepr-cart-radius-md);
+    border: 1px solid var(--mepr-cart-color-border);
+    background: var(--mepr-cart-color-surface);
+    box-shadow: var(--mepr-cart-shadow-xs);
+    color: var(--mepr-cart-color-text-secondary);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    line-height: 1;
+    transition: background-color var(--mepr-cart-transition),
+        border-color var(--mepr-cart-transition),
+        color var(--mepr-cart-transition);
+}
+
+.mepr-order-modal .button:hover {
+    background: var(--mepr-cart-color-surface-hover);
+    color: var(--mepr-cart-color-text);
+}
+
+.mepr-order-modal .button-primary {
+    background: var(--mepr-cart-color-primary);
+    border-color: var(--mepr-cart-color-primary);
+    color: var(--mepr-cart-color-on-primary);
+}
+
+.mepr-order-modal .button-primary:hover {
+    background: var(--mepr-cart-color-primary-hover);
+    border-color: var(--mepr-cart-color-primary-hover);
+    color: var(--mepr-cart-color-on-primary);
+}
+
+/* Destructive confirm (cancel flows) — the JS adds
+   .mepr-order-modal--destructive on the modal overlay. Covers both the
+   shared-modal Confirm and the multi-step flow's Next/Confirm button. */
+.mepr-order-modal--destructive .button-primary {
+    background: var(--mepr-cart-color-error);
+    border-color: var(--mepr-cart-color-error);
+}
+
+.mepr-order-modal--destructive .button-primary:hover {
+    background: var(--mepr-cart-color-error-hover);
+    border-color: var(--mepr-cart-color-error-hover);
+}

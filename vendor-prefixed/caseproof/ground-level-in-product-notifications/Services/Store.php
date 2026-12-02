@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace MemberPress\GroundLevel\InProductNotifications\Services;
 
-use MemberPress\GroundLevel\Container\Service;
 use MemberPress\GroundLevel\InProductNotifications\Models\Notification;
 use MemberPress\GroundLevel\Support\Time;
 use InvalidArgumentException;
 
-class Store extends Service
+/**
+ * Store service for managing IPN notification data.
+ */
+class Store
 {
     /**
      * Filter for unread notifications.
@@ -30,14 +32,24 @@ class Store extends Service
      *
      * @var array
      */
-    protected array $data;
+    protected array $data = [];
+
+    /**
+     * Constructor.
+     *
+     * @param \MemberPress\GroundLevel\InProductNotifications\Util $util The IPN utility service.
+     */
+    public function __construct(\MemberPress\GroundLevel\InProductNotifications\Util $util)
+    {
+        $this->key = $util->prefixId('store');
+    }
 
     /**
      * Adds a notification to the store.
      *
      * @param  array   $raw        The raw notification data.
      * @param  boolean $withLastId If true, set the last notification ID.
-     * @return \MemberPress\GroundLevel\InProductNotifications\Services\Store
+     * @return self
      */
     public function add(array $raw, bool $withLastId = false): self
     {
@@ -52,7 +64,7 @@ class Store extends Service
     /**
      * Clear all stored data.
      *
-     * @return \MemberPress\GroundLevel\InProductNotifications\Services\Store
+     * @return self
      */
     public function clear(): self
     {
@@ -64,7 +76,7 @@ class Store extends Service
      * Delete a notification from the store.
      *
      * @param  string $id The notification ID.
-     * @return \MemberPress\GroundLevel\InProductNotifications\Services\Store
+     * @return self
      */
     public function delete(string $id): self
     {
@@ -76,7 +88,7 @@ class Store extends Service
      * Retrieves stored data from the database.
      *
      * @param  boolean $force If true, force a fetch from the database.
-     * @return \MemberPress\GroundLevel\InProductNotifications\Services\Store
+     * @return self
      */
     public function fetch(bool $force = false): self
     {
@@ -92,7 +104,7 @@ class Store extends Service
      *
      * @param  string $id      The notification ID.
      * @param  string $context The notification context.
-     * @return \MemberPress\GroundLevel\InProductNotifications\Models\Notification|null
+     * @return Notification|null
      */
     public function get(string $id, string $context = Notification::CONTEXT_DISPLAY): ?Notification
     {
@@ -125,7 +137,7 @@ class Store extends Service
      * Mark a notification as read.
      *
      * @param  string $id The notification ID.
-     * @return \MemberPress\GroundLevel\InProductNotifications\Services\Store
+     * @return self
      */
     public function markRead(string $id): self
     {
@@ -194,7 +206,7 @@ class Store extends Service
     /**
      * Persist data to the database.
      *
-     * @return \MemberPress\GroundLevel\InProductNotifications\Services\Store
+     * @return self
      */
     public function persist(): self
     {
@@ -203,20 +215,10 @@ class Store extends Service
     }
 
     /**
-     * Sets the option key/name where notification data will be stored.
-     *
-     * @param string $key The option key/name.
-     */
-    public function setKey(string $key): void
-    {
-        $this->key = $key;
-    }
-
-    /**
      * Sets the last notification ID.
      *
      * @param  string $id The notification ID.
-     * @return \MemberPress\GroundLevel\InProductNotifications\Services\Store
+     * @return self
      */
     public function setLastId(string $id): self
     {

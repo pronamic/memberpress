@@ -36,6 +36,8 @@ class MeprApiCtrl extends MeprBaseCtrl
         $struct['transactions'] = [];
         $struct['timestamp']    = gmdate('Y-m-d H:i:s');
 
+        unset($struct['user']['user_pass'], $struct['user']['user_activation_key']); // Never export credentials.
+
         foreach ($txns as $txn) {
             $txn_struct = (array)$txn->rec;
             unset($txn_struct['response']); // Exclude for security.
@@ -44,11 +46,13 @@ class MeprApiCtrl extends MeprBaseCtrl
             $struct['transactions'][] = $txn_struct;
         }
 
-        if (!isset($_REQUEST['fmt']) or $_REQUEST['fmt'] === 'json') {
+        $format = MeprAppCtrl::get_param('fmt', 'json');
+
+        if ($format === 'json') {
             $this->render_json($struct, $filename);
-        } elseif ($_REQUEST['fmt'] === 'xml') {
+        } elseif ($format === 'xml') {
             $this->render_xml($struct, $filename);
-        } elseif ($_REQUEST['fmt'] === 'csv') {
+        } elseif ($format === 'csv') {
             $csv_struct = [];
 
             if (empty($txns)) {
@@ -90,8 +94,19 @@ class MeprApiCtrl extends MeprBaseCtrl
         if (!isset($_SERVER['PHP_AUTH_USER'])) {
             $this->unauthorized(__('No credentials have been provided.', 'memberpress'));
         } else {
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-            $user = wp_authenticate($_SERVER['PHP_AUTH_USER'] ?? '', $_SERVER['PHP_AUTH_PW'] ?? '');
+            $username = sanitize_user(wp_unslash($_SERVER['PHP_AUTH_USER'] ?? ''));
+
+            /*
+             * The password is unslashed but deliberately not sanitized. Any
+             * character is valid in a password, so filtering it here would
+             * reject legitimate credentials. wp_authenticate() hashes the value
+             * and never stores or echoes it.
+             */
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- password is not sanitized.
+            $password = wp_unslash($_SERVER['PHP_AUTH_PW'] ?? '');
+
+            // Goes through core's authenticate filters and wp_login_failed so login-limit plugins can throttle it.
+            $user = wp_authenticate($username, $password);
 
             if (is_wp_error($user)) {
                 $this->unauthorized($user->get_error_message());
@@ -138,7 +153,7 @@ class MeprApiCtrl extends MeprBaseCtrl
             header("Content-Disposition: attachment; filename=\"{$filename}.json\"");
         }
 
-        die(json_encode($struct));
+        die(wp_json_encode($struct));
     }
 
     /**
@@ -156,7 +171,7 @@ class MeprApiCtrl extends MeprBaseCtrl
             header("Content-Disposition: attachment; filename=\"{$filename}.xml\"");
         }
 
-        die($this->to_xml($struct)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        die($this->to_xml($struct)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML document, node values are escaped for XML in to_xml().
     }
 
     /**
@@ -178,7 +193,7 @@ class MeprApiCtrl extends MeprBaseCtrl
 
         header('Content-Type: text/plain');
 
-        die($this->to_csv($struct)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        die($this->to_csv($struct)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Plain text CSV; to_csv() encloses fields that contain the delimiter, a quote or whitespace and doubles quotes.
     }
 
     /**
@@ -222,7 +237,7 @@ class MeprApiCtrl extends MeprBaseCtrl
                 $this->to_xml($value, $root_node_name, $node, $key);
             } else {
                 // Add single node.
-                $value = htmlentities($value);
+                $value = htmlspecialchars((string) $value, ENT_XML1 | ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
                 $xml->addChild($key, $value);
             }
         }
@@ -272,7 +287,7 @@ class MeprApiCtrl extends MeprBaseCtrl
             }
 
             $csv .= implode($delimiter, $output) . "\n";
-            $line_num++;
+            ++$line_num;
         }
 
         return $csv;
@@ -307,6 +322,6 @@ class MeprApiCtrl extends MeprBaseCtrl
      */
     protected function is_debug()
     {
-        return (isset($_REQUEST['debug']) and (int)$_REQUEST['debug'] = 1);
+        return MeprAppCtrl::get_param('debug', null) !== null;
     }
 }

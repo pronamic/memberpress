@@ -1,11 +1,32 @@
 <?php
 
+use MemberPress\GroundLevel\Container\Concerns\InjectsDependencies;
+use MemberPress\GroundLevel\Mothership\AbstractPluginConnection;
+use MemberPress\GroundLevel\Mothership\Manager\LicenseManager;
+use MemberPress\GroundLevel\Mothership\Transients\ActivationTransient;
+use MemberPress\GroundLevel\Support\Result;
+
 if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
+/**
+ * Options controller.
+ *
+ * @property MemberPress\GroundLevel\Mothership\Manager\LicenseManager $license_manager
+ */
 class MeprOptionsCtrl extends MeprBaseCtrl
 {
+    use InjectsDependencies;
+
+    /**
+     * Defines dependencies to be injected.
+     */
+    protected function inject(): array
+    {
+        return ['license_manager' => LicenseManager::class];
+    }
+
     /**
      * Load hooks for various AJAX actions and admin scripts.
      *
@@ -13,15 +34,83 @@ class MeprOptionsCtrl extends MeprBaseCtrl
      */
     public function load_hooks()
     {
-        add_action('wp_ajax_mepr_activate_license', 'MeprOptionsCtrl::ajax_activate_license');
-        add_action('wp_ajax_mepr_deactivate_license', 'MeprOptionsCtrl::ajax_deactivate_license');
-        add_action('wp_ajax_mepr_install_license_edition', 'MeprOptionsCtrl::ajax_install_license_edition');
         add_action('wp_ajax_mepr_gateway_form', 'MeprOptionsCtrl::gateway_form');
         add_action('admin_enqueue_scripts', 'MeprOptionsCtrl::enqueue_scripts');
-        add_action('admin_print_footer_scripts', 'MeprOptionsCtrl::enqueue_footer_scripts');
         add_action('admin_notices', 'MeprOptionsCtrl::maybe_show_stripe_checkout_warning');
+        add_action('admin_notices', 'MeprCartNoticesHelper::maybe_show_cart_notices');
         add_action('wp_ajax_mepr_validate_stripe_payment_method_types', 'MeprOptionsCtrl::validate_stripe_payment_method_types');
         add_action('wp_ajax_mepr_activate_stripe_payment_method', 'MeprOptionsCtrl::activate_stripe_payment_method');
+        // Multi-currency surfaces are cart-only; register them only when the cart is enabled.
+        if (MeprOptions::cart_enabled()) {
+            add_action('wp_ajax_mepr_refresh_exchange_rates', 'MeprOptionsCtrl::ajax_refresh_exchange_rates');
+
+            // Schedule daily exchange rate refresh cron.
+            MeprUtils::schedule_event_on_init(time(), 'daily', 'mepr_daily_exchange_rate_refresh');
+            add_action('mepr_daily_exchange_rate_refresh', 'MeprOptionsCtrl::cron_refresh_exchange_rates');
+
+            // Add "Currencies" tab to product options meta box.
+            add_action('mepr_product_options_tabs', 'MeprOptionsCtrl::currencies_product_tab');
+            add_action('mepr_product_options_pages', 'MeprOptionsCtrl::currencies_product_tab_content');
+        }
+
+        /*
+         * Licensing surfaces only exist where the Mothership package does.
+         * Both the AJAX edition installer and the activation/deactivation
+         * handlers resolve LicenseManager from the container, so both are
+         * registered together behind the same guard.
+         */
+        if (class_exists(LicenseManager::class)) {
+            add_action('wp_ajax_mepr_install_license_edition', 'MeprOptionsCtrl::ajax_install_license_edition');
+
+            // Hook license activation/deactivation handlers.
+            add_action('admin_init', [$this->license_manager, 'controller']);
+        }
+    }
+
+    /**
+     * Output the Currencies tab link in the product options meta box.
+     *
+     * Only shown when secondary currencies are enabled.
+     *
+     * @param  MeprProduct $product The current product.
+     * @return void
+     */
+    public static function currencies_product_tab($product)
+    {
+        $enabled   = MeprCurrencyService::get_enabled_currencies();
+        $primary   = MeprOptions::fetch()->currency_code;
+        $secondary = array_filter($enabled, function ($c) use ($primary) {
+            return $c !== $primary;
+        });
+
+        if (!empty($secondary)) :
+            ?>
+            <a class="nav-tab main-nav-tab" href="#" id="currencies"><?php esc_html_e('Currencies', 'memberpress'); ?></a>
+            <?php
+        endif;
+    }
+
+    /**
+     * Output the Currencies tab content in the product options meta box.
+     *
+     * @param  MeprProduct $product The current product.
+     * @return void
+     */
+    public static function currencies_product_tab_content($product)
+    {
+        $enabled   = MeprCurrencyService::get_enabled_currencies();
+        $primary   = MeprOptions::fetch()->currency_code;
+        $secondary = array_filter($enabled, function ($c) use ($primary) {
+            return $c !== $primary;
+        });
+
+        if (!empty($secondary)) :
+            ?>
+            <div class="product_options_page currencies">
+                <?php MeprView::render('/admin/products/currencies', get_defined_vars()); ?>
+            </div>
+            <?php
+        endif;
     }
 
     /**
@@ -31,7 +120,7 @@ class MeprOptionsCtrl extends MeprBaseCtrl
      */
     public static function maybe_show_stripe_checkout_warning()
     {
-        if (MeprUtils::is_get_request() && isset($_GET['page']) && $_GET['page'] === 'memberpress-options') {
+        if (MeprUtils::is_get_request() && MeprAppCtrl::get_param('page') === 'memberpress-options') {
             $mepr_options = MeprOptions::fetch();
 
             foreach ($mepr_options->integrations as $integration) {
@@ -53,15 +142,7 @@ class MeprOptionsCtrl extends MeprBaseCtrl
         $action = (isset($_REQUEST['action']) ? sanitize_text_field(wp_unslash($_REQUEST['action'])) : '');
 
         if (MeprUtils::is_post_request() && $action === 'process-form') {
-            check_admin_referer('mepr_update_options', 'mepr_options_nonce');
             return self::process_form();
-        } elseif (
-            $action === 'queue' &&
-            isset($_REQUEST['_wpnonce']) &&
-            class_exists('MeprUpdateCtrl') &&
-            wp_verify_nonce(sanitize_text_field(wp_unslash($_REQUEST['_wpnonce'])), 'MeprUpdateCtrl::manually_queue_update')
-        ) {
-            MeprUpdateCtrl::manually_queue_update();
         } elseif ($action === 'upgrade') { // Manually upgrade the database.
             $mepr_app = new MeprAppCtrl();
             try {
@@ -92,20 +173,40 @@ class MeprOptionsCtrl extends MeprBaseCtrl
      */
     public static function display_form($errors = [], $message = '')
     {
-        $mepr_options = MeprOptions::fetch();
-
         if (MeprUtils::is_logged_in_and_an_admin()) {
-            if (class_exists('MeprUpdateCtrl') && !empty($mepr_options->mothership_license)) {
-                $li = get_site_transient('mepr_license_info');
+            $mepr_options = MeprOptions::fetch();
 
-                if ($li === false) {
-                    MeprUpdateCtrl::manually_queue_update();
-                    $li = get_site_transient('mepr_license_info');
-                }
-            }
-
-            MeprView::render('/admin/options/form', get_defined_vars());
+            MeprView::render(
+                '/admin/options/form',
+                array_merge(
+                    compact('errors', 'message', 'mepr_options'),
+                    self::license_view_vars()
+                )
+            );
         }
+    }
+
+    /**
+     * Resolves the Mothership objects the License pane renders with.
+     *
+     * Returns an empty array in a build without the Mothership package, where
+     * the container cannot resolve any of them. The pane that consumes them is
+     * gated on MeprUpdateCtrl, which such a build also drops, so the view
+     * never reads the missing keys.
+     *
+     * @return array The view variables, or an empty array when unavailable.
+     */
+    private static function license_view_vars(): array
+    {
+        if (class_exists(AbstractPluginConnection::class)) {
+            return [
+                'plugin'               => memberpress()->container()->get(AbstractPluginConnection::class),
+                'activation_transient' => memberpress()->container()->get(ActivationTransient::class),
+                'license_manager'      => memberpress()->container()->get(LicenseManager::class),
+            ];
+        }
+
+        return [];
     }
 
     /**
@@ -115,16 +216,37 @@ class MeprOptionsCtrl extends MeprBaseCtrl
      */
     public static function process_form()
     {
+        check_admin_referer('mepr_update_options', 'mepr_options_nonce');
+
         $mepr_options = MeprOptions::fetch();
 
         if (MeprUtils::is_logged_in_and_an_admin()) {
-            $errors = MeprHooks::apply_filters('mepr_validate_options', $mepr_options->validate($_POST, []));
+            $errors  = MeprHooks::apply_filters('mepr_validate_options', $mepr_options->validate($_POST, []));
+            $message = '';
 
             if (empty($errors)) {
                 MeprHooks::do_action('mepr_process_options', $_POST);
                 $settings = MeprHooks::apply_filters('mepr_saved_options', $_POST);
                 $mepr_options->update($settings);
+
+                // Cart enablement toggle — honor the request, but ignore an opt-out that
+                // isn't currently allowed (cart orders exist).
+                $cart_was_enabled           = !empty($mepr_options->cart_enabled);
+                $cart_requested             = isset($_POST[$mepr_options->cart_enabled_str]);
+                $mepr_options->cart_enabled = $cart_requested || !MeprOptions::can_disable_cart();
+
+                // First enable (and later saves while on) create missing Cart/Shop/Checkout pages.
+                if (!empty($mepr_options->cart_enabled)) {
+                    MeprAppHelper::ensure_cart_pages($mepr_options);
+                }
+
                 $mepr_options->store();
+
+                // On opt-out, clear the cart crons; re-enabling self-heals via the controllers' scheduling guards.
+                if ($cart_was_enabled && !$mepr_options->cart_enabled) {
+                    self::clear_cart_crons();
+                    update_option($mepr_options->cart_opted_out_str, 1);
+                }
 
                 // Ensure that the rewrite rules are flushed & in place.
                 MeprUtils::flush_rewrite_rules(); // Don't call this before running ->update() - it borks stuff.
@@ -132,36 +254,13 @@ class MeprOptionsCtrl extends MeprBaseCtrl
                 $message = __('Options saved.', 'memberpress');
             }
 
-            if (class_exists('MeprUpdateCtrl') && !empty($mepr_options->mothership_license)) {
-                $li = get_site_transient('mepr_license_info');
-
-                if ($li === false) {
-                    MeprUpdateCtrl::manually_queue_update();
-                    $li = get_site_transient('mepr_license_info');
-                }
-            }
-
-            MeprView::render('/admin/options/form', get_defined_vars());
-        }
-    }
-
-    /**
-     * Enqueue footer scripts for the admin panel.
-     *
-     * @return void
-     */
-    public static function enqueue_footer_scripts()
-    {
-        global $hook_suffix;
-
-        $mepr_options = MeprOptions::fetch();
-        if ($hook_suffix === 'memberpress_page_memberpress-options' && isset($mepr_options->integrations)) {
-            foreach ($mepr_options->integrations as $integration) {
-                if (isset($integration['gateway']) && $integration['gateway'] === 'MeprPayPalCommerceGateway') {
-                    wp_enqueue_script('paypal-sdk-js', 'https://www.paypal.com/webapps/merchantboarding/js/lib/lightbox/partner.js', [], null, true);
-                    break;
-                }
-            }
+            MeprView::render(
+                '/admin/options/form',
+                array_merge(
+                    compact('errors', 'message', 'mepr_options'),
+                    self::license_view_vars()
+                )
+            );
         }
     }
 
@@ -181,6 +280,19 @@ class MeprOptionsCtrl extends MeprBaseCtrl
             wp_register_style('mepr-clipboardtip-borderless', MEPR_CSS_URL . '/vendor/tooltipster-sideTip-borderless.min.css', ['mepr-clipboardtip'], MEPR_VERSION);
             wp_enqueue_style('mp-options', MEPR_CSS_URL . '/admin-options.css', ['mepr-settings-table-css','mepr-clipboardtip','mepr-clipboardtip-borderless'], MEPR_VERSION);
             wp_enqueue_style('mp-emails', MEPR_CSS_URL . '/admin-emails.css', ['mp-options'], MEPR_VERSION);
+            wp_enqueue_style('mp-checkout-steps', MEPR_CSS_URL . '/admin-checkout-steps.css', ['mp-options'], MEPR_VERSION);
+
+            // Cart tab styling — scoped to the cart sections; loads only when the
+            // cart is on, so it depends on the cart design tokens (registered by
+            // MeprCartCtrl at admin priority 0 whenever the cart is enabled).
+            if (MeprOptions::cart_enabled()) {
+                wp_enqueue_style(
+                    'mp-admin-cart-options',
+                    MEPR_CSS_URL . '/admin-cart-options.css',
+                    ['mp-options', 'mepr-cart-tokens'],
+                    MeprBaseCartCtrl::cart_asset_ver('/admin-cart-options.css')
+                );
+            }
 
             $js_helpers = [
                 'show_fname_lname_id'                   => "#{$mepr_options->show_fname_lname_str}",
@@ -191,35 +303,24 @@ class MeprOptionsCtrl extends MeprBaseCtrl
                 'wpnonce'                               => wp_create_nonce(MEPR_PLUGIN_SLUG),
                 'option_nonce'                          => wp_create_nonce('mepr_gateway_form_nonce'),
                 'tax_nonce'                             => wp_create_nonce('mepr_taxes'),
-                'activate_license_nonce'                => wp_create_nonce('mepr_activate_license'),
-                'activation_error'                      => (
-                    // Translators: %s: error message.
-                    __('An error occurred during activation: %s', 'memberpress')
-                ),
                 'invalid_response'                      => __('Invalid response.', 'memberpress'),
                 'ajax_error'                            => __('Ajax error.', 'memberpress'),
-                'deactivate_license_nonce'              => wp_create_nonce('mepr_deactivate_license'),
-                'deactivate_confirm'                    => sprintf(
-                    // Translators: %s: site domain.
-                    __('Are you sure? MemberPress will not be functional on %s if this License Key is deactivated.', 'memberpress'),
-                    MeprUtils::site_domain()
-                ),
-                'deactivation_error'                    => (
-                    // Translators: %s: error message.
-                    __('An error occurred during deactivation: %s', 'memberpress')
-                ),
                 'install_license_edition_nonce'         => wp_create_nonce('mepr_install_license_edition'),
+                'anti_card_testing_ip_nonce'            => wp_create_nonce('mepr_anti_card_testing_get_ip'),
                 'validate_stripe_payment_methods_nonce' => wp_create_nonce('mepr_validate_stripe_payment_method_types'),
                 'activate_stripe_payment_method_nonce'  => wp_create_nonce('mepr_activate_stripe_payment_method'),
                 'validate_stripe_tax_nonce'             => wp_create_nonce('mepr_validate_stripe_tax'),
+                'validate_stripe_tax_all_nonce'         => wp_create_nonce('mepr_validate_stripe_tax_all_gateways'),
                 'unable_to_verify_stripe_tax'           => __('Unable to verify Stripe Tax status', 'memberpress'),
                 'square_connect_nonce'                  => wp_create_nonce('mepr_square_connect'),
                 'square_disconnect_confirm'             => __('Are you sure you want to disconnect this gateway? Disconnecting this gateway will prevent subscription payments from being recorded and new payments will stop working when the access token expires.', 'memberpress'),
+                'paypal_connect_action_nonce'           => wp_create_nonce('mepr_paypal_connect_action'),
                 'paypal_vaulting_connect_nonce'         => wp_create_nonce('mepr_paypal_vaulting_connect'),
                 'paypal_vaulting_disconnect_confirm'    => __('Are you sure you want to disconnect this gateway? Disconnecting this gateway will prevent subscription payments from being recorded.', 'memberpress'),
                 'custom_fields_row'                     => self::get_custom_fields_row(),
                 'custom_fields_options'                 => self::get_custom_fields_options(),
                 'custom_fields_option_new'              => self::get_custom_fields_option_new(),
+                'cart_enabled'                          => MeprOptions::cart_enabled() ? '1' : '',
             ];
 
             wp_register_script('memberpress-i18n', MEPR_JS_URL . '/i18n.js', ['jquery'], MEPR_VERSION);
@@ -256,6 +357,23 @@ class MeprOptionsCtrl extends MeprBaseCtrl
             ];
             wp_enqueue_script('mepr-emails-js', MEPR_JS_URL . '/admin_emails.js', ['mepr-options-js'], MEPR_VERSION);
             wp_localize_script('mepr-emails-js', 'MeprEmail', $email_locals);
+
+            wp_enqueue_script('mepr-checkout-steps-js', MEPR_JS_URL . '/admin_checkout_steps.js', ['jquery', 'jquery-ui-sortable'], MEPR_VERSION);
+            wp_localize_script('mepr-checkout-steps-js', 'MeprCheckoutSteps', [
+                // Translators: %s: name of the step the field is assigned to.
+                'field_in_label' => __('(in: %s)', 'memberpress'),
+                'field_no_label' => __('another step', 'memberpress'),
+                'field_singular' => __('field', 'memberpress'),
+                'field_plural'   => __('fields', 'memberpress'),
+            ]);
+
+            wp_enqueue_script('mepr-exchange-rates-js', MEPR_JS_URL . '/admin_exchange_rates.js', ['jquery'], MEPR_VERSION);
+            wp_localize_script('mepr-exchange-rates-js', 'MeprExchangeRates', [
+                'refreshing_text' => __('Refreshing...', 'memberpress'),
+                'refresh_text'    => __('Refresh Exchange Rates', 'memberpress'),
+                'refresh_nonce'   => wp_create_nonce('mepr_refresh_exchange_rates'),
+            ]);
+
             MeprHooks::do_action('mepr_options_admin_enqueue_script', $hook);
         }
     }
@@ -267,14 +385,14 @@ class MeprOptionsCtrl extends MeprBaseCtrl
     {
         $row_id = 'ROW_ID';
         $line   =  (object) [
-            'field_key'       => '',
-            'field_name'      => '',
-            'field_type'      => 'text',
-            'default_value'   => '',
-            'show_on_signup'  => false,
-            'show_in_account' => true,
-            'required'        => false,
-            'options'         => [],
+            'field_key'        => '',
+            'field_name'       => '',
+            'field_type'       => 'text',
+            'default_value'    => '',
+            'show_on_signup'   => false,
+            'show_in_account'  => true,
+            'required'         => false,
+            'options'          => [],
         ];
 
         return MeprView::get_string('/admin/options/custom-fields/row', compact('line', 'row_id'));
@@ -317,8 +435,10 @@ class MeprOptionsCtrl extends MeprBaseCtrl
     {
         check_ajax_referer('mepr_gateway_form_nonce', 'option_nonce');
 
-        if (!is_admin()) {
-            die(json_encode(['error' => __('Unauthorized', 'memberpress')]));
+        // Make sure the user is authorized. Note is_admin() is always true on
+        // admin-ajax.php requests, so it is not an authorization check.
+        if (!MeprUtils::is_mepr_admin()) {
+            die(wp_json_encode(['error' => __('Unauthorized', 'memberpress')]));
         }
 
         $mepr_options = MeprOptions::fetch();
@@ -327,7 +447,7 @@ class MeprOptionsCtrl extends MeprBaseCtrl
             $gateways = array_keys(MeprGatewayFactory::all());
 
             if (empty($gateways)) {
-                die(json_encode(['error' => __('No gateways were found', 'memberpress')]));
+                die(wp_json_encode(['error' => __('No gateways were found', 'memberpress')]));
             }
 
             // Artificially set the gateway to the first available.
@@ -342,144 +462,18 @@ class MeprOptionsCtrl extends MeprBaseCtrl
             wp_die(esc_html($e->getMessage()));
         }
 
-        ob_start();
-        MeprView::render('/admin/options/gateway', get_defined_vars());
-        $form = ob_get_clean();
+        // Cart-capable = has a registered cart handler; drives the "Enable for cart" toggle state.
+        $cart_capable = ($obj instanceof MeprBaseRealGateway) && MeprCartPaymentService::is_cart_capable($obj);
 
-        die(json_encode([
+        $view_vars = get_defined_vars();
+        $form      = MeprView::capture(static function () use ($view_vars) {
+            MeprView::render('/admin/options/gateway', $view_vars);
+        });
+
+        die(wp_json_encode([
             'form' => $form,
             'id'   => $obj->id,
         ]));
-    }
-
-    /**
-     * Activate a license via AJAX.
-     *
-     * @return void
-     */
-    public static function ajax_activate_license()
-    {
-        if (!MeprUtils::is_post_request() || !isset($_POST['key']) || !is_string($_POST['key'])) {
-            wp_send_json_error(sprintf(
-                // Translators: %s: error message.
-                __('An error occurred during activation: %s', 'memberpress'),
-                __('Bad request.', 'memberpress')
-            ));
-        }
-
-        if (!MeprUtils::is_logged_in_and_an_admin() || !class_exists('MeprUpdateCtrl')) {
-            wp_send_json_error(__('Sorry, you don\'t have permission to do this.', 'memberpress'));
-        }
-
-        if (!check_ajax_referer('mepr_activate_license', false, false)) {
-            wp_send_json_error(sprintf(
-                // Translators: %s: error message.
-                __('An error occurred during activation: %s', 'memberpress'),
-                __('Security check failed.', 'memberpress')
-            ));
-        }
-
-        $mepr_options = MeprOptions::fetch();
-        $license_key  = sanitize_text_field(wp_unslash($_POST['key']));
-
-        try {
-            $act        = MeprUpdateCtrl::activate_license($license_key);
-            $li         = get_site_transient('mepr_license_info');
-            $onboarding = isset($_POST['onboarding']) && sanitize_text_field(wp_unslash($_POST['onboarding'])) === '1';
-
-            if ($onboarding) {
-                $output = '';
-            } else {
-                $output = sprintf('<div class="notice notice-success inline"><p>%s</p></div>', esc_html($act['message']));
-            }
-
-            if (is_array($li)) {
-                $editions          = MeprUtils::is_incorrect_edition_installed();
-                $automatic_updates = !empty($mepr_options->auto_updates) ? $mepr_options->auto_updates : 'all';
-
-                if (is_array($editions) && $editions['license']['priority'] > $editions['installed']['priority'] && $automatic_updates !== 'none') {
-                    // The installed plugin is a lower edition, try to upgrade to the higher license edition.
-                    if (!empty($li['url']) && MeprUtils::is_url($li['url'])) {
-                        $result = self::install_plugin_silently($li['url'], ['overwrite_package' => true]);
-
-                        if ($result === true) {
-                            MeprHooks::do_action('mepr_plugin_edition_changed');
-                            wp_send_json_success(true);
-                        }
-                    }
-                }
-
-                $output .= MeprView::get_string('/admin/options/active_license', get_defined_vars());
-            } else {
-                $output .= sprintf('<div class="notice notice-warning"><p>%s</p></div>', esc_html__('The license information is not available, try refreshing the page.', 'memberpress'));
-            }
-
-            wp_send_json_success($output);
-        } catch (Exception $e) {
-            wp_send_json_error($e->getMessage());
-        }
-    }
-
-    /**
-     * Deactivate a license via AJAX.
-     *
-     * @return void
-     */
-    public static function ajax_deactivate_license()
-    {
-        if (!MeprUtils::is_post_request()) {
-            wp_send_json_error(sprintf(
-                // Translators: %s: error message.
-                __('An error occurred during deactivation: %s', 'memberpress'),
-                __('Bad request.', 'memberpress')
-            ));
-        }
-
-        if (!MeprUtils::is_logged_in_and_an_admin() || !class_exists('MeprUpdateCtrl')) {
-            wp_send_json_error(__('Sorry, you don\'t have permission to do this.', 'memberpress'));
-        }
-
-        if (!check_ajax_referer('mepr_deactivate_license', false, false)) {
-            wp_send_json_error(sprintf(
-                // Translators: %s: error message.
-                __('An error occurred during deactivation: %s', 'memberpress'),
-                __('Security check failed.', 'memberpress')
-            ));
-        }
-
-        $mepr_options = MeprOptions::fetch();
-        $act          = MeprUpdateCtrl::deactivate_license();
-
-        $output  = sprintf('<div class="notice notice-success"><p>%s</p></div>', esc_html($act['message']));
-        $output .= MeprView::get_string('/admin/options/inactive_license', get_defined_vars());
-
-        wp_send_json_success($output);
-    }
-
-    /**
-     * Silently install a plugin from a given URL.
-     *
-     * @param string $url  The URL of the plugin to install.
-     * @param array  $args Additional arguments for installation.
-     *
-     * @return boolean|WP
-     */
-    public static function install_plugin_silently($url, $args)
-    {
-        require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
-
-        if (!function_exists('request_filesystem_credentials')) {
-            require_once ABSPATH . 'wp-admin/includes/file.php';
-        }
-
-        $skin     = new Automatic_Upgrader_Skin();
-        $upgrader = new Plugin_Upgrader($skin);
-
-        if (!$skin->request_filesystem_credentials(false, WP_PLUGIN_DIR)) {
-            return new WP_Error('no_filesystem_access', __('Failed to get filesystem access', 'memberpress'));
-        }
-
-        return $upgrader->install($url, $args);
     }
 
     /**
@@ -501,22 +495,65 @@ class MeprOptionsCtrl extends MeprBaseCtrl
             wp_send_json_error(__('Security check failed.', 'memberpress'));
         }
 
-        $li = get_site_transient('mepr_license_info');
+        $result = self::maybe_install_correct_edition();
 
-        if (!empty($li) && is_array($li) && !empty($li['url']) && MeprUtils::is_url($li['url'])) {
-            $result = self::install_plugin_silently($li['url'], ['overwrite_package' => true]);
+        if (false === $result) {
+            wp_send_json_success(__('The correct edition for your license is already installed.', 'memberpress'));
+        } elseif ($result->isSuccess()) {
+            wp_send_json_success($result->getMessage());
+        } else {
+            wp_send_json_error($result->getMessage());
+        }
+    }
 
-            if ($result instanceof WP_Error) {
-                wp_send_json_error($result->get_error_message());
-            } elseif ($result === true) {
-                MeprHooks::do_action('mepr_plugin_edition_changed');
-                wp_send_json_success(__('The correct edition of MemberPress has been installed successfully.', 'memberpress'));
-            } else {
-                wp_send_json_error(__('Failed to install the correct edition of MemberPress, please download it from memberpress.com and install it manually.', 'memberpress'));
-            }
+    /**
+     * Install the correct edition.
+     *
+     * @return Result|false
+     */
+    public static function maybe_install_correct_edition()
+    {
+        /*
+         * There is no edition to correct without a license to read it from.
+         * The AJAX route above is only registered where the package exists,
+         * but this is public and static, so it carries its own guard rather
+         * than trusting its one caller.
+         */
+        if (!class_exists(LicenseManager::class)) {
+            return false;
         }
 
-        wp_send_json_error(__('License data not found', 'memberpress'));
+        $plugin          = memberpress()->container()->get(AbstractPluginConnection::class);
+        $license_manager = memberpress()->container()->get(LicenseManager::class);
+        $editions        = $license_manager->isIncorrectEditionInstalled();
+
+        if (false === $editions) {
+            return false;
+        }
+
+        $activation = memberpress()->container()->get(ActivationTransient::class);
+
+        if (empty($activation->downloadUrl)) {
+            return Result::failure(__('License data not found.', 'memberpress'));
+        }
+
+        $result = $license_manager->installPluginSilently($activation->downloadUrl);
+
+        if ($result->isFailure()) {
+            return Result::failure(__('Failed to install the correct edition of MemberPress, please download it from memberpress.com and install it manually.', 'memberpress'));
+        }
+
+        /**
+         * Fires when the currently installed edition is changed.
+         *
+         * @param array $editions {
+         *     @type  object $installed The previously installed edition.
+         *     @type  object $license   The edition associated with the activated license.
+         * }
+         */
+        do_action($plugin->pluginId . '_edition_changed', $editions);
+
+        return Result::success(__('The correct edition of MemberPress has been installed successfully.', 'memberpress'));
     }
 
     /**
@@ -561,7 +598,7 @@ class MeprOptionsCtrl extends MeprBaseCtrl
 
             wp_send_json_success();
         } catch (Exception $e) {
-            wp_send_json_error($e->getMessage());
+            wp_send_json_error(MeprUtils::decode_text($e->getMessage()));
         }
     }
 
@@ -605,7 +642,7 @@ class MeprOptionsCtrl extends MeprBaseCtrl
 
             wp_send_json_success();
         } catch (Exception $e) {
-            wp_send_json_error($e->getMessage());
+            wp_send_json_error(MeprUtils::decode_text($e->getMessage()));
         }
     }
 
@@ -671,7 +708,7 @@ class MeprOptionsCtrl extends MeprBaseCtrl
                     );
                 }
 
-                throw new Exception(esc_html($message));
+                throw new Exception($message); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- remote API text, rendered as text by the settings script.
             }
         }
 
@@ -705,5 +742,166 @@ class MeprOptionsCtrl extends MeprBaseCtrl
     private static function get_site_domain()
     {
         return isset($_SERVER['HTTP_HOST']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_HOST'])) : str_replace(['https://', 'http://'], '', get_site_url());
+    }
+
+    /**
+     * AJAX handler to refresh exchange rates and auto-fill product prices.
+     *
+     * @return void
+     */
+    public static function ajax_refresh_exchange_rates()
+    {
+        check_ajax_referer('mepr_refresh_exchange_rates');
+
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(['message' => __('Unauthorized', 'memberpress')]);
+        }
+
+        $rates = MeprExchangeRateService::fetch_and_cache();
+
+        if (empty($rates)) {
+            wp_send_json_error(['message' => __('Could not fetch exchange rates. Prices are based on last known rates.', 'memberpress')]);
+        }
+
+        update_option('mepr_exchange_rates_last_updated', current_time('mysql'));
+        self::auto_fill_product_prices($rates);
+
+        $date_str = date_i18n(get_option('date_format') . ' ' . get_option('time_format'));
+        $base     = MeprOptions::fetch()->currency_code;
+        $enabled  = MeprCurrencyService::get_enabled_currencies();
+
+        // Build rate summary for enabled currencies only.
+        $rate_details = [];
+        foreach ($enabled as $code) {
+            if ($code === $base || !isset($rates[$code])) {
+                continue;
+            }
+            $rate_details[] = $code . ': ' . number_format((float) $rates[$code], 4);
+        }
+
+        $message = sprintf(
+            // Translators: %1$s: date/time, %2$s: base currency code.
+            __('Rates last updated: %1$s &middot; %2$s base', 'memberpress'),
+            $date_str,
+            $base
+        );
+
+        if (!empty($rate_details)) {
+            $message .= ' &middot; ' . implode(', ', $rate_details);
+        }
+
+        wp_send_json_success([
+            'message' => $message,
+        ]);
+    }
+
+    /**
+     * Cron handler to refresh exchange rates daily.
+     *
+     * @return void
+     */
+    public static function cron_refresh_exchange_rates()
+    {
+        $rates = MeprExchangeRateService::fetch_and_cache();
+
+        if (!empty($rates)) {
+            update_option('mepr_exchange_rates_last_updated', current_time('mysql'));
+            self::auto_fill_product_prices($rates);
+        }
+    }
+
+    /**
+     * Unschedule the cart crons on opt-out and plugin deactivation. Re-enabling reschedules
+     * them via the `!wp_next_scheduled` guards in the cart controllers' load_hooks.
+     *
+     * @return void
+     */
+    public static function clear_cart_crons()
+    {
+        wp_clear_scheduled_hook('mepr_cart_session_cleanup');
+        wp_clear_scheduled_hook('mepr_daily_exchange_rate_refresh');
+    }
+
+    /**
+     * Auto-fill product prices for all enabled secondary currencies.
+     *
+     * Only touches fields with source === 'auto' (or unset). Manual overrides are preserved.
+     *
+     * @param array|null $rates Exchange rates array. If null, fetched from service.
+     *
+     * @return void
+     */
+    public static function auto_fill_product_prices($rates = null)
+    {
+        if (!MeprOptions::cart_enabled()) {
+            return;
+        }
+
+        if ($rates === null) {
+            $rates = MeprExchangeRateService::get_rates();
+        }
+
+        if (empty($rates)) {
+            return;
+        }
+
+        $products = get_posts([
+            'post_type'      => MeprProduct::$cpt,
+            'posts_per_page' => -1,
+            'fields'         => 'ids',
+        ]);
+
+        foreach ($products as $product_id) {
+            self::auto_fill_product_price((int) $product_id, $rates);
+        }
+    }
+
+    /**
+     * Auto-fill one product's secondary-currency price/trial meta; a free primary trial clears the stale one.
+     *
+     * @param integer    $product_id Product post ID.
+     * @param array|null $rates      Exchange rates. Null = load from service.
+     *
+     * @return void
+     */
+    public static function auto_fill_product_price($product_id, $rates = null)
+    {
+        if (!MeprOptions::cart_enabled() || $product_id <= 0) {
+            return;
+        }
+
+        if ($rates === null) {
+            $rates = MeprExchangeRateService::get_rates();
+        }
+
+        // Without rates nothing converts, but a free primary trial's stale conversion still clears.
+        $has_rates     = !empty($rates);
+        $primary       = MeprOptions::fetch()->currency_code;
+        $enabled       = MeprCurrencyService::get_enabled_currencies();
+        $primary_price = (float) get_post_meta($product_id, MeprProduct::$price_str, true);
+        $primary_trial = (float) get_post_meta($product_id, '_mepr_product_trial_amount', true);
+
+        foreach ($enabled as $code) {
+            if ($code === $primary) {
+                continue;
+            }
+
+            $source = get_post_meta($product_id, MeprProduct::$price_str . "_{$code}_source", true);
+            if ($has_rates && $source !== 'manual') {
+                $converted = MeprExchangeRateService::convert($primary_price, $primary, $code);
+                update_post_meta($product_id, MeprProduct::$price_str . "_{$code}", round($converted, 2));
+                update_post_meta($product_id, MeprProduct::$price_str . "_{$code}_source", 'auto');
+            }
+
+            $trial_source = get_post_meta($product_id, "_mepr_product_trial_amount_{$code}_source", true);
+            if ($has_rates && $trial_source !== 'manual' && $primary_trial > 0) {
+                $converted_trial = MeprExchangeRateService::convert($primary_trial, $primary, $code);
+                update_post_meta($product_id, "_mepr_product_trial_amount_{$code}", round($converted_trial, 2));
+                update_post_meta($product_id, "_mepr_product_trial_amount_{$code}_source", 'auto');
+            } elseif ($trial_source !== 'manual' && $primary_trial <= 0) {
+                // A free primary trial: drop the old conversion so this currency falls back to it.
+                delete_post_meta($product_id, "_mepr_product_trial_amount_{$code}");
+            }
+        }
     }
 }

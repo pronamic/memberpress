@@ -32,6 +32,7 @@ var MeprReadyLaunch = (function ($) {
       readyLaunch.initTemplateHandlers();
       readyLaunch.initImageHandlers();
       readyLaunch.initializeStates();
+      readyLaunch.fse.init();
     },
 
     // Uploader functionality
@@ -395,6 +396,169 @@ var MeprReadyLaunch = (function ($) {
 
     getModalTarget: function($element) {
       return $element.data('modal-target') || $element.find('[data-modal-target]').first().data('modal-target');
+    },
+
+    // FSE Templates functionality
+    fse: {
+      isBlockTheme: function () {
+        return window.MeprFseTemplates && MeprFseTemplates.is_block_theme;
+      },
+
+      isEnabled: function () {
+        return readyLaunch.fse.isBlockTheme() && MeprFseTemplates.fse_mode_enabled;
+      },
+
+      init: function () {
+        if (!readyLaunch.fse.isBlockTheme()) {
+          return;
+        }
+
+        // Enable/disable mode handlers — always bound when block theme is active.
+        readyLaunch.fse.initModeHandlers();
+
+        // Per-template handlers — only when FSE mode is already enabled.
+        if (readyLaunch.fse.isEnabled()) {
+          readyLaunch.fse.initTemplateHandlers();
+        }
+      },
+
+      initModeHandlers: function () {
+        $('#mepr-fse-enable-btn').on('click', function (e) {
+          e.preventDefault();
+          readyLaunch.fse.handleModeChange('enable');
+        });
+
+        $('#mepr-fse-disable-btn').on('click', function (e) {
+          e.preventDefault();
+          readyLaunch.fse.handleModeChange('disable');
+        });
+      },
+
+      handleModeChange: function (mode) {
+        var i18n = MeprFseTemplates.i18n;
+        var confirmMsg = mode === 'enable' ? i18n.enable_confirm : i18n.disable_confirm;
+
+        if (!confirm(confirmMsg)) {
+          return;
+        }
+
+        var action = mode === 'enable' ? 'mepr_fse_enable_mode' : 'mepr_fse_disable_mode';
+        var $btn = mode === 'enable' ? $('#mepr-fse-enable-btn') : $('#mepr-fse-disable-btn');
+
+        $btn.prop('disabled', true);
+        $btn.after('<span class="spinner is-active mepr-fse-spinner"></span>');
+
+        $.ajax({
+          url: MeprFseTemplates.ajax_url,
+          type: 'POST',
+          dataType: 'json',
+          data: {
+            action: action,
+            nonce: MeprFseTemplates.nonce
+          },
+          success: function (response) {
+            if (response && response.success) {
+              // Force full reload so PHP hooks re-register based on new option value.
+              window.location.reload(true);
+            } else {
+              $btn.prop('disabled', false);
+              $btn.siblings('.mepr-fse-spinner').remove();
+              alert(response && response.data && response.data.message ? response.data.message : i18n.error);
+            }
+          },
+          error: function () {
+            $btn.prop('disabled', false);
+            $btn.siblings('.mepr-fse-spinner').remove();
+            alert(i18n.error);
+          }
+        });
+      },
+
+      initTemplateHandlers: function () {
+        $('body').on('click', '.mepr-fse-apply-btn', function (e) {
+          e.preventDefault();
+          readyLaunch.fse.handleAction($(this), 'mepr_fse_apply_template');
+        });
+
+        $('body').on('click', '.mepr-fse-remove-link', function (e) {
+          e.preventDefault();
+          readyLaunch.fse.handleAction($(this), 'mepr_fse_remove_template');
+        });
+      },
+
+      handleAction: function ($trigger, action) {
+        var templateKey = $trigger.data('template-key');
+        var i18n = MeprFseTemplates.i18n;
+        var templateData = MeprFseTemplates.templates[templateKey];
+
+        // Confirmation for applying CPT templates.
+        if (action === 'mepr_fse_apply_template' && templateData && templateData.type === 'cpt' && templateData.post_count > 0) {
+          var confirmMsg = wp.i18n.sprintf(
+            i18n.apply_confirm_cpt,
+            templateData.label,
+            templateData.post_count,
+            templateData.post_type_label
+          );
+
+          if (!confirm(confirmMsg)) {
+            return;
+          }
+        }
+
+        var $row = $trigger.closest('.mepr-fse-template-row');
+        var $actions = $row.find('.mepr-fse-col-actions');
+        var $appliedActions = $actions.find('.mepr-fse-actions-applied');
+        var $noneActions = $actions.find('.mepr-fse-actions-none');
+
+        // Show spinner.
+        $appliedActions.hide();
+        $noneActions.hide();
+        $actions.append('<span class="spinner is-active mepr-fse-spinner"></span>');
+
+        $.post(MeprFseTemplates.ajax_url, {
+          action: action,
+          nonce: MeprFseTemplates.nonce,
+          template_key: templateKey
+        })
+        .done(function (response) {
+          $actions.find('.mepr-fse-spinner').remove();
+
+          if (response.success) {
+            var status = response.data.status;
+
+            if (status === 'applied' || status === 'partial') {
+              $appliedActions.show();
+              $noneActions.hide();
+            } else {
+              $appliedActions.hide();
+              $noneActions.show();
+            }
+
+            // Update edit URL if returned.
+            var editUrl = response.data.edit_url;
+            if (editUrl) {
+              $actions.find('.mepr-fse-edit-link').attr('href', editUrl);
+            }
+
+            // Update localized data.
+            if (MeprFseTemplates.templates[templateKey]) {
+              MeprFseTemplates.templates[templateKey].status = status;
+            }
+          } else {
+            // Restore previous state on error.
+            $appliedActions.toggle(action === 'mepr_fse_remove_template');
+            $noneActions.toggle(action === 'mepr_fse_apply_template');
+            alert(response.data && response.data.message ? response.data.message : i18n.error);
+          }
+        })
+        .fail(function () {
+          $actions.find('.mepr-fse-spinner').remove();
+          // Restore previous state on failure.
+          $appliedActions.toggle(action === 'mepr_fse_remove_template');
+          $noneActions.toggle(action === 'mepr_fse_apply_template');
+          alert(i18n.error);
+        });
+      }
     }
   };
 

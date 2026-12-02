@@ -13,7 +13,7 @@ if (!empty($subscriptions)) {
       <caption class="screen-reader-text"><?php echo esc_html_x('Subscriptions', 'ui', 'memberpress'); ?></caption>
       <thead>
         <tr>
-          <th scope="col"><?php echo esc_html_x('Membership', 'ui', 'memberpress'); ?></th>
+          <th scope="col"><?php echo esc_html_x('Product', 'ui', 'memberpress'); ?></th>
           <th scope="col"><?php echo esc_html_x('Subscription', 'ui', 'memberpress'); ?></th>
           <th scope="col"><?php echo esc_html_x('Active', 'ui', 'memberpress'); ?></th>
           <th scope="col"><?php echo esc_html_x('Created', 'ui', 'memberpress'); ?></th>
@@ -58,7 +58,7 @@ if (!empty($subscriptions)) {
             $alt          = !$alt; // Facilitiates the alternating lines.
             ?>
           <tr id="mepr-subscription-row-<?php echo esc_attr($s->id); ?>" class="mepr-subscription-row <?php echo (isset($alt) && !$alt) ? 'mepr-alt-row' : ''; ?>">
-            <td data-label="<?php echo esc_attr_x('Membership', 'ui', 'memberpress'); ?>">
+            <td data-label="<?php echo esc_attr_x('Product', 'ui', 'memberpress'); ?>">
               <!-- MEMBERSHIP ACCESS URL -->
               <?php if (isset($prd->access_url) && !empty($prd->access_url)) : ?>
                 <div class="mepr-account-product"><a href="<?php echo esc_url(stripslashes($prd->access_url)); ?>"><?php echo esc_html(MeprHooks::apply_filters('mepr_account_subscr_product_name', $prd->post_title, $txn)); ?></a></div>
@@ -102,11 +102,9 @@ if (!empty($subscriptions)) {
                             $coupon_str = '';
                             if ($is_sub) {
                                 $subscr = new MeprSubscription($s->id);
-                                if ($subscr->coupon_id) {
-                                    $coupon = new MeprCoupon($subscr->coupon_id);
-                                    if (isset($coupon->ID) && $coupon->ID) {
-                                        $coupon_str = ' ' . esc_html_x('with coupon', 'ui', 'memberpress') . ' ' . $coupon->post_title;
-                                    }
+                                $coupon = $subscr->coupon();
+                                if ($coupon !== false) {
+                                    $coupon_str = ' ' . esc_html_x('with coupon', 'ui', 'memberpress') . ' ' . $coupon->post_title;
                                 }
                             }
 

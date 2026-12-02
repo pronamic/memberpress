@@ -12,7 +12,7 @@ export default function Edit({ attributes, setAttributes }) {
 
   const { options } = useSelect((select) => {
     let memberships = window.memberpressBlocks.memberships;
-    let defaultOption = [{label: __("-- Select a Membership", "memberpress"), value: ''}];
+    let defaultOption = [{label: __("-- Select a Product", "memberpress"), value: ''}];
     return {
       options: defaultOption.concat(memberships),
     };
@@ -21,9 +21,9 @@ export default function Edit({ attributes, setAttributes }) {
   return (
     <div {...blockProps}>
       <InspectorControls>
-        <PanelBody title="MemberPress Signup Form" initialOpen={true}>
+        <PanelBody title={__("MemberPress Signup Form", "memberpress")} initialOpen={true}>
           <SelectControl
-            label={ __("Select a Membership registration form to display", "memberpress") }
+            label={ __("Select a Product registration form to display", "memberpress") }
             multiple={ false }
             value={membership}
             options={options}

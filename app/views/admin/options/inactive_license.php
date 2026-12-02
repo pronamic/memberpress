@@ -1,6 +1,12 @@
-<?php if (!defined('ABSPATH')) {
-    die('You are not allowed to call this page directly.');
-} ?>
+<?php
+/**
+ * View admin/options/inactive_license.
+ *
+ * @var MemberPress\GroundLevel\Mothership\Manager\LicenseManager $license_manager
+ */
+
+defined('ABSPATH') || exit;
+?>
 
 <p class="description">
   <?php
@@ -15,12 +21,6 @@
     ?>
 </p>
 
-<table class="form-table">
-  <tr class="form-field">
-    <th valign="top"><?php esc_html_e('License Key:', 'memberpress'); ?></th>
-    <td>
-      <input type="text" id="mepr-license-key" value="<?php echo esc_attr($mepr_options->mothership_license); ?>" />
-      <button type="button" id="mepr-activate-license-key" class="button button-primary"><?php esc_html_e('Activate License Key', 'memberpress'); ?></button>
-    </td>
-  </tr>
-</table>
+<br />
+
+<?php echo wp_kses($license_manager->generateActivationForm(), MeprAppHelper::kses_form_tags()); ?>

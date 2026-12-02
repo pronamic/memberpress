@@ -41,10 +41,10 @@ class MeprEmailsCtrl extends MeprBaseCtrl
         try {
             $email = MeprEmailFactory::fetch(sanitize_text_field(wp_unslash($_POST['e'])), 'MeprBaseEmail', array_map('sanitize_text_field', wp_unslash($_POST['a'])));
         } catch (Exception $e) {
-            die(json_encode(['error' => $e->getMessage()]));
+            die(wp_json_encode(['error' => $e->getMessage()]));
         }
 
-        die(json_encode([
+        die(wp_json_encode([
             'subject' => $email->default_subject(),
             'body'    => $email->default_body(),
         ]));
@@ -76,7 +76,7 @@ class MeprEmailsCtrl extends MeprBaseCtrl
         try {
             $email = MeprEmailFactory::fetch(sanitize_text_field(wp_unslash($_POST['e'])), 'MeprBaseEmail', array_map('sanitize_text_field', wp_unslash($_POST['a'])));
         } catch (Exception $e) {
-            die(json_encode(['error' => $e->getMessage()]));
+            die(wp_json_encode(['error' => $e->getMessage()]));
         }
 
         $email->to = $mepr_options->admin_email_addresses;
@@ -178,6 +178,6 @@ class MeprEmailsCtrl extends MeprBaseCtrl
         $use_template = ( $_POST['t'] === 'true' );
         $email->send($params, sanitize_text_field(wp_unslash($_POST['s'])), wp_kses_post(wp_unslash($_POST['b'])), $use_template);
 
-        die(json_encode(['message' => __('Your test email was successfully sent.', 'memberpress')]));
+        die(wp_json_encode(['message' => __('Your test email was successfully sent.', 'memberpress')]));
     }
 }

@@ -14,14 +14,14 @@ if ($step['completed']) {
     $step_classes[] = 'is-completed';
 }
 
-// Check if this step requires a plugin that isn't active.
-$has_requirement = isset($step['requires']);
-$is_installed    = $step['installed'] ?? false;
-$is_active       = $step['active'] ?? false;
-$is_installable  = $step['installable'] ?? true;
-$needs_upgrade   = $has_requirement && !$is_installed && !$is_installable;
-$needs_install   = $has_requirement && !$is_installed && $is_installable;
-$needs_activate  = $has_requirement && $is_installed && !$is_active;
+// Check whether this step is tied to a plugin (install/activate/upgrade).
+$is_plugin_step = isset($step['plugin_slug']);
+$is_installed   = $step['installed'] ?? false;
+$is_active      = $step['active'] ?? false;
+$is_installable = $step['installable'] ?? true;
+$needs_upgrade  = $is_plugin_step && !$is_installed && !$is_installable;
+$needs_install  = $is_plugin_step && !$is_installed && $is_installable;
+$needs_activate = $is_plugin_step && $is_installed && !$is_active;
 
 if ($needs_upgrade) {
     $step_classes[] = 'needs-upgrade';
@@ -40,7 +40,7 @@ if ($step['completed']) {
 
 // Get plugin data for AJAX actions.
 $plugin_file  = $step['plugin_file'] ?? '';
-$download_url = $step['download_url'] ?? '';
+$plugin_slug  = $step['plugin_slug'] ?? '';
 $addon_type   = $step['addon_type'] ?? 'plugin';
 ?>
 
@@ -50,8 +50,9 @@ $addon_type   = $step['addon_type'] ?? 'plugin';
     <?php if ($plugin_file) : ?>
         data-plugin-file="<?php echo esc_attr($plugin_file); ?>"
     <?php endif; ?>
-    <?php if ($download_url) : ?>
-        data-download-url="<?php echo esc_attr($download_url); ?>"
+    <?php if ($plugin_slug) : ?>
+        data-plugin-slug="<?php echo esc_attr($plugin_slug); ?>"
+        data-plugin-name="<?php echo esc_attr($step['title']); ?>"
     <?php endif; ?>
     <?php if ($addon_type) : ?>
         data-addon-type="<?php echo esc_attr($addon_type); ?>"
@@ -97,7 +98,7 @@ $addon_type   = $step['addon_type'] ?? 'plugin';
                             <polyline points="7 7 17 7 17 17"></polyline>
                         </svg>
                     </a>
-                <?php elseif ($needs_install && !empty($download_url)) : ?>
+                <?php elseif ($needs_install && !empty($plugin_slug)) : ?>
                     <button
                         type="button"
                         class="mepr-psc-step-action mepr-psc-optional-action mepr-psc-install-plugin"

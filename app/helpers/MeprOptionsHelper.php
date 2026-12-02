@@ -18,7 +18,7 @@ class MeprOptionsHelper
     public static function wp_pages_dropdown($field_name, $page_id = 0, $auto_page = '', $blank_page = false)
     {
         $pages            = get_pages() ?: [];
-        $selected_page_id = (isset($_POST[$field_name]) ? sanitize_text_field(wp_unslash($_POST[$field_name])) : $page_id);
+        $selected_page_id = MeprAppCtrl::get_param($field_name, $page_id);
 
         ?>
       <select name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-dropdown mepr-pages-dropdown">
@@ -32,7 +32,7 @@ class MeprOptionsHelper
             <?php
         }
         foreach ($pages as $page) {
-            $selected = (((isset($_POST[$field_name]) and (int) $_POST[$field_name] === $page->ID) or (!isset($_POST[$field_name]) and (int) $page_id === $page->ID)) ? ' selected="selected"' : '');
+            $selected = ((int) $selected_page_id === $page->ID) ? ' selected="selected"' : '';
             ?>
           <option value="<?php echo esc_attr($page->ID); ?>" <?php echo esc_attr($selected); ?>><?php echo esc_html($page->post_title); ?>&nbsp;</option>
             <?php
@@ -64,14 +64,14 @@ class MeprOptionsHelper
             'manual' => __('Manual', 'memberpress'),
         ];
 
-        $field_value = isset($_POST[$field_name]) ? sanitize_text_field(wp_unslash($_POST[$field_name])) : '';
+        $field_value = MeprAppCtrl::get_param($field_name, $payment_type);
 
         ?>
       <select name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-dropdown mepr-payment-types-dropdown">
         <?php
         foreach ($payment_types as $curr_type => $curr_label) {
             ?>
-          <option value="<?php echo esc_attr($curr_type); ?>" <?php echo (((isset($_POST[$field_name]) and $_POST[$field_name] === $curr_type) or (!isset($_POST[$field_name]) and $payment_type === $curr_type)) ? ' selected="selected"' : ''); ?>><?php echo esc_html($curr_label); ?>&nbsp;</option>
+          <option value="<?php echo esc_attr($curr_type); ?>" <?php echo ($field_value === $curr_type ? ' selected="selected"' : ''); ?>><?php echo esc_html($curr_label); ?>&nbsp;</option>
             <?php
         }
         ?>
@@ -89,7 +89,6 @@ class MeprOptionsHelper
     public static function payment_currencies_dropdown($field_name, $payment_currency)
     {
         $payment_currencies = MeprHooks::apply_filters('mepr_currency_symbols', ['$', 'US$', '£', '€', '¥', ' kr', 'Kn', 'R$', '฿', '₹', 'zł', ' лв', ' Ft', 'Rp', 'R', '₪', '﷼', 'CHF', ' din.', ' дин.', 'KSh', 'RM', 'Rs', 'руб', '₽', 'NT$', 'Mex$', 'P', 'lei', 'JOD', '₺', 'S/.', '₱', 'د.إ', 'Kč', '₦', '₩', 'ل.د', '₫', 'ƒ', 'GH₵', 'S$', 'K', 'CFA', 'USh', 'AED', 'د.م.', 'रु', 'UM']);
-        $field_value        = isset($_POST[$field_name]) ? sanitize_text_field(wp_unslash($_POST[$field_name])) : null;
 
         ?>
       <select name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-dropdown mepr-payment-currencies-dropdown">
@@ -113,8 +112,7 @@ class MeprOptionsHelper
      */
     public static function payment_currency_code_dropdown($field_name, $code)
     {
-        $codes       = MeprHooks::apply_filters('mepr_currency_codes', ['USD', 'AED', 'AUD', 'AWG', 'BGN', 'BRL', 'BWP', 'CAD', 'CHF', 'CLP', 'CNY', 'COP', 'CVE', 'CZK', 'DKK', 'EUR', 'GBP', 'GHS', 'HKD', 'HRK', 'HUF', 'HUN', 'IDR', 'ILS', 'INR', 'ISK', 'JOD', 'JPY', 'KES', 'KRW', 'LYD', 'MAD', 'MMK', 'MRU', 'MXN', 'MYR', 'NGN', 'NOK', 'NPR', 'NZD', 'PEN', 'PHP', 'PKR', 'PLN', 'RON', 'RSD', 'RUB', 'SAR', 'SEK', 'SGD', 'THB', 'TRY', 'TWD', 'UGX', 'VND', 'XOF', 'ZAR', 'ZMW']);
-        $field_value = isset($_POST[$field_name]) ? sanitize_text_field(wp_unslash($_POST[$field_name])) : null;
+        $codes = MeprHooks::apply_filters('mepr_currency_codes', ['USD', 'AED', 'AUD', 'AWG', 'BGN', 'BRL', 'BWP', 'CAD', 'CHF', 'CLP', 'CNY', 'COP', 'CVE', 'CZK', 'DKK', 'EUR', 'GBP', 'GHS', 'HKD', 'HRK', 'HUF', 'HUN', 'IDR', 'ILS', 'INR', 'ISK', 'JOD', 'JPY', 'KES', 'KRW', 'LYD', 'MAD', 'MMK', 'MRU', 'MXN', 'MYR', 'NGN', 'NOK', 'NPR', 'NZD', 'PEN', 'PHP', 'PKR', 'PLN', 'RON', 'RSD', 'RUB', 'SAR', 'SEK', 'SGD', 'THB', 'TRY', 'TWD', 'UGX', 'VND', 'XOF', 'ZAR', 'ZMW']);
 
         ?>
       <select name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-dropdown mepr-payment-formats-dropdown" data-saved-currency="<?php echo esc_attr($code); ?>">
@@ -138,8 +136,7 @@ class MeprOptionsHelper
      */
     public static function payment_language_code_dropdown($field_name, $code)
     {
-        $codes       = MeprHooks::apply_filters('mepr_language_codes', ['US', 'AE', 'AR', 'AU', 'BG', 'BR', 'CH', 'CN', 'CO', 'CZ', 'DE', 'DK', 'EN', 'ES', 'ET', 'FI', 'FR', 'GB', 'HE', 'HR', 'HU', 'ID', 'IS', 'IT', 'JP', 'KR', 'MS', 'MX', 'NL', 'NO', 'NP', 'PE', 'PH', 'PL', 'PT', 'RO', 'RU', 'SE', 'SG', 'SK', 'SR', 'SW', 'TH', 'TN', 'TR', 'TW', 'VI', 'ZA']);
-        $field_value = isset($_POST[$field_name]) ? sanitize_text_field(wp_unslash($_POST[$field_name])) : null;
+        $codes = MeprHooks::apply_filters('mepr_language_codes', ['US', 'AE', 'AR', 'AU', 'BG', 'BR', 'CH', 'CN', 'CO', 'CZ', 'DE', 'DK', 'EN', 'ES', 'ET', 'FI', 'FR', 'GB', 'HE', 'HR', 'HU', 'ID', 'IS', 'IT', 'JP', 'KR', 'MS', 'MX', 'NL', 'NO', 'NP', 'PE', 'PH', 'PL', 'PT', 'RO', 'RU', 'SE', 'SG', 'SK', 'SR', 'SW', 'TH', 'TN', 'TR', 'TW', 'VI', 'ZA']);
 
         ?>
       <select name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-dropdown mepr-language-code-dropdown">
@@ -179,7 +176,8 @@ class MeprOptionsHelper
             unset($gateways['MeprPayPalVaultingGateway']);
         }
 
-        $gateways = array_merge($reordered, $gateways);
+        $gateways         = array_merge($reordered, $gateways);
+        $selected_gateway = MeprAppCtrl::get_param($field_name, $curr_gateway);
         ?>
         <select name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" data-id="<?php echo esc_attr($obj_id); ?>" class="mepr-dropdown mepr-gateways-dropdown">
         <?php
@@ -209,7 +207,7 @@ class MeprOptionsHelper
             }
 
             ?>
-            <option value="<?php echo esc_attr($gateway); ?>" <?php echo (((isset($_POST[$field_name]) and $_POST[$field_name] === $gateway) or (!isset($_POST[$field_name]) and $curr_gateway === $gateway)) ? ' selected="selected"' : ''); ?>><?php echo esc_html($gateway_name); ?>&nbsp;</option>
+            <option value="<?php echo esc_attr($gateway); ?>" <?php echo ($selected_gateway === $gateway ? ' selected="selected"' : ''); ?>><?php echo esc_html($gateway_name); ?>&nbsp;</option>
             <?php
         }
         ?>
@@ -256,17 +254,18 @@ class MeprOptionsHelper
      */
     public static function payment_methods_radios($payment_methods)
     {
-        $field_name = 'mepr_payment_method';
-        $radio_html = '';
-        $first      = true;
+        $field_name  = 'mepr_payment_method';
+        $radio_html  = '';
+        $first       = true;
+        $selected_pm = MeprAppCtrl::get_param($field_name, null);
 
         foreach ($payment_methods as $payment_method) {
             $label = self::payment_method_label($payment_method, $first);
 
             // This will ensure that the first pm is checked by default.
             if ($first) {
-                if (!isset($_POST[$field_name])) {
-                    $_POST[$field_name] = $payment_method->id;
+                if ($selected_pm === null) {
+                    $selected_pm = $payment_method->id;
                 }
                 $first = false;
             }
@@ -283,8 +282,8 @@ class MeprOptionsHelper
                 }
             }
 
-            ob_start();
-            ?>
+            $radio_html .= MeprView::capture(static function () use ($payment_method, $field_name, $classes, $label, $selected_pm) {
+                ?>
             <label class="mepr-payment-option-label payment-option-<?php echo ! empty($payment_method->key) ? esc_attr($payment_method->key) : esc_attr(str_replace(' ', '-', strtolower($payment_method->name))); ?>">
                 <input
                     type="radio"
@@ -292,14 +291,12 @@ class MeprOptionsHelper
                     class="<?php echo esc_attr(join(' ', $classes)); ?>"
                     value="<?php echo esc_attr($payment_method->id); ?>"
                     data-payment-method-type="<?php echo esc_attr($payment_method->name); ?>"
-                        <?php if (isset($_POST[$field_name])) :
-                            checked(sanitize_text_field(wp_unslash($_POST[$field_name])), $payment_method->id);
-                        endif ?>
+                        <?php checked($selected_pm, $payment_method->id); ?>
                 />
                 <?php echo wp_kses($label, MeprAppHelper::kses_allowed_tags()); ?>
             </label>
-            <?php
-            $radio_html .= ob_get_clean();
+                <?php
+            });
         }
 
         return $radio_html;
@@ -314,9 +311,11 @@ class MeprOptionsHelper
      */
     public static function payment_methods_descriptions($payment_methods, $product = null)
     {
-        $field_name = 'mepr_payment_method';
-        $desc_html  = '';
-        $first      = true;
+        $field_name   = 'mepr_payment_method';
+        $desc_html    = '';
+        $first        = true;
+        $first_method = reset($payment_methods);
+        $selected_pm  = MeprAppCtrl::get_param($field_name, $first_method ? $first_method->id : '');
 
         foreach ($payment_methods as $payment_method) {
             $desc = '';
@@ -329,17 +328,21 @@ class MeprOptionsHelper
             $first = false;
 
             if (!empty($desc)) {
-                $pm          = sanitize_text_field(wp_unslash($_POST[$field_name] ?? ''));
-                $desc_hidden = $pm === $payment_method->id ? '' : ' mepr-hidden';
-                ob_start();
-                ?>
+                $desc_hidden = $selected_pm === $payment_method->id ? '' : ' mepr-hidden';
+                $desc        = MeprView::capture(static function () use (
+                    $field_name,
+                    $payment_method,
+                    $desc_hidden,
+                    $desc
+                ) {
+                    ?>
                 <div class="mepr-payment-method <?php echo esc_attr("{$field_name}-{$payment_method->id}"); ?> mepr-payment-method-<?php echo esc_attr($payment_method->key); ?>">
                     <div class="mepr-payment-method-desc-text mp-pm-desc-<?php echo esc_attr($payment_method->id); ?> spc <?php echo esc_attr($desc_hidden); ?>">
-                        <?php echo $desc; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                        <?php echo $desc; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Description is filtered gateway markup built from sanitized text. ?>
                     </div>
                 </div>
-                <?php
-                $desc = ob_get_clean();
+                    <?php
+                });
 
                 $desc_html .= $desc;
             }
@@ -408,8 +411,8 @@ class MeprOptionsHelper
      */
     public static function payment_method_description($payment_method)
     {
-        ob_start();
-        ?>
+        $description = MeprView::capture(static function () use ($payment_method) {
+            ?>
         <div class="mepr-payment-method <?php echo esc_attr("mepr_payment_method-$payment_method->id"); ?> mepr-payment-method-<?php echo esc_attr($payment_method->key); ?>">
             <div class="mepr-payment-method-desc-text mp-pm-desc-<?php echo esc_attr($payment_method->id); ?>">
                 <?php
@@ -420,8 +423,10 @@ class MeprOptionsHelper
                 ?>
             </div>
         </div>
-        <?php
-        return ob_get_clean();
+            <?php
+        });
+
+        return $description;
     }
 
     /**
@@ -462,17 +467,18 @@ class MeprOptionsHelper
             endif;
         elseif (count($pms) > 1) :
             ?><div class="mp-form-row <?php echo esc_attr($field_name); ?>-wrapper"><?php
-        $first = true;
+        $first       = true;
+        $selected_pm = MeprAppCtrl::get_param($field_name, null);
 foreach ($pms as $pm_id) :
     $obj   = $mepr_options->payment_method($pm_id);
     $label = trim($obj->label);
-    $desc  = wpautop(trim(wp_unslash($obj->desc)));
+    $desc  = wpautop(wp_kses(trim(wp_unslash($obj->desc)), MeprAppHelper::kses_allowed_tags()));
 
     // This will ensure that the first pm is checked by default.
     if ($first) {
             $first = false;
-        if (!isset($_POST[$field_name])) {
-            $_POST[$field_name] = $obj->id;
+        if ($selected_pm === null) {
+            $selected_pm = $obj->id;
         }
     }
 
@@ -493,8 +499,8 @@ foreach ($pms as $pm_id) :
             $desc  = MeprHooks::apply_filters('mepr_signup_form_payment_description', $desc, $obj, $first, $product);
 
     if ($obj->use_desc && !empty($desc)) {
-        $desc_hidden = ($_POST[$field_name] === $obj->id ? '' : ' mepr-hidden');
-        $desc        = '<div class="mepr-payment-method-desc-text mp-pm-desc-' . esc_attr($obj->id . $desc_hidden) . '">' . wp_kses($desc, MeprAppHelper::kses_allowed_tags()) . '</div>';
+        $desc_hidden = ($selected_pm === $obj->id ? '' : ' mepr-hidden');
+        $desc        = '<div class="mepr-payment-method-desc-text mp-pm-desc-' . esc_attr($obj->id . $desc_hidden) . '">' . $desc . '</div>';
     } else {
         $desc = '';
     }
@@ -520,12 +526,10 @@ foreach ($pms as $pm_id) :
                       class="<?php echo esc_attr(join(' ', $classes)); ?>"
                       value="<?php echo esc_attr($obj->id); ?>"
                       data-payment-method-type="<?php echo esc_attr($obj->name); ?>"
-              <?php if (isset($_POST[$field_name])) :
-                    checked(sanitize_text_field(wp_unslash($_POST[$field_name])), $obj->id);
-              endif ?> />
+              <?php checked($selected_pm, $obj->id); ?> />
             <?php echo wp_kses($label . $icon, MeprAppHelper::kses_allowed_tags()); ?>
                   </label>
-          <?php echo wp_kses($desc, MeprAppHelper::kses_allowed_tags()); ?>
+          <?php echo $desc; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Description is filtered gateway markup built from sanitized text. ?>
                 </div>
               </div>
             </div>
@@ -586,18 +590,17 @@ endforeach;
           <div>&nbsp;</div>
           <i class="mp-icon-level-down-1"></i>
           <?php
-            ob_start();
-            ?>
+            $excerpt_size_input = MeprView::capture(static function () use ($excerpt_size_str, $excerpt_size) {
+                ?>
             <input type="text" name="<?php echo esc_attr($excerpt_size_str); ?>" id="<?php echo esc_attr($excerpt_size_str); ?>" size="5" value="<?php echo esc_attr($excerpt_size); ?>" />
-            <?php
-            $excerpt_size_input = ob_get_clean();
-            ?>
+                <?php
+            }); ?>
           <span>
               <?php
                 printf(
                     // Translators: %s: excerpt size input.
                     esc_html__('Show the first %s characters of your content', 'memberpress'),
-                    $excerpt_size_input // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+                    wp_kses($excerpt_size_input, MeprAppHelper::kses_form_tags())
                 );
                 ?>
           </span>

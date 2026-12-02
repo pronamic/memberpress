@@ -25,8 +25,6 @@ class MeprStripeConnectCtrl extends MeprBaseCtrl
         }
 
         add_action('admin_init', [$this, 'persist_display_keys']);
-        add_action('update_option_home', [$this, 'url_changed'], 10, 3);
-        add_action('update_option_siteurl', [$this, 'url_changed'], 10, 3);
         add_action('admin_notices', [$this, 'upgrade_notice']);
         add_action('admin_notices', [$this, 'mp_disconnect_notice']);
         add_action('admin_notices', [$this, 'admin_notices']);
@@ -42,7 +40,64 @@ class MeprStripeConnectCtrl extends MeprBaseCtrl
 
         add_action('wp_ajax_mepr_create_new_payment_method', [$this, 'create_new_payment_method']);
 
+        add_action('wp_ajax_mepr_stripe_connect_launch', [$this, 'launch_stripe_connect']);
+
         add_action('mepr_stripe_connect_credentials_updated', [$this, 'connect_credentials_updated']);
+
+        add_action(MeprStripeSiteReportService::CRON_HOOK, [new MeprStripeSiteReportService(), 'report_if_changed']);
+        MeprUtils::schedule_event_on_init(time(), 'daily', MeprStripeSiteReportService::CRON_HOOK);
+    }
+
+    /**
+     * Posts the connect JWT to the service in the request body, not the URL.
+     *
+     * Mints the token server-side and renders an auto-submitting form, so it
+     * travels in the POST body and never reaches the service's access log.
+     *
+     * @return void
+     */
+    public function launch_stripe_connect()
+    {
+        echo $this->stripe_connect_launch_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- The view escapes its output.
+        exit;
+    }
+
+    /**
+     * Builds the launcher page after enforcing the admin and nonce guards.
+     *
+     * Split from launch_stripe_connect() so the guards and the wiring of the
+     * method into the posted form can be covered without the terminating exit.
+     *
+     * @return string The launcher page HTML.
+     */
+    public function stripe_connect_launch_html()
+    {
+        if (! MeprUtils::is_mepr_admin()) {
+            wp_die(esc_html__('Sorry, you don\'t have permission to do this.', 'memberpress'));
+        }
+
+        if (! isset($_GET['_wpnonce']) || ! wp_verify_nonce(sanitize_text_field(wp_unslash($_GET['_wpnonce'])), 'mepr-stripe-connect-launch')) {
+            wp_die(esc_html__('Sorry, that connection link has expired. Please try again.', 'memberpress'));
+        }
+
+        $method_id  = sanitize_text_field(wp_unslash($_GET['method_id'] ?? ''));
+        $onboarding = isset($_GET['onboarding']) && 'true' === $_GET['onboarding'];
+
+        $payload = MeprStripeGateway::get_stripe_connect_payload($method_id, $onboarding);
+
+        if (false === $payload) {
+            wp_die(esc_html__('Your site is not connected yet. Please reconnect and try again.', 'memberpress'));
+        }
+
+        try {
+            $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
+        } catch (MeprMissingSecretTokenException $e) {
+            wp_die(esc_html__('Your site is not connected yet. Please reconnect and try again.', 'memberpress'));
+        }
+
+        $action_url = MEPR_STRIPE_SERVICE_URL . '/connect';
+
+        return MeprView::get_string('/admin/gateways/stripe/connect-post-form', compact('action_url', 'jwt'));
     }
 
     /**
@@ -73,88 +128,9 @@ class MeprStripeConnectCtrl extends MeprBaseCtrl
      */
     public function persist_display_keys()
     {
-        if (isset($_GET['page']) && $_GET['page'] === 'memberpress-options' && isset($_GET['display-keys'])) {
+        if (isset($_GET['page']) && $_GET['page'] === 'memberpress-options' && isset($_GET['display-keys']) && MeprUtils::is_mepr_admin()) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display preference for admins only; the cookie toggles whether the keys are shown.
             setcookie('mepr_stripe_display_keys', '1', time() + HOUR_IN_SECONDS, '/');
         }
-    }
-
-    /**
-     * Run the process for updating a webhook when a site's home or site URL changes
-     *
-     * @param string $old_url Old setting (URL).
-     * @param string $new_url New setting.
-     * @param string $option  Option name.
-     *
-     * @return void
-     */
-    public function url_changed($old_url, $new_url, $option)
-    {
-        if ($new_url !== $old_url) {
-            $this->maybe_update_domain();
-        }
-    }
-
-    /**
-     * This checks if the current site's domain has changed from what we have stored on the Authentication service.
-     * If the domain has changed, we need to update the site on the Auth service, and the connection on the Stripe Connect service.
-     *
-     * @return void
-     */
-    public function maybe_update_domain()
-    {
-
-        $old_site_url = get_option('mepr_old_site_url', get_site_url());
-
-        // Exit if the home URL hasn't changed.
-        if ($old_site_url === get_site_url()) {
-            return;
-        }
-
-        $mepr_options = MeprOptions::fetch();
-        $site_uuid    = get_option('mepr_authenticator_site_uuid');
-
-        $payload = [
-            'site_uuid' => $site_uuid,
-        ];
-
-        $jwt    = MeprAuthenticatorCtrl::generate_jwt($payload);
-        $domain = wp_parse_url(get_site_url(), PHP_URL_HOST);
-
-        // Request to change the domain with the auth service (site.domain).
-        $response = wp_remote_post(MEPR_AUTH_SERVICE_URL . '/api/domains/update', [
-            'sslverify' => false,
-            'headers'   => MeprUtils::jwt_header($jwt, MEPR_AUTH_SERVICE_DOMAIN),
-            'body'      => [
-                'domain' => $domain,
-            ],
-        ]);
-
-        $body = json_decode(wp_remote_retrieve_body($response), true);
-
-        // Request to change the notification/webhook URL on the Stripe Connect service (account.webhook_url).
-        $webhooks = [];
-        foreach ($mepr_options->integrations as $id => $integration) {
-            if ('connected' === $integration['connect_status']) {
-                $pm            = $mepr_options->payment_method($id);
-                $webhooks[$id] = [
-                    'webhook_url'         => $pm->notify_url('whk'),
-                    'service_webhook_url' => $pm->notify_url('stripe-service-whk'),
-                ];
-            }
-        }
-
-        $response = wp_remote_post(MEPR_STRIPE_SERVICE_URL . '/api/webhooks/update', [
-            'sslverify' => false,
-            'headers'   => MeprUtils::jwt_header($jwt, MEPR_STRIPE_SERVICE_DOMAIN),
-            'body'      => compact('webhooks'),
-        ]);
-
-        $body = wp_remote_retrieve_body($response);
-
-        MeprUtils::debug_log('maybe_update_webhooks recived this from Stripe Service: ', [$body]);
-
-        // Store for next time.
-        update_option('mepr_old_site_url', get_site_url());
     }
 
     /**
@@ -186,9 +162,6 @@ class MeprStripeConnectCtrl extends MeprBaseCtrl
     public function mp_disconnect_notice()
     {
         $mepr_options    = MeprOptions::fetch();
-        $account_email   = get_option('mepr_authenticator_account_email');
-        $secret          = get_option('mepr_authenticator_secret_token');
-        $site_uuid       = get_option('mepr_authenticator_site_uuid');
         $payment_methods = $mepr_options->payment_methods();
         $using_stripe    = false;
 
@@ -200,7 +173,7 @@ class MeprStripeConnectCtrl extends MeprBaseCtrl
             }
         }
 
-        if (! $account_email && ! $secret && ! $site_uuid && $using_stripe) {
+        if ($using_stripe && ! MeprAuthenticatorCtrl::is_connected()) {
             ?>
 
       <div class="notice notice-error is-dismissible">
@@ -219,15 +192,19 @@ class MeprStripeConnectCtrl extends MeprBaseCtrl
      */
     public function admin_notices()
     {
+        // These are read-only notice parameters set by redirects after a Stripe action.
+        $notice_action = sanitize_text_field(wp_unslash($_GET['mepr-action'] ?? '')); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only notice parameter.
+        $notice_error  = sanitize_text_field(wp_unslash($_GET['error'] ?? '')); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only notice parameter.
+        $stripe_action = sanitize_text_field(wp_unslash($_REQUEST['stripe-action'] ?? '')); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only notice parameter.
 
-        if (isset($_GET['mepr-action']) && 'error' === $_GET['mepr-action'] && isset($_GET['error']) && ! empty($_GET['error'])) : ?>
+        if ('error' === $notice_action && ! empty($notice_error)) : ?>
       <div class="notice notice-error mepr-removable-notice is-dismissible">
-        <p><?php echo esc_html(sanitize_text_field(wp_unslash($_GET['error']))); ?></p>
+        <p><?php echo esc_html($notice_error); ?></p>
       </div>
         <?php endif;
 
-        if (isset($_REQUEST['stripe-action'])) {
-            switch ($_REQUEST['stripe-action']) {
+        if ($stripe_action !== '') {
+            switch ($stripe_action) {
                 case 'connected':
                     $notice_text = __('Your payment method was successfully connected to your Stripe account.', 'memberpress');
                     break;
@@ -360,9 +337,9 @@ class MeprStripeConnectCtrl extends MeprBaseCtrl
             wp_die(esc_html(sanitize_text_field(wp_unslash($_GET['error']))));
         }
 
-        // Make sure we have a method ID.
+        // Without a method ID or an error, the cause is unknown, so the message names none.
         if (! isset($_GET['pmt'])) {
-            wp_die(esc_html__('Sorry, updating your credentials failed. (pmt)', 'memberpress'));
+            wp_die(esc_html__('Sorry, connecting to Stripe failed. Please try connecting again.', 'memberpress'));
         }
 
         // Make sure the user is authorized.
@@ -379,7 +356,9 @@ class MeprStripeConnectCtrl extends MeprBaseCtrl
             wp_die(esc_html__('Sorry, this only works with Stripe.', 'memberpress'));
         }
 
-        $pm->update_connect_credentials();
+        if (false === $pm->update_connect_credentials()) {
+            wp_die(esc_html__('Sorry, updating your credentials failed. (creds)', 'memberpress'));
+        }
 
         MeprUtils::debug_log(
             "MeprStripeConnectCtrl->process_update_creds() stored payment methods [{$method_id}]: ",
@@ -449,16 +428,20 @@ class MeprStripeConnectCtrl extends MeprBaseCtrl
             'site_uuid' => $site_uuid,
         ];
 
-        $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
+        try {
+            $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
+        } catch (MeprMissingSecretTokenException $e) {
+            wp_die(esc_html__('Sorry, the refresh failed.', 'memberpress'));
+        }
 
         // Send request to Connect service.
         $response = wp_remote_post(MEPR_STRIPE_SERVICE_URL . "/api/refresh/{$method_id}", [
             'headers' => MeprUtils::jwt_header($jwt, MEPR_STRIPE_SERVICE_DOMAIN),
         ]);
 
-        $body = json_decode(wp_remote_retrieve_body($response), true);
+        $body = MeprStripeGateway::parse_connect_credentials($response);
 
-        if (! isset($body['connect_status']) || 'refreshed' !== $body['connect_status']) {
+        if (null === $body || 'refreshed' !== ($body['connect_status'] ?? '')) {
             wp_die(esc_html__('Sorry, the refresh failed.', 'memberpress'));
         }
 
@@ -586,7 +569,13 @@ class MeprStripeConnectCtrl extends MeprBaseCtrl
             'site_uuid' => $site_uuid,
         ];
 
-        $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
+        try {
+            $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
+        } catch (MeprMissingSecretTokenException $e) {
+            MeprUtils::debug_log("MeprStripeConnectCtrl::disconnect: {$e->getMessage()} for [$method_id]");
+
+            return false;
+        }
 
         // Send request to Connect service.
         $response = wp_remote_request(MEPR_STRIPE_SERVICE_URL . "/api/disconnect/{$method_id}", [
@@ -610,21 +599,31 @@ class MeprStripeConnectCtrl extends MeprBaseCtrl
     {
         check_ajax_referer('new-stripe-connect', 'security');
 
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-        $form_data = urldecode(wp_unslash($_POST['form_data'] ?? ''));
+        // Make sure the user is authorized.
+        if (! MeprUtils::is_mepr_admin()) {
+            wp_send_json_error(__('Sorry, you don\'t have permission to do this.', 'memberpress'), 403);
+        }
+
+        // Left encoded for parse_str(): decoding it first splits values holding & and turns + into a space.
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized below.
+        $form_data = is_string($_POST['form_data'] ?? null) ? wp_unslash($_POST['form_data']) : '';
 
         $pm = [];
         parse_str($form_data, $pm);
 
+        if (! isset($pm['mepr-integrations']) || ! is_array($pm['mepr-integrations'])) {
+            wp_send_json_error(__('Sorry, the payment method data was invalid.', 'memberpress'), 400);
+        }
+
         $mepr_options               = MeprOptions::fetch();
-        $mepr_options->integrations = array_merge($mepr_options->integrations, $pm['mepr-integrations']);
+        $integrations               = map_deep($pm['mepr-integrations'], 'sanitize_text_field');
+        $mepr_options->integrations = array_merge($mepr_options->integrations, $integrations);
         $mepr_options->store(false);
 
-        echo json_encode([
+        wp_send_json([
             'status'  => 'success',
             'message' => __('You successfully stored a new payment method yo.', 'memberpress'),
         ]);
-        exit;
     }
 
     /**

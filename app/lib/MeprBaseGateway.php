@@ -541,7 +541,12 @@ abstract class MeprBaseGateway
             throw new Exception(esc_html($error_str) . ' [PPF02]');
         }
 
-        if ($txn->amount <= 0.00) {
+        // Same predicate as the checkout controller's free branch: a trialing recurring
+        // signup carries the first period's zero on this row, so the amount alone would
+        // complete a paid plan as free and destroy its subscription. Gateways that
+        // inherit this method (offline payment, PayPal vaulting) reach here from both
+        // two-step and single-page checkout.
+        if (!$txn->is_payment_required()) {
             MeprTransaction::create_free_transaction($txn);
             return;
         }
@@ -626,7 +631,7 @@ abstract class MeprBaseGateway
         $account_url = MeprUtils::get_account_url();
 
         if (wp_doing_ajax()) {
-            $account_url = isset($_POST['account_url']) ? esc_url_raw(wp_unslash($_POST['current_url'] ?? '')) : $account_url;
+            $account_url = isset($_POST['account_url']) ? esc_url_raw(wp_unslash($_POST['current_url'] ?? '')) : $account_url; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- read-only account page URL used to render the row actions.
         }
         $account_delim    = ( preg_match('~\?~', $account_url) ? '&' : '?' );
         $user             = $subscription->user();
@@ -642,7 +647,7 @@ abstract class MeprBaseGateway
             <?php
             $grp = $product->group();
             if ($grp && count($grp->products('ids')) > 1 && count($grp->buyable_products()) >= 1) : // Can't upgrade to no other options. ?>
-          <div id="mepr-upgrade-sub-<?php echo esc_attr($subscription->id); ?>" class="mepr-white-popup mfp-hide">
+          <div id="mepr-upgrade-sub-<?php echo esc_attr($subscription->id); ?>" class="mepr-white-popup mepr-dialog-hidden">
             <center>
               <div class="mepr-upgrade-sub-text">
                 <?php esc_html_e('Please select a new plan', 'memberpress'); ?>
@@ -652,7 +657,7 @@ abstract class MeprBaseGateway
                 <select id="mepr-upgrade-dropdown-<?php echo esc_attr($subscription->id); ?>" class="mepr-upgrade-dropdown">
                   <?php foreach ($grp->products() as $p) : ?>
                         <?php if ($p->can_you_buy_me()) : ?>
-                      <option value="<?php echo esc_attr(esc_url_raw($p->url())); ?>"><?php echo esc_html(sprintf('%1$s (%2$s)', $p->post_title, MeprProductsHelper::product_terms($p, $user))); ?></option>
+                      <option value="<?php echo esc_url(MeprAccountHelper::change_plan_product_url($p)); ?>"><?php echo esc_html(sprintf('%1$s (%2$s)', $p->post_title, MeprProductsHelper::product_terms($p, $user))); ?></option>
                         <?php endif; ?>
                   <?php endforeach; ?>
                 </select>
@@ -664,19 +669,24 @@ abstract class MeprBaseGateway
               </div>
             </center>
           </div>
-                <?php ob_start(); ?>
                 <?php
-                if ($product->simultaneous_subscriptions && $subscription->is_active() && $subscription->is_cancelled()) {
-                    MeprAccountHelper::purchase_link($product, _x('Re-Subscribe', 'ui', 'memberpress'));
-                }
-                ?>
-                <?php $upgrade_label = ($grp->is_upgrade_path ? __('Change Plan', 'memberpress') : __('Other Memberships', 'memberpress')); ?>
-                <?php if (!$grp->disable_change_plan_popup) : ?>
+                $upgrade_link = MeprView::capture(static function () use ($product, $subscription, $grp) {
+                    ?>
+                    <?php
+                    if ($product->simultaneous_subscriptions && $subscription->is_active() && $subscription->is_cancelled()) {
+                        MeprAccountHelper::purchase_link($product, _x('Re-Subscribe', 'ui', 'memberpress'));
+                    }
+                    ?>
+                    <?php $upgrade_label = ($grp->is_upgrade_path ? __('Change Plan', 'memberpress') : __('Other Memberships', 'memberpress')); ?>
+                    <?php if (!$grp->disable_change_plan_popup) : ?>
             <a href="#mepr-upgrade-sub-<?php echo esc_attr($subscription->id); ?>" class="mepr-open-upgrade-popup mepr-account-row-action mepr-account-upgrade"><?php echo esc_html($upgrade_label); ?></a>
-                <?php else : ?>
+                    <?php else : ?>
             <a href="<?php echo esc_url($grp->url()); ?>" class="mepr-account-row-action mepr-account-upgrade"><?php echo esc_html($upgrade_label); ?></a>
-                <?php endif; ?>
-                <?php echo MeprHooks::apply_filters('mepr_custom_upgrade_link', ob_get_clean(), $subscription); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                    <?php endif; ?>
+                    <?php
+                });
+                ?>
+                <?php echo wp_kses(MeprHooks::apply_filters('mepr_custom_upgrade_link', $upgrade_link, $subscription), MeprAppHelper::kses_form_tags()); ?>
             <?php endif; ?>
 
             <?php if (
@@ -685,39 +695,57 @@ abstract class MeprBaseGateway
                   $subscription->status === MeprSubscription::$active_str and
                   !$subscription->in_free_trial()
 ) : ?>
-          <?php ob_start(); ?>
-            <a href="<?php echo esc_url("{$account_url}{$account_delim}action=suspend&sub={$subscription->id}"); ?>" class="mepr-account-row-action mepr-account-suspend" onclick="return confirm('<?php esc_attr_e('Are you sure you want to pause this subscription?', 'memberpress'); ?>');"><?php esc_html_e('Pause', 'memberpress'); ?></a>
-          <?php echo MeprHooks::apply_filters('mepr_custom_pause_link', ob_get_clean(), $subscription); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+          <?php
+            // The pause confirmation lives in the account script, so queue it where the account page did not.
+            if (!wp_script_is('mp-account') && !wp_script_is('mepr-accountjs')) {
+                MeprCtrlFactory::fetch('account')->enqueue_scripts(true);
+            }
+
+                $pause_link = MeprView::capture(static function () use ($account_url, $account_delim, $subscription) {
+                    ?>
+            <a href="<?php echo esc_url("{$account_url}{$account_delim}action=suspend&sub={$subscription->id}&_wpnonce=" . wp_create_nonce('mepr_suspend_sub_' . $subscription->id)); ?>" class="mepr-account-row-action mepr-account-suspend" data-confirm="<?php esc_attr_e('Are you sure you want to pause this subscription?', 'memberpress'); ?>"><?php esc_html_e('Pause', 'memberpress'); ?></a>
+                    <?php
+                }); ?>
+          <?php echo wp_kses(MeprHooks::apply_filters('mepr_custom_pause_link', $pause_link, $subscription), MeprAppHelper::kses_form_tags()); ?>
             <?php elseif (
             $mepr_options->allow_suspend_subs and
                       $this->can('suspend-subscriptions') and
                       $subscription->status === MeprSubscription::$suspended_str
 ) : ?>
-          <div id="mepr-resume-sub-<?php echo esc_attr($subscription->id); ?>" class="mepr-white-popup mfp-hide">
+          <div id="mepr-resume-sub-<?php echo esc_attr($subscription->id); ?>" class="mepr-white-popup mepr-dialog-hidden">
             <div class="mepr-resume-sub-text">
               <?php esc_html_e('Are you sure you want to resume this subscription?', 'memberpress'); ?>
             </div>
-            <button class="mepr-btn mepr-left-margin mepr-confirm-yes" data-url="<?php echo esc_attr("{$account_url}{$account_delim}action=resume&sub={$subscription->id}"); ?>"><?php esc_html_e('Yes', 'memberpress'); ?></button>
+            <button class="mepr-btn mepr-left-margin mepr-confirm-yes" data-url="<?php echo esc_attr("{$account_url}{$account_delim}action=resume&sub={$subscription->id}&_wpnonce=" . wp_create_nonce('mepr_resume_sub_' . $subscription->id)); ?>"><?php esc_html_e('Yes', 'memberpress'); ?></button>
             <button class="mepr-btn mepr-confirm-no"><?php esc_html_e('No', 'memberpress'); ?></button>
           </div>
-          <?php ob_start(); ?>
+          <?php
+                $resume_link = MeprView::capture(static function () use ($subscription) {
+                    ?>
           <a href="#mepr-resume-sub-<?php echo esc_attr($subscription->id); ?>" class="mepr-open-resume-confirm mepr-account-row-action mepr-account-resume"><?php esc_html_e('Resume', 'memberpress'); ?></a>
-          <?php echo MeprHooks::apply_filters('mepr_custom_resume_link', ob_get_clean(), $subscription); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                    <?php
+                }); ?>
+          <?php echo wp_kses(MeprHooks::apply_filters('mepr_custom_resume_link', $resume_link, $subscription), MeprAppHelper::kses_form_tags()); ?>
             <?php endif; ?>
 
             <?php if ($mepr_options->allow_cancel_subs and $this->can('cancel-subscriptions') && $subscription->status === MeprSubscription::$active_str) : ?>
-          <div id="mepr-cancel-sub-<?php echo esc_attr($subscription->id); ?>" class="mepr-white-popup mfp-hide">
+          <div id="mepr-cancel-sub-<?php echo esc_attr($subscription->id); ?>" class="mepr-white-popup mepr-dialog-hidden">
             <div class="mepr-cancel-sub-text">
                 <?php esc_html_e('Are you sure you want to cancel this subscription?', 'memberpress'); ?>
             </div>
             <div class="mepr-cancel-sub-buttons">
-              <button class="mepr-btn mepr-left-margin mepr-confirm-yes" data-url="<?php echo esc_attr("{$account_url}{$account_delim}action=cancel&sub={$subscription->id}"); ?>"><?php esc_html_e('Yes', 'memberpress'); ?></button>
+              <button class="mepr-btn mepr-left-margin mepr-confirm-yes" data-url="<?php echo esc_attr("{$account_url}{$account_delim}action=cancel&sub={$subscription->id}&_wpnonce=" . wp_create_nonce('mepr_cancel_sub_' . $subscription->id)); ?>"><?php esc_html_e('Yes', 'memberpress'); ?></button>
               <button class="mepr-btn mepr-confirm-no"><?php esc_html_e('No', 'memberpress'); ?></button>
             </div>
           </div>
-                <?php ob_start(); ?>
+                <?php
+                $cancel_link = MeprView::capture(static function () use ($subscription) {
+                    ?>
                 <a href="#mepr-cancel-sub-<?php echo esc_attr($subscription->id); ?>" class="mepr-open-cancel-confirm mepr-account-row-action mepr-account-cancel"><?php esc_html_e('Cancel', 'memberpress'); ?></a>
-                <?php echo MeprHooks::apply_filters('mepr_custom_cancel_link', ob_get_clean(), $subscription); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                    <?php
+                });
+                ?>
+                <?php echo wp_kses(MeprHooks::apply_filters('mepr_custom_cancel_link', $cancel_link, $subscription), MeprAppHelper::kses_form_tags()); ?>
             <?php endif; ?>
         <?php endif; ?>
         <?php // </div> ?>
@@ -878,7 +906,7 @@ abstract class MeprBaseGateway
         <select <?php echo empty($name) ? '' : 'name="' . esc_attr($name) . '" '; ?>class="mepr-payment-form-select <?php echo empty($class) ? '' : esc_attr($class); ?>">
         <?php
         for ($i = 1; $i <= 12; $i++) {
-            $i_str        = $pad_zeros ? sprintf('%02d', $i) : (string) $i;
+            $i_str = $pad_zeros ? sprintf('%02d', $i) : (string) $i;
             ?>
             <option value="<?php echo esc_attr($i_str); ?>" <?php selected($selected, $i_str); ?>><?php echo esc_html($i_str); ?></option>
             <?php
@@ -976,6 +1004,20 @@ abstract class MeprBaseGateway
     public function get_renewal_base_date(MeprSubscription $sub)
     {
         return $sub->created_at;
+    }
+
+    /**
+     * The length of the subscription's current period at the gateway, for a
+     * gateway that reports its billing periods. MemberPress otherwise counts
+     * the period from the latest payment's recorded time.
+     *
+     * @param MeprSubscription $sub The subscription.
+     *
+     * @return integer|null The length in seconds, or null when the gateway gives none.
+     */
+    public function get_current_period_seconds(MeprSubscription $sub): ?int
+    {
+        return null;
     }
 
     /**

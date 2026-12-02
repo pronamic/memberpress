@@ -102,19 +102,13 @@ class MeprCouponsHelper
         }
 
         if ($multiple) {
-            $name_attr     = esc_attr($field_name) . '[]';
-            $id_attr       = esc_attr($field_name) . '[]';
-            $multiple_attr = 'multiple="true"';
-            $css_class     = empty($css_class) ? 'mepr-multi-select mepr-coupon-coupons-select' :
+            $field_name = $field_name . '[]';
+            $css_class  = empty($css_class) ? 'mepr-multi-select mepr-coupon-coupons-select' :
                 $css_class . ' mepr-multi-select mepr-coupon-coupons-select';
-        } else {
-            $name_attr     = $field_name;
-            $id_attr       = esc_attr($field_name);
-            $multiple_attr = '';
         }
 
         ?>
-      <select name="<?php echo $name_attr; ?>" id="<?php echo $id_attr; ?>" class="<?php echo esc_attr($css_class); ?>" <?php echo $multiple_attr; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- already escaped ?>>
+      <select name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="<?php echo esc_attr($css_class); ?>" <?php echo $multiple ? 'multiple="true"' : ''; ?>>
         <?php if ($default_text !== null && !$multiple) : ?>
           <option value=""><?php echo esc_html($default_text); ?></option>
         <?php endif; ?>
@@ -309,7 +303,7 @@ class MeprCouponsHelper
         }
         $time_interval = (int) MeprHooks::apply_filters('mepr_coupon_time_interval_from_time_frame', $time_interval, $time_frame);
         if (!empty($time_interval)) {
-            $date_query = sprintf('AND DATE(created_at) BETWEEN CURDATE() - INTERVAL %d DAY AND CURDATE()', $time_interval);
+            $date_query = sprintf('AND DATE(created_at) BETWEEN DATE(DATE_SUB(CURDATE(), INTERVAL %d DAY)) AND CURDATE()', $time_interval);
         }
         return $date_query;
     }
@@ -404,11 +398,11 @@ class MeprCouponsHelper
      */
     private static function extract_field_map_by_prefix(array $field_map, string $prefix): array
     {
-        $extracted = [];
+        $extracted              = [];
         $prefix_with_underscore = $prefix . '_';
         foreach ($field_map as $key => $value) {
             if (str_starts_with($key, $prefix_with_underscore)) {
-                $new_key            = str_replace($prefix_with_underscore, '', $key);
+                $new_key             = str_replace($prefix_with_underscore, '', $key);
                 $extracted[$new_key] = $value;
             }
         }
@@ -534,7 +528,7 @@ class MeprCouponsHelper
         $source_var = [];
         switch ($coupon_param_source) {
             case 'POST':
-                $source_var = $_POST;
+                $source_var = $_POST; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- read-only coupon code lookup.
                 break;
             case 'REQUEST':
                 $source_var = $_REQUEST; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- nonce verification not required here.
@@ -552,5 +546,277 @@ class MeprCouponsHelper
         }
 
         return '';
+    }
+
+    /**
+     * Filter eligible coupon IDs.
+     *
+     * Filters coupon data arrays to only include those whose coupon IDs
+     * have publish status.
+     *
+     * @param  array<array<string, mixed>> $coupons The coupons.
+     * @return array<array<string, mixed>> The eligible coupons.
+     */
+    private static function filter_eligible_coupons(array $coupons): array
+    {
+        if (empty($coupons)) {
+            return [];
+        }
+
+        // Extract coupon IDs.
+        $ids = array_column($coupons, MeprGroup::$group_coupon_coupon_id_str);
+        $ids = array_filter(array_map('intval', $ids));
+        if (empty($ids)) {
+            return [];
+        }
+
+        // Query for eligible coupon IDs in a single query.
+        $query = new WP_Query([
+            'post_type'      => MeprCoupon::$cpt,
+            'post__in'       => array_unique($ids),
+            'fields'         => 'ids',
+            'post_status'    => 'publish',
+            'posts_per_page' => -1,
+            'no_found_rows'  => true,
+        ]);
+
+        $eligible_ids = $query->posts;
+
+        // Filter original coupon data arrays to only include eligible IDs.
+        $filtered = [];
+        foreach ($coupons as $coupon_data) {
+            $coupon_id = intval($coupon_data[MeprGroup::$group_coupon_coupon_id_str] ?? 0);
+            if (in_array($coupon_id, $eligible_ids, true)) {
+                $filtered[] = array_merge($coupon_data, [MeprGroup::$group_coupon_coupon_id_str => $coupon_id]);
+            }
+        }
+
+        return $filtered;
+    }
+
+    /**
+     * Get existing coupons list for the group.
+     *
+     * @param  MeprGroup $group The group.
+     * @return void
+     */
+    public static function get_existing_coupons_list($group)
+    {
+        $coupons = $group->group_coupons;
+        if (!empty($coupons) && is_array($coupons)) {
+            // Collect all coupon IDs first for batch status fetching.
+            foreach ($coupons as &$coupon_data) {
+                $coupon_data[MeprGroup::$group_coupon_coupon_id_str] = intval(
+                    $coupon_data[MeprGroup::$group_coupon_coupon_id_str] ?? 0
+                );
+            }
+        }
+        $coupons = self::filter_eligible_coupons($coupons);
+
+        if (empty($coupons)) {
+            $unique_id        = wp_unique_id('coupon_');
+            $apply_box_id     = 'apply_schedule_box_' . $unique_id;
+            $unapply_box_id   = 'unapply_schedule_box_' . $unique_id;
+            $index            = 0;
+            $default_timezone = self::get_wp_selected_timezone_setting();
+
+            self::render_coupon_item([
+                'coupon_id'        => null,
+                'index'            => $index,
+                'apply_checked'    => false,
+                'apply_date_ts'    => 0,
+                'apply_timezone'   => $default_timezone,
+                'unapply_checked'  => false,
+                'unapply_date_ts'  => 0,
+                'unapply_timezone' => $default_timezone,
+                'apply_box_id'     => $apply_box_id,
+                'unapply_box_id'   => $unapply_box_id,
+            ]);
+            return;
+        }
+
+        foreach ($coupons as $index => $coupon_data) {
+            $should_apply     = (bool) ($coupon_data[MeprGroup::$group_coupon_should_apply_str] ?? false);
+            $should_unapply   = (bool) ($coupon_data[MeprGroup::$group_coupon_should_unapply_str] ?? false);
+            $apply_date_ts    = intval($coupon_data[MeprGroup::$group_coupon_applies_on_str] ?? 0);
+            $unapply_date_ts  = intval($coupon_data[MeprGroup::$group_coupon_unapplies_on_str] ?? 0);
+            $apply_timezone   = $coupon_data[MeprGroup::$group_coupon_apply_timezone_str]
+                ?? self::get_wp_selected_timezone_setting();
+            $unapply_timezone = $coupon_data[MeprGroup::$group_coupon_unapply_timezone_str]
+                ?? self::get_wp_selected_timezone_setting();
+
+            // Generate unique ID for DOM elements (generated fresh on each render).
+            $unique_id      = wp_unique_id('coupon_');
+            $apply_box_id   = 'apply_schedule_box_' . $unique_id;
+            $unapply_box_id = 'unapply_schedule_box_' . $unique_id;
+
+            self::render_coupon_item([
+                'coupon_id'        => $coupon_data[MeprGroup::$group_coupon_coupon_id_str],
+                'index'            => $index,
+                'apply_checked'    => $should_apply,
+                'apply_date_ts'    => $apply_date_ts,
+                'apply_timezone'   => $apply_timezone,
+                'unapply_checked'  => $should_unapply,
+                'unapply_date_ts'  => $unapply_date_ts,
+                'unapply_timezone' => $unapply_timezone,
+                'apply_box_id'     => $apply_box_id,
+                'unapply_box_id'   => $unapply_box_id,
+            ]);
+        }
+    }
+
+    /**
+     * Render a single coupon item.
+     *
+     * @param  array<string, mixed> $args Array of arguments.
+     * @return void
+     */
+    private static function render_coupon_item(array $args)
+    {
+        $coupon_id        = $args['coupon_id'] ?? null;
+        $index            = $args['index'] ?? 0;
+        $apply_checked    = $args['apply_checked'] ?? false;
+        $apply_date_ts    = $args['apply_date_ts'] ?? 0;
+        $apply_timezone   = empty($args['apply_timezone']) ?
+            self::get_wp_selected_timezone_setting() : $args['apply_timezone'];
+        $unapply_checked  = $args['unapply_checked'] ?? false;
+        $unapply_date_ts  = $args['unapply_date_ts'] ?? 0;
+        $unapply_timezone = empty($args['unapply_timezone']) ?
+            self::get_wp_selected_timezone_setting() : $args['unapply_timezone'];
+        $apply_box_id     = $args['apply_box_id'] ?? '';
+        $unapply_box_id   = $args['unapply_box_id'] ?? '';
+        $field_prefix     = $args['field_prefix'] ?? MeprGroup::$group_coupons_str;
+        ?>
+        <li class="coupon-item">
+            <?php MeprCouponsHelper::get_coupons_dropdown($coupon_id, $index); ?>
+          <div class="coupon-schedule-options">
+            <?php
+            $idx_prefix = "{$field_prefix}[{$index}]";
+            MeprView::render(
+                '/admin/groups/parts/coupon-schedule-option',
+                [
+                    'checkbox_field_name' => $idx_prefix . '[' . MeprGroup::$group_coupon_should_apply_str . ']',
+                    'label'               => __('Apply from date', 'memberpress'),
+                    'box_id'              => $apply_box_id,
+                    'box_class'           => 'apply-box',
+                    'checked'             => $apply_checked,
+                    'month_field'         => $idx_prefix . '[' . MeprGroup::$group_coupon_apply_month_str . ']',
+                    'day_field'           => $idx_prefix . '[' . MeprGroup::$group_coupon_apply_day_str . ']',
+                    'year_field'          => $idx_prefix . '[' . MeprGroup::$group_coupon_apply_year_str . ']',
+                    'hour_field'          => $idx_prefix . '[' . MeprGroup::$group_coupon_apply_hour_str . ']',
+                    'minute_field'        => $idx_prefix . '[' . MeprGroup::$group_coupon_apply_minute_str . ']',
+                    'timezone_field'      => $idx_prefix . '[' . MeprGroup::$group_coupon_apply_timezone_str . ']',
+                    'date_ts'             => $apply_date_ts,
+                    'timezone'            => $apply_timezone,
+                    'begin'               => true,
+                    'help'                => sprintf(
+                        // Translators: %1$s: open strong tag, %2$s: close strong tag.
+                        esc_html__(
+                            'Coupon applies starting from %1$s00 seconds%2$s of the selected hour and minute.',
+                            'memberpress'
+                        ),
+                        '<strong>',
+                        '</strong>'
+                    ),
+                ]
+            );
+            ?>
+            <?php
+            MeprView::render(
+                '/admin/groups/parts/coupon-schedule-option',
+                [
+                    'checkbox_field_name' => $idx_prefix . '[' . MeprGroup::$group_coupon_should_unapply_str . ']',
+                    'label'               => __('Unapply on date', 'memberpress'),
+                    'box_id'              => $unapply_box_id,
+                    'box_class'           => 'unapply-box',
+                    'checked'             => $unapply_checked,
+                    'month_field'         => $idx_prefix . '[' . MeprGroup::$group_coupon_unapply_month_str . ']',
+                    'day_field'           => $idx_prefix . '[' . MeprGroup::$group_coupon_unapply_day_str . ']',
+                    'year_field'          => $idx_prefix . '[' . MeprGroup::$group_coupon_unapply_year_str . ']',
+                    'hour_field'          => $idx_prefix . '[' . MeprGroup::$group_coupon_unapply_hour_str . ']',
+                    'minute_field'        => $idx_prefix . '[' . MeprGroup::$group_coupon_unapply_minute_str . ']',
+                    'timezone_field'      => $idx_prefix . '[' . MeprGroup::$group_coupon_unapply_timezone_str . ']',
+                    'date_ts'             => $unapply_date_ts,
+                    'timezone'            => $unapply_timezone,
+                    'begin'               => false,
+                    'help'                => sprintf(
+                        // Translators: %1$s: open strong tag, %2$s: close strong tag.
+                        esc_html__(
+                            'Coupon unapplies on %1$s59 seconds%2$s of the selected hour and minute.',
+                            'memberpress'
+                        ),
+                        '<strong>',
+                        '</strong>'
+                    ),
+                ]
+            );
+            ?>
+          </div>
+          <span class="remove-span">
+            <a href="" class="remove-coupon-item" title="Remove Coupon">
+              <i class="mp-icon mp-icon-cancel-circled mp-16"></i>
+            </a>
+          </span>
+        </li>
+        <?php
+    }
+
+    /**
+     * Get coupons dropdown.
+     *
+     * @param  integer        $chosen The chosen coupon ID.
+     * @param  integer|string $index  The index for the coupon (or 'TEMPLATE_INDEX' for template).
+     * @return void
+     */
+    public static function get_coupons_dropdown($chosen = null, $index = 'TEMPLATE_INDEX')
+    {
+        $field_name   = sprintf(
+            '%s[%s][%s]',
+            MeprGroup::$group_coupons_str,
+            $index,
+            MeprGroup::$group_coupon_coupon_id_str
+        );
+        $chosen_id    = intval($chosen);
+        $chosen_title = ($chosen_id > 0) ? get_the_title($chosen_id) : '';
+        ?>
+        <select name="<?php echo esc_attr($field_name); ?>"
+          class="group_coupons_dropdown mepr-coupon-search-select"
+          placeholder="<?php esc_attr_e('Type to search coupons...', 'memberpress'); ?>">
+          <?php if ($chosen_id > 0 && $chosen_title) : ?>
+            <option value="<?php echo esc_attr($chosen_id); ?>" selected="selected">
+                <?php echo esc_html($chosen_title); ?>
+            </option>
+          <?php endif; ?>
+        </select>
+        <?php
+    }
+
+    /**
+     * Get group coupon field map.
+     *
+     * Maps internal keys (should_start, start_month, etc.) to group coupon meta keys.
+     *
+     * @return array<string, string>
+     */
+    public static function get_group_coupon_field_map(): array
+    {
+        return [
+            'should_start'   => MeprGroup::$group_coupon_should_apply_str,
+            'should_end'     => MeprGroup::$group_coupon_should_unapply_str,
+            'start_month'    => MeprGroup::$group_coupon_apply_month_str,
+            'start_day'      => MeprGroup::$group_coupon_apply_day_str,
+            'start_year'     => MeprGroup::$group_coupon_apply_year_str,
+            'start_hour'     => MeprGroup::$group_coupon_apply_hour_str,
+            'start_minute'   => MeprGroup::$group_coupon_apply_minute_str,
+            'start_timezone' => MeprGroup::$group_coupon_apply_timezone_str,
+            'start_date_ts'  => MeprGroup::$group_coupon_applies_on_str,
+            'end_month'      => MeprGroup::$group_coupon_unapply_month_str,
+            'end_day'        => MeprGroup::$group_coupon_unapply_day_str,
+            'end_year'       => MeprGroup::$group_coupon_unapply_year_str,
+            'end_hour'       => MeprGroup::$group_coupon_unapply_hour_str,
+            'end_minute'     => MeprGroup::$group_coupon_unapply_minute_str,
+            'end_timezone'   => MeprGroup::$group_coupon_unapply_timezone_str,
+            'end_date_ts'    => MeprGroup::$group_coupon_unapplies_on_str,
+        ];
     }
 }

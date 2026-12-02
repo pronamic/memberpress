@@ -3,25 +3,14 @@
  *
  * @see https://developer.wordpress.org/block-editor/packages/packages-components/
  */
-import { InspectorControls, RichText, MediaUpload, MediaUploadCheck } from "@wordpress/block-editor";
+import { InspectorControls, MediaUpload, MediaUploadCheck, useBlockProps } from "@wordpress/block-editor";
 import {
-  PanelBody, ToggleControl, Disabled, Button, ResponsiveWrapper, Spinner
+  PanelBody, ToggleControl, Disabled, Button
 } from "@wordpress/components";
-
-import { __experimentalText as Text } from '@wordpress/components';
-
-/**
- * React hook that is used to mark the block wrapper element.
- * It provides all the necessary props like the class name.
- *
- * @see https://developer.wordpress.org/block-editor/packages/packages-block-editor/#useBlockProps
- */
-import { useBlockProps } from '@wordpress/block-editor';
+import { __ } from '@wordpress/i18n';
 import ServerSideRender from '@wordpress/server-side-render';
-import { useSelect } from '@wordpress/data';
 
 const ALLOWED_MEDIA_TYPES = ['image'];
-const { __ } = wp.i18n;
 
 /**
  * The edit function describes the structure of your block in the context of the
@@ -54,23 +43,23 @@ export default function Edit({ attributes, setAttributes }) {
     });
   };
 
-  const instructions = <p>{__('To edit the Welcome image, you need permission to upload media.', 'image-selector-example')}</p>;
+  const instructions = <p>{__('To edit the Welcome image, you need permission to upload media.', 'memberpress')}</p>;
 
   return (
     <div {...blockProps}>
 
       <InspectorControls>
-        <PanelBody title="Options" initialOpen={true}>
+        <PanelBody title={__('Options', 'memberpress')} initialOpen={true}>
 
           <ToggleControl
-            label="Show Welcome Image"
+            label={__('Show Welcome Image', 'memberpress')}
             checked={show_welcome_image}
             onChange={() => setAttributes({ show_welcome_image: !show_welcome_image })}
           />
           {show_welcome_image && <div className="editor-post-featured-image">
             <MediaUploadCheck fallback={instructions}>
               <MediaUpload
-                title={__('Welcome image', 'image-selector-example')}
+                title={__('Welcome image', 'memberpress')}
                 onSelect={onUpdateImage}
                 allowedTypes={ALLOWED_MEDIA_TYPES}
                 value={welcome_image}
@@ -79,15 +68,11 @@ export default function Edit({ attributes, setAttributes }) {
                   <Button
                     className={!welcome_image ? 'editor-post-featured-image__toggle' : 'editor-post-featured-image__preview'}
                     onClick={open}>
-                    {!welcome_image && (__('Set Welcome image', 'image-selector-example'))}
+                    {!welcome_image && (__('Set Welcome image', 'memberpress'))}
                     {!!welcome_image &&
-                      <ResponsiveWrapper
-                      naturalWidth={2000}
-                      naturalHeight={2000}
-                      isInline
-                      >
-                        <img className="mepr-editor-media-preview-img" src={welcome_image} alt={__('Welcome image', 'image-selector-example')} />
-                      </ResponsiveWrapper>
+                      <span className="mepr-editor-media-preview">
+                        <img className="mepr-editor-media-preview-img" src={welcome_image} alt={__('Welcome image', 'memberpress')} />
+                      </span>
                     }
                   </Button>
                   </div>
@@ -98,13 +83,13 @@ export default function Edit({ attributes, setAttributes }) {
             {!!welcome_image &&
               <MediaUploadCheck>
                 <MediaUpload
-                  title={__('Welcome image', 'image-selector-example')}
+                  title={__('Welcome image', 'memberpress')}
                   onSelect={onUpdateImage}
                   allowedTypes={ALLOWED_MEDIA_TYPES}
                   value={welcome_image}
                   render={({ open }) => (
-                    <Button onClick={open} isDefault isLarge>
-                      {__('Replace Welcome Image', 'image-selector-example')}
+                    <Button onClick={open} variant="secondary">
+                      {__('Replace Welcome Image', 'memberpress')}
                     </Button>
                   )}
                 />
@@ -113,7 +98,7 @@ export default function Edit({ attributes, setAttributes }) {
             {!!welcome_image &&
               <MediaUploadCheck>
                 <Button onClick={onRemoveImage} className="" isLink isDestructive>
-                  {__('Remove Welcome Image', 'image-selector-example')}
+                  {__('Remove Welcome Image', 'memberpress')}
                 </Button>
               </MediaUploadCheck>
             }

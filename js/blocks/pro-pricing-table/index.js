@@ -17,6 +17,7 @@
   * @see https://developer.wordpress.org/block-editor/developers/block-api/#registering-a-block
   */
  registerBlockType( 'memberpress/pro-pricing-table', {
+  apiVersion: 3,
   title: __("MP ReadyLaunch™ Pricing Table", "memberpress"),
   icon: "money-alt", // https://developer.wordpress.org/resource/dashicons/
   category: "memberpress",

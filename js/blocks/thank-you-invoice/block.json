@@ -1,0 +1,21 @@
+{
+    "$schema": "https://schemas.wp.org/trunk/block.json",
+    "apiVersion": 3,
+    "name": "memberpress/thank-you-invoice",
+    "title": "Thank You Invoice",
+    "category": "memberpress",
+    "textdomain": "memberpress",
+    "ancestor": [
+        "memberpress/thank-you"
+    ],
+    "icon": "media-spreadsheet",
+    "supports": {
+        "lock": false,
+        "customClassName": true,
+        "className": true
+    },
+    "attributes": {},
+    "editorStyle": "file:../../build/blocks.css",
+    "style": "file:../../build/style-blocks.css"
+}
+

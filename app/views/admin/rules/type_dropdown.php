@@ -7,7 +7,7 @@
 
 defined('ABSPATH') || exit;
 
-$current_post_id    = isset($_GET['post']) ? (int) $_GET['post'] : 0;
+$current_post_id    = (int) MeprAppCtrl::get_param('post');
 $selected           = $current_post_id > 0 ? $selected : ''; // Remove selection on new rule creation (default value is 'all').
 $type_field_name    = MeprRule::$mepr_type_str;
 $content_field_name = MeprRule::$mepr_content_str;

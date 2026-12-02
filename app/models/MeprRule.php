@@ -11,14 +11,14 @@ class MeprRule extends MeprCptModel
      *
      * @var string
      */
-    public static $mepr_type_str              = '_mepr_rules_type';
+    public static $mepr_type_str = '_mepr_rules_type';
 
     /**
      * Meta key for rule content.
      *
      * @var string
      */
-    public static $mepr_content_str           = '_mepr_rules_content';
+    public static $mepr_content_str = '_mepr_rules_content';
 
     /**
      * Meta key for whether rule content is a regular expression.
@@ -32,126 +32,126 @@ class MeprRule extends MeprCptModel
      *
      * @var string
      */
-    public static $drip_enabled_str           = '_mepr_rules_drip_enabled';
+    public static $drip_enabled_str = '_mepr_rules_drip_enabled';
 
     /**
      * Meta key for drip time amount.
      *
      * @var string
      */
-    public static $drip_amount_str            = '_mepr_rules_drip_amount';
+    public static $drip_amount_str = '_mepr_rules_drip_amount';
 
     /**
      * Meta key for drip time unit (days, weeks, etc).
      *
      * @var string
      */
-    public static $drip_unit_str              = '_mepr_rules_drip_unit';
+    public static $drip_unit_str = '_mepr_rules_drip_unit';
 
     /**
      * Meta key for drip trigger event.
      *
      * @var string
      */
-    public static $drip_after_str             = '_mepr_rules_drip_after';
+    public static $drip_after_str = '_mepr_rules_drip_after';
 
     /**
      * Meta key for fixed date drip trigger.
      *
      * @var string
      */
-    public static $drip_after_fixed_str       = '_mepr_rules_drip_after_fixed';
+    public static $drip_after_fixed_str = '_mepr_rules_drip_after_fixed';
 
     /**
      * Meta key for whether content expiration is enabled.
      *
      * @var string
      */
-    public static $expires_enabled_str        = '_mepr_rules_expires_enabled';
+    public static $expires_enabled_str = '_mepr_rules_expires_enabled';
 
     /**
      * Meta key for expiration time amount.
      *
      * @var string
      */
-    public static $expires_amount_str         = '_mepr_rules_expires_amount';
+    public static $expires_amount_str = '_mepr_rules_expires_amount';
 
     /**
      * Meta key for expiration time unit (days, weeks, etc).
      *
      * @var string
      */
-    public static $expires_unit_str           = '_mepr_rules_expires_unit';
+    public static $expires_unit_str = '_mepr_rules_expires_unit';
 
     /**
      * Meta key for expiration trigger event.
      *
      * @var string
      */
-    public static $expires_after_str          = '_mepr_rules_expires_after';
+    public static $expires_after_str = '_mepr_rules_expires_after';
 
     /**
      * Meta key for fixed date expiration trigger.
      *
      * @var string
      */
-    public static $expires_after_fixed_str    = '_mepr_rules_expires_after_fixed';
+    public static $expires_after_fixed_str = '_mepr_rules_expires_after_fixed';
 
     /**
      * Meta key for unauthorized excerpt type.
      *
      * @var string
      */
-    public static $unauth_excerpt_type_str    = '_mepr_rules_unauth_excerpt_type';
+    public static $unauth_excerpt_type_str = '_mepr_rules_unauth_excerpt_type';
 
     /**
      * Meta key for unauthorized excerpt size.
      *
      * @var string
      */
-    public static $unauth_excerpt_size_str    = '_mepr_rules_unauth_excerpt_size';
+    public static $unauth_excerpt_size_str = '_mepr_rules_unauth_excerpt_size';
 
     /**
      * Meta key for unauthorized message type.
      *
      * @var string
      */
-    public static $unauth_message_type_str    = '_mepr_rules_unauth_message_type';
+    public static $unauth_message_type_str = '_mepr_rules_unauth_message_type';
 
     /**
      * Meta key for unauthorized message content.
      *
      * @var string
      */
-    public static $unauth_message_str         = '_mepr_rules_unath_message';
+    public static $unauth_message_str = '_mepr_rules_unath_message';
 
     /**
      * Meta key for unauthorized login form display setting.
      *
      * @var string
      */
-    public static $unauth_login_str           = '_mepr_rules_unath_login';
+    public static $unauth_login_str = '_mepr_rules_unath_login';
 
     /**
      * Meta key for auto-generated title setting.
      *
      * @var string
      */
-    public static $auto_gen_title_str         = '_mepr_auto_gen_title';
+    public static $auto_gen_title_str = '_mepr_auto_gen_title';
 
     /**
      * Nonce name for rule forms.
      *
      * @var string
      */
-    public static $mepr_nonce_str            = 'mepr_rules_nonce';
+    public static $mepr_nonce_str = 'mepr_rules_nonce';
 
     /**
      * Option name for the last database cleanup run timestamp.
      *
      * @var string
      */
-    public static $last_run_str              = 'mepr_rules_db_cleanup_last_run';
+    public static $last_run_str = 'mepr_rules_db_cleanup_last_run';
 
     /**
      * Meta key for modern paywall display setting.
@@ -218,7 +218,7 @@ class MeprRule extends MeprCptModel
             'mepr_rule_access_types',
             [
                 [
-                    'label' => __('Membership', 'memberpress'),
+                    'label' => __('Product', 'memberpress'),
                     'value' => 'membership',
                 ],
                 [
@@ -647,7 +647,7 @@ class MeprRule extends MeprCptModel
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $lookup = $wpdb->get_results(
-            $wpdb->prepare("SELECT ID, post_title FROM {$wpdb->posts} WHERE post_type = %s", $type),
+            $wpdb->prepare('SELECT ID, post_title FROM %i WHERE post_type = %s', $wpdb->posts, $type),
             OBJECT_K
         );
 
@@ -673,22 +673,23 @@ class MeprRule extends MeprCptModel
     public static function search_singles($type, $search = '', $limit = 25)
     {
         global $wpdb;
-        $query = 'SELECT p.ID AS id, p.post_title AS label ' .
-               "FROM {$wpdb->posts} AS p " .
-              'WHERE p.post_type=%s ' .
-                'AND (p.post_status=%s || p.post_status=%s) ';
+        $search_sql = '';
 
         if (!empty($search)) {
-            $query .= 'AND ( p.ID LIKE %s OR p.post_title LIKE %s ) ';
-            $query .= 'LIMIT %d';
-            $escaped_search = $wpdb->esc_like($search);
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $prepared_query = $wpdb->prepare($query, $type, 'publish', 'future', "%{$escaped_search}%", "%{$escaped_search}%", (int)$limit);
-        } else {
-            $query .= 'LIMIT %d';
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $prepared_query = $wpdb->prepare($query, $type, 'publish', 'future', (int)$limit);
+            $like       = '%' . $wpdb->esc_like($search) . '%';
+            $search_sql = $wpdb->prepare('AND ( p.ID LIKE %s OR p.post_title LIKE %s ) ', $like, $like);
         }
+
+        $prepared_query = $wpdb->prepare(
+            'SELECT p.ID AS id, p.post_title AS label ' .
+            'FROM %i AS p ' .
+            'WHERE p.post_type=%s ' .
+            'AND (p.post_status=%s || p.post_status=%s) ',
+            $wpdb->posts,
+            $type,
+            'publish',
+            'future'
+        ) . $search_sql . $wpdb->prepare('LIMIT %d', (int) $limit);
 
         $prepared_query = MeprHooks::apply_filters('mepr_search_singles_query', $prepared_query, $type, $search);
 
@@ -698,7 +699,7 @@ class MeprRule extends MeprCptModel
                 $i->desc = "ID: {$i->id} | Slug: {$i->slug}";
                 return $i;
             },
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- The base query is prepared above; filters own the SQL they return.
             $wpdb->get_results($prepared_query)
         );
     }
@@ -717,11 +718,12 @@ class MeprRule extends MeprCptModel
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $i = $wpdb->get_row($wpdb->prepare(
             'SELECT p.ID AS id, p.post_title AS label ' .
-            "FROM {$wpdb->posts} AS p " .
+            'FROM %i AS p ' .
             'WHERE p.post_type=%s ' .
             'AND (p.post_status=%s || p.post_status=%s) ' .
             'AND p.ID=%d ' .
             'LIMIT 1',
+            $wpdb->posts,
             $type,
             'publish',
             'future',
@@ -818,15 +820,17 @@ class MeprRule extends MeprCptModel
         global $wpdb;
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $terms = $wpdb->get_results(
+        $terms = $wpdb->get_results($wpdb->prepare(
             "
             SELECT t.term_id, t.name
-                FROM {$wpdb->terms} AS t
-            JOIN {$wpdb->term_taxonomy} AS tx
+                FROM %i AS t
+            JOIN %i AS tx
                 ON t.term_id=tx.term_id
                 AND tx.taxonomy='category'
-            "
-        );
+            ",
+            $wpdb->terms,
+            $wpdb->term_taxonomy
+        ));
 
         $contents = [];
         if (!empty($terms)) {
@@ -849,28 +853,35 @@ class MeprRule extends MeprCptModel
     public static function search_terms($tax, $search = '', $limit = 25)
     {
         global $wpdb;
-        $query = 'SELECT t.term_id AS id, t.name AS label, t.slug AS slug ' .
-               "FROM {$wpdb->terms} AS t " .
-               "JOIN {$wpdb->term_taxonomy} AS tx " .
-                 'ON t.term_id=tx.term_id ' .
-                'AND tx.taxonomy=%s ';
 
-        if (!empty($search)) {
-            $query .= 'WHERE ( t.term_id LIKE %s OR t.name LIKE %s OR t.slug LIKE %s OR tx.description LIKE %s ) ';
-            $query .= 'LIMIT %d';
-            $s      = '%' . $wpdb->esc_like($search) . '%';
-            $prepared_query = $wpdb->prepare($query, $tax, $s, $s, $s, $s, (int)$limit); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-        } else {
-            $query .= 'LIMIT %d';
-            $prepared_query = $wpdb->prepare($query, $tax, (int)$limit); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-        }
+        // An empty search becomes '%%', which matches every term.
+        $like = '%' . $wpdb->esc_like(empty($search) ? '' : $search) . '%';
 
         return array_map(
             function ($i) {
                 $i->desc = "ID: {$i->id} | Slug: {$i->slug}";
                 return $i;
             },
-            $wpdb->get_results($prepared_query) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+            $wpdb->get_results(
+                $wpdb->prepare(
+                    'SELECT t.term_id AS id, t.name AS label, t.slug AS slug ' .
+                    'FROM %i AS t ' .
+                    'JOIN %i AS tx ' .
+                    'ON t.term_id=tx.term_id ' .
+                    'AND tx.taxonomy=%s ' .
+                    'WHERE ( t.term_id LIKE %s OR t.name LIKE %s OR t.slug LIKE %s OR tx.description LIKE %s ) ' .
+                    'LIMIT %d',
+                    $wpdb->terms,
+                    $wpdb->term_taxonomy,
+                    $tax,
+                    $like,
+                    $like,
+                    $like,
+                    $like,
+                    (int) $limit
+                )
+            )
         );
     }
 
@@ -888,12 +899,14 @@ class MeprRule extends MeprCptModel
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $i = $wpdb->get_row($wpdb->prepare(
             'SELECT t.term_id AS id, t.name AS label, t.slug AS slug ' .
-            "FROM {$wpdb->terms} AS t " .
-            "JOIN {$wpdb->term_taxonomy} AS tx " .
+            'FROM %i AS t ' .
+            'JOIN %i AS tx ' .
             'ON t.term_id=tx.term_id ' .
             'AND tx.taxonomy=%s ' .
             'WHERE t.term_id=%d ' .
             'LIMIT 1',
+            $wpdb->terms,
+            $wpdb->term_taxonomy,
             $tax,
             $id
         ));
@@ -952,15 +965,17 @@ class MeprRule extends MeprCptModel
         global $wpdb;
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $terms = $wpdb->get_results(
+        $terms = $wpdb->get_results($wpdb->prepare(
             "
             SELECT t.term_id, t.name
-                FROM {$wpdb->terms} AS t
-            JOIN {$wpdb->term_taxonomy} AS tx
+                FROM %i AS t
+            JOIN %i AS tx
                 ON t.term_id=tx.term_id
                 AND tx.taxonomy='post_tag'
-            "
-        );
+            ",
+            $wpdb->terms,
+            $wpdb->term_taxonomy
+        ));
 
         $contents = [];
         if (!empty($terms)) {
@@ -1019,17 +1034,17 @@ class MeprRule extends MeprCptModel
     {
         global $wpdb;
 
-        $query = $wpdb->prepare(
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $terms = $wpdb->get_results($wpdb->prepare(
             'SELECT t.term_id, t.name ' .
-            "FROM {$wpdb->terms} AS t " .
-            "JOIN {$wpdb->term_taxonomy} AS tx " .
+            'FROM %i AS t ' .
+            'JOIN %i AS tx ' .
               'ON t.term_id=tx.term_id ' .
              'AND tx.taxonomy=%s',
+            $wpdb->terms,
+            $wpdb->term_taxonomy,
             $tax
-        );
-
-        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
-        $terms = $wpdb->get_results($query);
+        ));
 
         $contents = [];
         if (!empty($terms)) {
@@ -1070,13 +1085,17 @@ class MeprRule extends MeprCptModel
      * Check if a post is an exception to a rule.
      * We just assume this will only be called on posts that are the correct type
      *
-     * @param  WP_Post  $post       The post object.
-     * @param  MeprRule $rule       The rule object.
-     * @param  array    $exceptions The list of exceptions.
+     * @param  \WP_Post|object|null $post       Post or other object with numeric ID (e.g. course models); false/null rejected.
+     * @param  MeprRule             $rule       The rule object.
+     * @param  array                $exceptions The list of exceptions.
      * @return boolean
      */
     public static function is_exception_to_rule($post, $rule, $exceptions = [])
     {
+        if (!is_object($post) || !isset($post->ID) || (int) $post->ID <= 0) {
+            return false;
+        }
+
         $rule_exceptions = explode(',', preg_replace('#\s#', '', $rule->mepr_content));
         $exceptions      = array_unique(array_merge($rule_exceptions, $exceptions));
         return in_array($post->ID, array_map('intval', $exceptions), true);
@@ -1183,7 +1202,7 @@ class MeprRule extends MeprCptModel
 
                     if (
                         ($curr_rule->is_mepr_content_regexp && preg_match('~' . $curr_rule->mepr_content . '~i', $uri)) ||
-                        (!$curr_rule->is_mepr_content_regexp && strpos($uri, $curr_rule->mepr_content) === 0)
+                        (!$curr_rule->is_mepr_content_regexp && stripos($uri, $curr_rule->mepr_content) === 0)
                     ) {
                         $post_rules[] = $curr_rule;
                     }
@@ -1276,6 +1295,7 @@ class MeprRule extends MeprCptModel
             return $is_locked[$md5_uri];
         }
 
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only redirect loop guard.
         if (isset($_GET['action']) && $_GET['action'] === 'mepr_unauthorized' && $current_post !== false && $current_post->ID === $mepr_options->login_page_id) {
             $is_locked[$md5_uri] = false;
             return $is_locked[$md5_uri]; // Don't override the login page content duh!
@@ -1284,6 +1304,12 @@ class MeprRule extends MeprCptModel
         if (MeprUtils::is_logged_in_and_an_admin()) {
             $is_locked[$md5_uri] = false;
             return $is_locked[$md5_uri]; // If user is an admin, let's not go on.
+        }
+
+        // Cart checkout page must be visible to guests for guest checkout (CHKT-02).
+        if (!empty($mepr_options->cart_checkout_page_id) && $current_post !== false && (int) $current_post->ID === (int) $mepr_options->cart_checkout_page_id) {
+            $is_locked[$md5_uri] = false;
+            return $is_locked[$md5_uri];
         }
 
         $rules = MeprRule::get_rules($uri);
@@ -1355,11 +1381,15 @@ class MeprRule extends MeprCptModel
      * Check if a post is locked.
      * Move to MeprProduct once it's in place
      *
-     * @param  WP_Post $post The post object.
+     * @param  \WP_Post|null $post Post, page, or CPT as WP_Post; null or other types are treated as not locked.
      * @return boolean
      */
     public static function is_locked($post)
     {
+        if (! $post instanceof \WP_Post) {
+            return false;
+        }
+
         // Tested.
         $mepr_options = MeprOptions::fetch();
         static $is_locked;
@@ -1380,6 +1410,12 @@ class MeprRule extends MeprCptModel
 
         // Can't rule the login page lest we end up in an infinite loop.
         if ($post->ID === $mepr_options->login_page_id) {
+            $is_locked[$post->ID] = false;
+            return $is_locked[$post->ID];
+        }
+
+        // Cart checkout page must be visible to guests for guest checkout (CHKT-02).
+        if (!empty($mepr_options->cart_checkout_page_id) && (int) $post->ID === (int) $mepr_options->cart_checkout_page_id) {
             $is_locked[$post->ID] = false;
             return $is_locked[$post->ID];
         }
@@ -1817,32 +1853,10 @@ class MeprRule extends MeprCptModel
      *
      * @return void
      */
-    public static function cleanup_db() // DontTest.
+    public static function cleanup_db()
     {
-        global $wpdb;
-
-        $date     = time();
-        $last_run = get_option(self::$last_run_str, 0); // Prevents all this code from executing on every page load.
-
-        if (($date - $last_run) > 86400) {
-            update_option(self::$last_run_str, $date);
-
-            $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-                $wpdb->prepare(
-                    "DELETE FROM {$wpdb->postmeta}
-                    WHERE post_id IN (SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_status = 'auto-draft')",
-                    self::$cpt
-                )
-            );
-
-            $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-                $wpdb->prepare(
-                    "DELETE FROM {$wpdb->posts}
-                     WHERE post_type = %s AND
-                           post_status = 'auto-draft'",
-                    self::$cpt
-                )
-            );
+        if (self::claim_cleanup_run(self::$last_run_str, MeprUtils::days(1))) {
+            self::delete_auto_drafts();
         }
     }
 
@@ -1861,13 +1875,8 @@ class MeprRule extends MeprCptModel
         $rule_file_dir        = "{$rule_file_path}/mepr/rules";
 
         if (!is_dir($rule_file_dir)) {
-            try {
-                $filesystem = MeprFilesystem::get();
-
-                $filesystem->mkdir($rule_file_dir);
-                $filesystem->chmod($rule_file_dir, 0777);
-            } catch (Exception $e) {
-                MeprUtils::debug_log($e->getMessage());
+            if (!wp_mkdir_p($rule_file_dir)) {
+                MeprUtils::debug_log("Could not create rule file directory: {$rule_file_dir}");
                 return '';
             }
         }
@@ -1964,6 +1973,18 @@ class MeprRule extends MeprCptModel
      */
     public static function get_post_unauth_settings($post)
     {
+        // No valid post to read meta from (e.g. an invalid `mepr-unauth-page`
+        // request) — return the documented defaults rather than warning on null.
+        if (!is_object($post) || !isset($post->ID) || (int) $post->ID <= 0) {
+            return (object) [
+                'unauth_message_type' => 'default',
+                'unauth_message'      => '',
+                'unauth_login'        => 'default',
+                'unauth_excerpt_type' => 'default',
+                'unauth_excerpt_size' => 100,
+            ];
+        }
+
         // Get values.
         $unauth_message_type = get_post_meta($post->ID, '_mepr_unauthorized_message_type', true);
         $unauth_message      = get_post_meta($post->ID, '_mepr_unauthorized_message', true);
@@ -1995,10 +2016,17 @@ class MeprRule extends MeprCptModel
      */
     public static function get_unauth_settings_for($post)
     {
+        $global_settings = self::get_global_unauth_settings();
+
+        // No valid post (e.g. an invalid `mepr-unauth-page` request) — fall back
+        // to the global settings rather than warning on null.
+        if (!is_object($post) || !isset($post->ID) || (int) $post->ID <= 0) {
+            return $global_settings;
+        }
+
         $mepr_options = MeprOptions::fetch();
 
         $unauth          = (object)[];
-        $global_settings = self::get_global_unauth_settings();
         $post_settings   = self::get_post_unauth_settings($post);
 
         $rules = MeprRule::get_rules($post);
@@ -2063,7 +2091,7 @@ class MeprRule extends MeprCptModel
             }
         } elseif ($unauth->excerpt_type === 'excerpt') {
             global $wp_filter;
-            $content_filters          = $wp_filter['the_content'];
+            $content_filters = $wp_filter['the_content'];
             // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
             $wp_filter['the_content'] = (class_exists('WP_Hook')) ? new WP_Hook() : []; // WP 4.7 adds WP_Hook class.
 
@@ -2119,8 +2147,18 @@ class MeprRule extends MeprCptModel
     /**
      * Get the matched content for a rule.
      *
+     * Rules without matchable content, such as custom rules, return an empty
+     * result: 0 when counting, an empty string for `sql` and an empty array
+     * otherwise.
+     *
+     * The order is a comma separated list of `p.<column>` references, each
+     * with an optional ASC or DESC; an empty value disables sorting and
+     * anything else falls back to `p.post_date`. The fields are `p.*` or a
+     * comma separated list of `p.<column>` references; anything else falls
+     * back to `p.*`.
+     *
      * @param  boolean $count  Whether to count the matched content.
-     * @param  string  $type   The type of content to return.
+     * @param  string  $type   The type of content to return: `objects`, `ids` or `sql`.
      * @param  string  $order  The order of the content.
      * @param  string  $fields The fields to select.
      * @return mixed
@@ -2133,125 +2171,156 @@ class MeprRule extends MeprCptModel
             $fields = 'COUNT(*)';
         } elseif ($type === 'ids') {
             $fields = 'p.ID';
+        } elseif (!preg_match('/^p\.(\*|\w+)(,\s*p\.\w+)*$/', $fields)) {
+            $fields = 'p.*';
+        }
+
+        if (!empty($order) && !preg_match('/^p\.\w+(\s+(ASC|DESC))?(,\s*p\.\w+(\s+(ASC|DESC))?)*$/i', $order)) {
+            $order = 'p.post_date';
+        }
+
+        $select      = "SELECT {$fields} FROM ";
+        $exclude_sql = '';
+        $query       = '';
+
+        // Posts to leave out of the "all" rules.
+        if (!empty($this->mepr_content)) {
+            $excluded    = array_map('absint', explode(',', $this->mepr_content));
+            $exclude_sql = $wpdb->prepare(
+                ' AND p.ID NOT IN (' . implode(',', array_fill(0, count($excluded), '%d')) . ')',
+                $excluded
+            );
         }
 
         if ($this->mepr_type !== 'custom') {
             if ($this->mepr_type === 'all') {
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                $query = "SELECT {$fields} FROM {$wpdb->posts} AS p " .
-                  "WHERE (p.post_status='publish' || p.post_status='future')";
-
-                if (!empty($this->mepr_content)) {
-                    $query .= ' AND p.ID NOT IN (' . preg_replace('/ /', '', $this->mepr_content) . ')';
-                }
+                $query = $select . $wpdb->prepare(
+                    '%i AS p ' .
+                    "WHERE (p.post_status='publish' || p.post_status='future')",
+                    $wpdb->posts
+                ) . $exclude_sql;
             } elseif (preg_match('#^all_tax_(.*?)$#', $this->mepr_type, $matches)) {
                 // Custom Taxonomies.
-                $query = $wpdb->prepare(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "SELECT {$fields} FROM {$wpdb->posts} AS p " .
-                                  "INNER JOIN {$wpdb->terms} AS t " .
+                $query = $select . $wpdb->prepare(
+                    '%i AS p ' .
+                                  'INNER JOIN %i AS t ' .
                                      'ON t.slug=%s ' .
-                                  "INNER JOIN {$wpdb->term_taxonomy} AS x " .
+                                  'INNER JOIN %i AS x ' .
                                      'ON x.term_id=t.term_id ' .
                                     'AND x.taxonomy=%s ' .
-                                  "INNER JOIN {$wpdb->term_relationships} AS r " .
+                                  'INNER JOIN %i AS r ' .
                                      'ON r.object_id=p.ID ' .
                                     'AND r.term_taxonomy_id=x.term_taxonomy_id ' .
                                   "WHERE (p.post_status='publish'|| p.post_status='future')",
+                    $wpdb->posts,
+                    $wpdb->terms,
                     $this->mepr_content,
-                    $matches[1]
+                    $wpdb->term_taxonomy,
+                    $matches[1],
+                    $wpdb->term_relationships
                 );
             } elseif (preg_match('#^all_(.*?)$#', $this->mepr_type, $matches)) {
                 // Custom Post Types.
-                $query = $wpdb->prepare(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "SELECT {$fields} FROM {$wpdb->posts} AS p " .
-                                  "WHERE (p.post_status='publish' || p.post_status='future') " .
-                                    'AND p.post_type=%s',
+                $query = $select . $wpdb->prepare(
+                    '%i AS p ' .
+                    "WHERE (p.post_status='publish' || p.post_status='future') " .
+                    'AND p.post_type=%s',
+                    $wpdb->posts,
                     $matches[1]
-                );
-
-                if (!empty($this->mepr_content)) {
-                    $query .= ' AND p.ID NOT IN (' . preg_replace('/ /', '', $this->mepr_content) . ')';
-                }
+                ) . $exclude_sql;
             } elseif (preg_match('#^single_(.*?)$#', $this->mepr_type, $matches)) {
                 // Custom Post Type.
-                $query = $wpdb->prepare(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "SELECT {$fields} FROM {$wpdb->posts} AS p " .
+                $query = $select . $wpdb->prepare(
+                    '%i AS p ' .
                                   "WHERE (p.post_status='publish' || p.post_status='future') " .
                                     'AND p.ID=%d ' .
                                     'AND p.post_type=%s',
+                    $wpdb->posts,
                     $this->mepr_content,
                     $matches[1]
                 );
             } elseif (preg_match('#^parent_(.*?)$#', $this->mepr_type, $matches)) {
                 // Custom Post Type.
-                $query = $wpdb->prepare(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "SELECT {$fields} FROM {$wpdb->posts} AS p " .
+                $query = $select . $wpdb->prepare(
+                    '%i AS p ' .
                                   "WHERE (p.post_status='publish' || p.post_status='future') " .
                                     'AND p.post_parent=%s ' .
                                     'AND p.post_type=%s',
+                    $wpdb->posts,
                     $this->mepr_content,
                     $matches[1]
                 );
             } elseif ($this->mepr_type === 'category') {
                 // Posts Categorized.
-                $query = $wpdb->prepare(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "SELECT {$fields} FROM {$wpdb->posts} AS p " .
-                                  "INNER JOIN {$wpdb->terms} AS t " .
+                $query = $select . $wpdb->prepare(
+                    '%i AS p ' .
+                                  'INNER JOIN %i AS t ' .
                                      'ON t.slug=%s ' .
-                                  "INNER JOIN {$wpdb->term_taxonomy} AS x " .
+                                  'INNER JOIN %i AS x ' .
                                      'ON x.term_id=t.term_id ' .
                                     "AND x.taxonomy='category' " .
-                                  "INNER JOIN {$wpdb->term_relationships} AS r " .
+                                  'INNER JOIN %i AS r ' .
                                      'ON r.object_id=p.ID ' .
                                     'AND r.term_taxonomy_id=x.term_taxonomy_id ' .
                                   "WHERE (p.post_status='publish' || p.post_status='future') " .
                                     "AND p.post_type='post'",
-                    $this->mepr_content
+                    $wpdb->posts,
+                    $wpdb->terms,
+                    $this->mepr_content,
+                    $wpdb->term_taxonomy,
+                    $wpdb->term_relationships
                 );
             } elseif ($this->mepr_type === 'tag') {
                 // Posts Tagged.
-                $query = $wpdb->prepare(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "SELECT {$fields} FROM {$wpdb->posts} AS p " .
-                                  "INNER JOIN {$wpdb->terms} AS t " .
+                $query = $select . $wpdb->prepare(
+                    '%i AS p ' .
+                                  'INNER JOIN %i AS t ' .
                                      'ON t.slug=%s ' .
-                                  "INNER JOIN {$wpdb->term_taxonomy} AS x " .
+                                  'INNER JOIN %i AS x ' .
                                      'ON x.term_id=t.term_id ' .
                                     "AND x.taxonomy='post_tag' " .
-                                  "INNER JOIN {$wpdb->term_relationships} AS r " .
+                                  'INNER JOIN %i AS r ' .
                                      'ON r.object_id=p.ID ' .
                                     'AND r.term_taxonomy_id=x.term_taxonomy_id ' .
                                   "WHERE (p.post_status='publish' || p.post_status='future') " .
                                     "AND p.post_type='post'",
-                    $this->mepr_content
+                    $wpdb->posts,
+                    $wpdb->terms,
+                    $this->mepr_content,
+                    $wpdb->term_taxonomy,
+                    $wpdb->term_relationships
                 );
             } elseif (preg_match('#^tax_(.*?)\|\|cpt_(.*?)$#', $this->mepr_type, $matches)) {
                 // Custom Taxonomies and Post Types.
-                $query = $wpdb->prepare(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "SELECT {$fields} FROM {$wpdb->posts} AS p " .
-                                  "INNER JOIN {$wpdb->terms} AS t " .
+                $query = $select . $wpdb->prepare(
+                    '%i AS p ' .
+                                  'INNER JOIN %i AS t ' .
                                      'ON t.slug=%s ' .
-                                  "INNER JOIN {$wpdb->term_taxonomy} AS x " .
+                                  'INNER JOIN %i AS x ' .
                                      'ON x.term_id=t.term_id ' .
                                     'AND x.taxonomy=%s ' .
-                                  "INNER JOIN {$wpdb->term_relationships} AS r " .
+                                  'INNER JOIN %i AS r ' .
                                      'ON r.object_id=p.ID ' .
                                     'AND r.term_taxonomy_id=x.term_taxonomy_id ' .
                                   "WHERE (p.post_status='publish' || p.post_status='future') " .
                                     'AND p.post_type=%s',
+                    $wpdb->posts,
+                    $wpdb->terms,
                     $this->mepr_content,
+                    $wpdb->term_taxonomy,
                     $matches[1],
+                    $wpdb->term_relationships,
                     $matches[2]
                 );
             }
         }
 
+        // Custom rules and unrecognized types have no content to match.
+        if ('' === $query) {
+            return 'sql' === $type ? '' : ($count ? 0 : []);
+        }
+
+        // The order only ever holds the posts table columns accepted above.
         if (!$count and !empty($order)) {
             $query .= " ORDER BY {$order}";
         }
@@ -2259,13 +2328,13 @@ class MeprRule extends MeprCptModel
         if ($type === 'sql') {
             return $query;
         } elseif ($count) {
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared per rule type; the select list and order are posts table columns.
             return $wpdb->get_var($query);
         } elseif ($type === 'ids') {
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared per rule type; the select list and order are posts table columns.
             return $wpdb->get_col($query);
         } else {
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared per rule type; the select list and order are posts table columns.
             return $wpdb->get_results($query);
         }
     }

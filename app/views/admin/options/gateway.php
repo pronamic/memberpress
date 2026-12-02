@@ -35,6 +35,19 @@
         <div><label><input type="checkbox" id="<?php echo esc_attr("{$mepr_options->integrations_str}-{$obj->id}-use_label"); ?>" name="<?php echo esc_attr("{$mepr_options->integrations_str}[{$obj->id}][use_label]"); ?>" value="<?php echo esc_attr($obj->use_label); ?>" <?php checked($obj->use_label); ?> />&nbsp;&nbsp;<?php esc_html_e('Show Payment Label', 'memberpress'); ?></label></div>
         <div><label><input type="checkbox" id="<?php echo esc_attr("{$mepr_options->integrations_str}-{$obj->id}-use_icon"); ?>" name="<?php echo esc_attr("{$mepr_options->integrations_str}[{$obj->id}][use_icon]"); ?>" value="<?php echo esc_attr($obj->use_icon); ?>" <?php checked($obj->use_icon); ?> />&nbsp;&nbsp;<?php esc_html_e('Show Payment Icon', 'memberpress'); ?></label></div>
         <div><label><input type="checkbox" id="<?php echo esc_attr("{$mepr_options->integrations_str}-{$obj->id}-use_desc"); ?>" name="<?php echo esc_attr("{$mepr_options->integrations_str}[{$obj->id}][use_desc]"); ?>" value="<?php echo esc_attr($obj->use_desc); ?>" <?php checked($obj->use_desc); ?> />&nbsp;&nbsp;<?php esc_html_e('Show Payment Description', 'memberpress'); ?></label></div>
+        <div class="mepr-cart-gateway-toggle"><label><input type="checkbox" id="<?php echo esc_attr("{$mepr_options->integrations_str}-{$obj->id}-enable_for_cart"); ?>" name="<?php echo esc_attr("{$mepr_options->integrations_str}[{$obj->id}][enable_for_cart]"); ?>" value="1" <?php checked($cart_capable && !empty($obj->settings->enable_for_cart)); ?> <?php disabled(!$cart_capable); ?> />&nbsp;&nbsp;<?php esc_html_e('Enable for cart', 'memberpress'); ?></label><?php if (!$cart_capable) {
+            MeprAppHelper::info_tooltip(
+                "{$obj->id}-enable-for-cart",
+                __('Enable for cart', 'memberpress'),
+                __('Cart checkout doesn\'t support this payment method yet.', 'memberpress')
+            );
+                                                                                } elseif ($obj instanceof MeprStripeGateway) {
+                                                                                    MeprAppHelper::info_tooltip(
+                                                                                        "{$obj->id}-enable-for-cart",
+                                                                                        __('Enable for cart', 'memberpress'),
+                                                                                        __('The cart always uses Stripe Elements (on-site). The Elements / Checkout choice in this gateway only affects the standalone registration page — it does not change the cart.', 'memberpress')
+                                                                                    );
+                                                                                } ?></div>
       </div>
     </div>
     <div class="mepr-integration-gateway-form">

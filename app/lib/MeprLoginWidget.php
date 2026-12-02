@@ -53,9 +53,9 @@ class MeprLoginWidget extends WP_Widget
         $title    = MeprHooks::apply_filters('mepr_login_title', $instance['title']);
         $redirect = (isset($instance['redirect']) && $instance['redirect']);
 
-        echo $before_widget; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo $before_widget; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Widget wrappers are theme-registered markup.
         if (!empty($title)) {
-            echo $before_title . esc_html($title) . $after_title; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            echo $before_title . esc_html($title) . $after_title; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Widget wrappers are theme-registered markup.
         }
 
         try {
@@ -70,7 +70,7 @@ class MeprLoginWidget extends WP_Widget
             // Nothing for now.
         }
 
-        echo $after_widget; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo $after_widget; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Widget wrappers are theme-registered markup.
     }
 
     /**

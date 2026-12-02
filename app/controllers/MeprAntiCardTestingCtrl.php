@@ -393,6 +393,8 @@ class MeprAntiCardTestingCtrl extends MeprBaseCtrl
      */
     public function get_detected_ip_ajax()
     {
+        check_ajax_referer('mepr_anti_card_testing_get_ip');
+
         if (!MeprUtils::is_logged_in_and_an_admin() || !isset($_GET['method']) || !is_string($_GET['method'])) {
             wp_send_json_error();
         }

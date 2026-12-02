@@ -1,0 +1,168 @@
+/*--------------------------------------------------------------
+# MP Cart — Design Tokens
+#
+# Single source of truth for the cart surface's design values.
+# Sourced from Figma "MC Cart — Universal Design System"
+# (MemberPress colors · Untitled UI structure · Inter typeface).
+#
+# Rules:
+# - Cart-scoped: loaded ONLY as a dependency of cart stylesheets.
+# - Namespaced --mepr-cart-* so nothing leaks into base flow.
+# - Components/pages reference tokens; never raw hex where a
+#   token exists.
+--------------------------------------------------------------*/
+
+:root {
+    /*------------------------------------------------
+    # Brand
+    ------------------------------------------------*/
+    --mepr-cart-color-primary: #06429e;
+    --mepr-cart-color-primary-hover: #043278;
+    --mepr-cart-color-primary-soft: #e0eaf8;   /* selected/active state bg */
+    --mepr-cart-color-on-primary: #ffffff;
+
+    /*------------------------------------------------
+    # Neutrals (design's navy-tinted scale)
+    ------------------------------------------------*/
+    --mepr-cart-neutral-50:  #fafafa;
+    --mepr-cart-neutral-100: #f2f2f2;
+    --mepr-cart-neutral-200: #e5e5e5;
+    --mepr-cart-neutral-300: #dddddd;
+    --mepr-cart-neutral-400: #b3b3b3;
+    --mepr-cart-neutral-500: #737373;
+    --mepr-cart-neutral-700: #3a4a58;
+    --mepr-cart-neutral-900: #091d2e;
+
+    /* Semantic aliases — use these, not the raw ramp */
+    --mepr-cart-color-surface: #ffffff;
+    --mepr-cart-color-surface-subtle: var(--mepr-cart-neutral-50);
+    --mepr-cart-color-surface-hover: #f8f9fa;
+    --mepr-cart-color-border: var(--mepr-cart-neutral-300);
+    --mepr-cart-color-border-subtle: var(--mepr-cart-neutral-200);
+    --mepr-cart-color-divider: #efefef; /* subtle in-card rule (totals) */
+    --mepr-cart-color-text: var(--mepr-cart-neutral-900);
+    --mepr-cart-color-text-secondary: var(--mepr-cart-neutral-700);
+    --mepr-cart-color-text-muted: var(--mepr-cart-neutral-500);
+    --mepr-cart-color-text-subtle: var(--mepr-cart-neutral-400);
+    --mepr-cart-color-overlay: rgba(9, 18, 46, 0.7);
+
+    /*------------------------------------------------
+    # Status
+    ------------------------------------------------*/
+    --mepr-cart-color-success: #16a34a;
+    --mepr-cart-color-error: #d61f43;
+    --mepr-cart-color-error-hover: #b41937;
+    --mepr-cart-color-danger: #d92d20; /* destructive-outline actions (row Cancel) */
+
+    /* Badge palettes (bg / border / text) */
+    --mepr-cart-badge-success-bg: #f0fdf4;
+    --mepr-cart-badge-success-border: #bbf7d0;
+    --mepr-cart-badge-success-text: #15803d;
+    --mepr-cart-badge-error-bg: #fef2f2;
+    --mepr-cart-badge-error-border: #fda4af;
+    --mepr-cart-badge-error-text: #b91c1c;
+    --mepr-cart-badge-neutral-bg: var(--mepr-cart-neutral-50);
+    --mepr-cart-badge-neutral-border: var(--mepr-cart-neutral-200);
+    --mepr-cart-badge-neutral-text: #404040;
+    --mepr-cart-badge-brand-bg: #eff6ff;
+    --mepr-cart-badge-brand-border: #bfdbfe;
+    --mepr-cart-badge-brand-text: var(--mepr-cart-color-primary);
+
+    /* Warning banner (Figma warning-panel) */
+    --mepr-cart-color-warning-bg: #fffbea;
+    --mepr-cart-color-warning-border: #fcd34d;
+    --mepr-cart-color-warning-text: #8d4404;
+    --mepr-cart-color-warning-icon: #b56b09;
+
+    /* Shop ProductCard + in-card toast (Figma shop listing) */
+    --mepr-cart-color-image-placeholder: #e9e9e9;
+    --mepr-cart-color-in-cart: #606060;
+    --mepr-cart-toast-warning-bg: #fff4e0;
+    --mepr-cart-toast-warning-border: #e0a030;
+    --mepr-cart-toast-warning-text: #7d520d;
+    --mepr-cart-toast-warning-icon: #e0a030;
+    --mepr-cart-toast-error-bg: #fef2f2;
+    --mepr-cart-toast-error-border: #df2a4a;
+    --mepr-cart-toast-error-text: #842029;
+    --mepr-cart-toast-error-icon: #df2a4a;
+    --mepr-cart-toast-shadow: 0 4px 8px -2px rgba(0, 0, 0, 0.1);
+
+    /*------------------------------------------------
+    # Spacing (4px scale)
+    ------------------------------------------------*/
+    --mepr-cart-space-1: 4px;
+    --mepr-cart-space-2: 8px;
+    --mepr-cart-space-3: 12px;
+    --mepr-cart-space-4: 16px;
+    --mepr-cart-space-5: 20px;
+    --mepr-cart-space-6: 24px;
+    --mepr-cart-space-8: 32px;
+    --mepr-cart-space-10: 40px;
+
+    /*------------------------------------------------
+    # Radius
+    ------------------------------------------------*/
+    --mepr-cart-radius-xs: 3px;    /* admin/WP-native details */
+    --mepr-cart-radius-sm: 6px;    /* square badges */
+    --mepr-cart-radius-md: 8px;    /* buttons, inputs, pagination, product cards */
+    --mepr-cart-radius-card: 12px; /* admin page cards (page spec) */
+    --mepr-cart-radius-lg: 16px;   /* DS Card component, modals */
+    --mepr-cart-radius-pill: 999px;
+
+    /*------------------------------------------------
+    # Typography (Inter)
+    ------------------------------------------------*/
+    --mepr-cart-font-family: "Inter", -apple-system, BlinkMacSystemFont,
+        "Segoe UI", Roboto, sans-serif;
+    --mepr-cart-font-size-xs: 0.75rem;     /* 12px */
+    --mepr-cart-font-size-sm: 0.8125rem;   /* 13px */
+    --mepr-cart-font-size-base: 0.875rem;  /* 14px — Text/sm */
+    --mepr-cart-font-size-md: 1rem;        /* 16px — Text/md */
+    --mepr-cart-font-size-lg: 1.125rem;    /* 18px — card/modal titles */
+    --mepr-cart-font-weight-regular: 400;
+    --mepr-cart-font-weight-medium: 500;
+    --mepr-cart-font-weight-semibold: 600;
+    --mepr-cart-font-weight-bold: 700;
+    --mepr-cart-line-height: 1.5;
+
+    /*------------------------------------------------
+    # Elevation
+    ------------------------------------------------*/
+    --mepr-cart-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05);
+    --mepr-cart-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.12);   /* dropdowns/toasts */
+    --mepr-cart-shadow-lg: 0 20px 24px -4px rgba(0, 0, 0, 0.08),
+        0 8px 8px -4px rgba(0, 0, 0, 0.03),
+        0 3px 3px -1.5px rgba(0, 0, 0, 0.04);               /* modals */
+    --mepr-cart-focus-ring: 0 0 0 3px rgba(6, 66, 158, 0.3);
+
+    /*------------------------------------------------
+    # Motion
+    ------------------------------------------------*/
+    --mepr-cart-transition: 0.15s ease;
+
+    /*------------------------------------------------
+    # Admin (WP-admin-native palette per Figma admin frames)
+    ------------------------------------------------*/
+    --mepr-cart-admin-primary: #2271b1;
+    --mepr-cart-admin-text: #1d2327;
+    --mepr-cart-admin-text-secondary: #3c434a;
+    --mepr-cart-admin-text-muted: #50575e;
+    --mepr-cart-admin-bg: #f0f0f1;
+    --mepr-cart-admin-success: #46b450;
+    --mepr-cart-admin-danger: #d63638;
+    --mepr-cart-admin-link-delete: #a00;
+
+    /* Admin status pills (order/txn badges; full enum:
+       pending, complete, refunded, failed, cancelled) */
+    --mepr-cart-admin-pill-success-bg: #edfbe8;
+    --mepr-cart-admin-pill-success-text: #2d6a2d;
+    --mepr-cart-admin-pill-success-border: #c6e1c6;
+    --mepr-cart-admin-pill-warning-bg: #fef3c7;
+    --mepr-cart-admin-pill-warning-text: #92400e;
+    --mepr-cart-admin-pill-error-bg: #f8cfcf;
+    --mepr-cart-admin-pill-error-text: #8b2020;
+    --mepr-cart-admin-pill-info-bg: #dbeafe;
+    --mepr-cart-admin-pill-info-text: #1e40af;
+    --mepr-cart-admin-pill-neutral-bg: #ede9fe;
+    --mepr-cart-admin-pill-neutral-text: #5b21b6;
+}

@@ -23,11 +23,14 @@ class MeprMathCaptchaCtrl extends MeprBaseCtrl
     {
         $options = MeprOptions::fetch();
 
-        if (is_plugin_active('memberpress-math-captcha/main.php')) {
-            $options->enable_math_captcha = true;
-            $options->store(false);
+        // Carry the standalone setting over, then leave the captcha to the standalone plugin while it is active.
+        if (MeprUtils::standalone_addon_notice('memberpress-math-captcha/main.php', 'Math Captcha')) {
+            if (!$options->enable_math_captcha) {
+                $options->enable_math_captcha = true;
+                $options->store(false);
+            }
 
-            deactivate_plugins('memberpress-math-captcha/main.php', true);
+            return;
         }
 
         if ($options->enable_math_captcha) {
@@ -124,6 +127,12 @@ class MeprMathCaptchaCtrl extends MeprBaseCtrl
         $num2 = $this->generate_random_number('small');
         $data = $this->hash_data($num1 + $num2);
 
+        /*
+         * The field renders mid-body, so the script is queued for the footer
+         * where WordPress prints it after this markup is already in place.
+         */
+        wp_enqueue_script('mepr-math-captcha', MEPR_JS_URL . '/math_captcha.js', ['jquery'], MEPR_VERSION, true);
+
         MeprView::render('shared/math_captcha', compact('num1', 'num2', 'data'));
     }
 
@@ -140,18 +149,15 @@ class MeprMathCaptchaCtrl extends MeprBaseCtrl
             return $errors;
         }
 
-        if (empty($_POST['mepr_math_quiz'])) {
+        $posted = wp_unslash($_POST); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the answer is checked against its signed token; the calling form handler owns the nonce check.
+
+        if (empty($posted['mepr_math_quiz']) || empty($posted['mepr_math_data'])) {
             $errors[] = __('You must fill out the Math Quiz correctly.', 'memberpress');
             return $errors;
         }
 
-        if (empty($_POST['mepr_math_data'])) {
-            $errors[] = __('You must fill out the Math Quiz correctly.', 'memberpress');
-            return $errors;
-        }
-
-        $answer = (int) $_POST['mepr_math_quiz'];
-        $data   = sanitize_text_field(wp_unslash($_POST['mepr_math_data']));
+        $answer = (int) $posted['mepr_math_quiz'];
+        $data   = sanitize_text_field($posted['mepr_math_data']);
 
         if (!$this->verify_data($answer, $data)) {
             $errors[] = __('You must fill out the Math Quiz correctly.', 'memberpress');

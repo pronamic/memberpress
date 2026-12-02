@@ -1,0 +1,24 @@
+{
+    "$schema": "https://schemas.wp.org/trunk/block.json",
+    "apiVersion": 3,
+    "name": "memberpress/thank-you-details",
+    "title": "Thank You Details",
+    "category": "memberpress",
+    "textdomain": "memberpress",
+    "ancestor": [
+        "memberpress/thank-you"
+    ],
+    "icon": "editor-ul",
+    "supports": {
+        "lock": false,
+        "layout": {
+            "allowEditing": false
+        }
+    },
+    "usesContext": [
+        "memberpress/showCustomMessage"
+    ],
+    "editorStyle": "file:../../build/blocks.css",
+    "style": "file:../../build/style-blocks.css"
+}
+

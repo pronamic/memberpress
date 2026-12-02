@@ -18,11 +18,13 @@ class MeprAccountHelper
         $class  = 'mepr-' . $tab;
         $action = '';
 
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only navigation parameter.
         if (isset($_REQUEST['action'])) {
             $action = sanitize_text_field(wp_unslash($_REQUEST['action']));
         } else {
             $action = 'home';
         }
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended
 
         if ($tab === $action) {
             $class = $class . ' ' . $active_class;
@@ -48,6 +50,27 @@ class MeprAccountHelper
     }
 
     /**
+     * URL for Account Change Plan product options.
+     *
+     * When cart is enabled, link to cart checkout with ?product= so Select Plan
+     * ATCs into the cart (D5). Falls back to the classic product URL otherwise.
+     *
+     * @param  MeprProduct $product The product.
+     * @return string
+     */
+    public static function change_plan_product_url($product)
+    {
+        if (MeprOptions::cart_enabled()) {
+            $checkout_url = MeprOptions::fetch()->checkout_page_url();
+            if (!empty($checkout_url)) {
+                return add_query_arg('product', $product->ID, $checkout_url);
+            }
+        }
+
+        return $product->url();
+    }
+
+    /**
      * Group link.
      *
      * @param  MeprTransaction $txn The transaction.
@@ -61,7 +84,7 @@ class MeprAccountHelper
         <?php
         $grp = $product->group();
         if ($grp && $grp->is_upgrade_path && count($grp->products('ids')) > 1 && count($grp->buyable_products()) >= 1) : // Can't upgrade to no other options. ?>
-        <div id="mepr-upgrade-txn-<?php echo esc_attr($txn->id); ?>" class="mepr-white-popup mfp-hide">
+        <div id="mepr-upgrade-txn-<?php echo esc_attr($txn->id); ?>" class="mepr-white-popup mepr-dialog-hidden">
           <center>
             <div class="mepr-upgrade-txn-text">
               <?php esc_html_e('Please select a new plan', 'memberpress'); ?>
@@ -71,7 +94,7 @@ class MeprAccountHelper
               <select id="mepr-upgrade-dropdown-<?php echo esc_attr($txn->id); ?>" class="mepr-upgrade-dropdown">
                 <?php foreach ($grp->products() as $p) : ?>
                     <?php if ($p->can_you_buy_me()) : ?>
-                    <option value="<?php echo esc_attr(esc_url_raw($p->url())); ?>"><?php echo esc_html(sprintf('%1$s (%2$s)', $p->post_title, MeprProductsHelper::product_terms($p, $user))); ?></option>
+                    <option value="<?php echo esc_url(self::change_plan_product_url($p)); ?>"><?php echo esc_html(sprintf('%1$s (%2$s)', $p->post_title, MeprProductsHelper::product_terms($p, $user))); ?></option>
                     <?php endif; ?>
                 <?php endforeach; ?>
               </select>
@@ -84,15 +107,38 @@ class MeprAccountHelper
           </center>
         </div>
 
-            <?php ob_start(); ?>
-            <?php if (!$grp->disable_change_plan_popup) : ?>
+            <?php
+            $upgrade_link = MeprView::capture(static function () use ($grp, $txn) {
+                ?>
+                <?php if (!$grp->disable_change_plan_popup) : ?>
           <a href="#mepr-upgrade-txn-<?php echo esc_attr($txn->id); ?>" class="mepr-open-upgrade-popup mepr-account-row-action mepr-account-upgrade"><?php esc_html_e('Change Plan', 'memberpress'); ?></a>
-            <?php else : ?>
+                <?php else : ?>
           <a href="<?php echo esc_url($grp->url()); ?>" class="mepr-account-row-action mepr-account-upgrade"><?php esc_html_e('Change Plan', 'memberpress'); ?></a>
-            <?php endif; ?>
-            <?php echo wp_kses_post(MeprHooks::apply_filters('mepr_custom_upgrade_link_txn', ob_get_clean(), $txn)); ?>
+                <?php endif; ?>
+                <?php
+            });
+            echo wp_kses_post(MeprHooks::apply_filters('mepr_custom_upgrade_link_txn', $upgrade_link, $txn));
+            ?>
 
         <?php endif; ?>
         <?php
+    }
+
+    /**
+     * Adds the default pause confirmation message before an account script, for pause links without data-confirm.
+     *
+     * @param  string $handle The account script handle.
+     * @return void
+     */
+    public static function add_suspend_confirm_message($handle)
+    {
+        $script = 'var meprSuspendConfirm = ' . wp_json_encode(__('Are you sure you want to pause this subscription?', 'memberpress')) . ';';
+
+        // Account scripts are queued once per render, so add the message only once.
+        if (in_array($script, (array) wp_scripts()->get_data($handle, 'before'), true)) {
+            return;
+        }
+
+        wp_add_inline_script($handle, $script, 'before');
     }
 }

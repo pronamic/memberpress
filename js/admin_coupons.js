@@ -33,7 +33,7 @@
 
         // Set initial select values.
         if (membershipSpecific) {
-          fields = [
+          var fields = [
             'discount_type',
             'discount_mode',
             'first_payment_discount_type',
@@ -71,7 +71,7 @@
     //Validate before allowing post to be saved
     $('#publish').click(function() {
       if(!$('select.mepr-coupon-products-select').val()) {
-        alert(MeprCoupon.l10n.mepr_no_products_message); //Alerts the user that they must create memberships before they can save coupons
+        alert(MeprCoupon.l10n.mepr_no_products_message); // Alerts the user that they must select products before they can save coupons
         return false;
       }
       handleMembershipSpecific(true);
@@ -100,5 +100,27 @@
       $('#mepr_use_on_ud_if_already_used_box')[$(this).val() !== 'none' ? 'show' : 'hide']('fast');
     });
     $('#mepr_use_on_ud_if_already_used_box')[$useOnUpgradesDowngrades.val() !== 'none' ? 'show' : 'hide']();
+
+    // Specific coupons — Tom Select with AJAX search.
+    var meprTomSelect = null;
+
+    var initMeprTomSelect = function() {
+      if (meprTomSelect) { return; }
+      meprTomSelect = meprCouponSearch('#mepr-specific-coupons-select', {
+        maxItems:         null,
+        closeAfterSelect: false,
+        excludeExtra:     MeprCoupon.coupon_id ? [MeprCoupon.coupon_id] : [],
+      });
+    };
+
+    // Lazy init on first show.
+    $('#mepr_use_if_specific_coupons_box').on('mepr_show_box', function() {
+      initMeprTomSelect();
+    });
+
+    // Already visible on page load.
+    if ($('#mepr_use_if_specific_coupons_box').is(':visible')) {
+      initMeprTomSelect();
+    }
   });
 })(jQuery);

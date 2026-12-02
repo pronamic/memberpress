@@ -9,7 +9,7 @@ use MemberPress\Caseproof\GrowthTools\Helper\AddonHelper;
 /**
  * Main plugin application.
  *
- * @see \MemberPress\Caseproof\GrowthTools\instance() Instead of instantiating this class directly,
+ * @see MemberPress\Caseproof\GrowthTools\instance() Instead of instantiating this class directly,
  *                                       retrieve the main instance using this function.
  */
 class App

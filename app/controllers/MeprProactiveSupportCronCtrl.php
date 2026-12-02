@@ -32,7 +32,7 @@ class MeprProactiveSupportCronCtrl extends MeprBaseCtrl
         if (!isset($schedules['mepr_proactive_support_six_hours'])) {
             $schedules['mepr_proactive_support_six_hours'] = [
                 'interval' => 6 * HOUR_IN_SECONDS,
-                'display'  => __('Every 6 Hours', 'memberpress'),
+                'display'  => 'MemberPress Proactive Support Six Hours',
             ];
         }
 

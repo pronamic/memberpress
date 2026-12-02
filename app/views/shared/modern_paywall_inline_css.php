@@ -7,9 +7,8 @@
 if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
-?>
 
-<style>
+$mepr_modern_paywall_css = <<<'CSS'
 .mepr-paywall-overlay {
   position: fixed;
   top: 0;
@@ -53,4 +52,9 @@ body:has(.mepr-paywall-overlay) {
     padding-right: 40px;
   }
 }
-</style>
+CSS;
+
+$mepr_modern_paywall_handle = wp_unique_id('mepr-modern-paywall-overlay-');
+wp_register_style($mepr_modern_paywall_handle, false, [], MEPR_VERSION);
+wp_add_inline_style($mepr_modern_paywall_handle, $mepr_modern_paywall_css);
+wp_print_styles([$mepr_modern_paywall_handle]);

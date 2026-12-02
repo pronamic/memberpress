@@ -1,0 +1,793 @@
+/*--------------------------------------------------------------
+# Cart Page Styles
+# ReadyLaunch — MemberPress Cart Page
+# Full-width table layout matching reference design
+--------------------------------------------------------------*/
+
+
+/*
+ * Cart page canvas only — light gray behind white cards (Figma).
+ * Scoped with :has(.mepr-cart-wrap) so checkout/shop/other pages are untouched.
+ */
+body:has(.mepr-cart-wrap),
+main.site-main:has(.mepr-cart-wrap),
+.mepr-rl-shell__content:has(.mepr-cart-wrap) {
+  background-color: var(--mepr-cart-color-surface-subtle);
+}
+
+/*--------------------------------------------------------------
+# Cart Wrap
+--------------------------------------------------------------*/
+
+.mepr-cart-wrap {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: var(--mepr-cart-space-6) var(--mepr-cart-space-4) 48px;
+  font-family: var(--mepr-cart-font-family);
+}
+
+.mepr-cart-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mepr-cart-space-3);
+  margin-bottom: var(--mepr-cart-space-6);
+}
+
+.mepr-cart-title {
+  font-size: 1.5rem; /* 24px — Figma */
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  margin: 0;
+  color: var(--mepr-cart-color-text);
+}
+
+/* Sidebar stack — Order Summary + trust badges stay tight as the cart grows. */
+.mepr-cart-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mepr-cart-space-6);
+}
+
+.mepr-cart-sidebar .mepr-cart-totals {
+  margin-bottom: 0;
+}
+
+/*--------------------------------------------------------------
+# Two-column layout (desktop) — items left, sidebar right.
+# Scoped to the populated cart (:has a table) so empty state stays centered.
+# Mobile-first: single column below 900px.
+--------------------------------------------------------------*/
+@media (min-width: 900px) {
+  .mepr-cart-wrap:has(.mepr-cart-table) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 400px;
+    grid-template-areas:
+      "header  header"
+      "items   sidebar";
+    column-gap: var(--mepr-cart-space-6);
+    row-gap: var(--mepr-cart-space-6);
+    align-items: start;
+  }
+
+  .mepr-cart-wrap:has(.mepr-cart-table) .mepr-cart-header { grid-area: header; margin-bottom: 0; }
+  .mepr-cart-wrap:has(.mepr-cart-table) .mepr-cart-table { grid-area: items; margin-bottom: 0; }
+  .mepr-cart-wrap:has(.mepr-cart-table) .mepr-cart-sidebar {
+    grid-area: sidebar;
+    align-self: start;
+  }
+}
+
+/*--------------------------------------------------------------
+# Cart Items Card
+--------------------------------------------------------------*/
+
+.mepr-cart-table {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: var(--mepr-cart-space-6);
+  padding: var(--mepr-cart-space-6);
+  border: 1px solid var(--mepr-cart-color-border);
+  border-radius: var(--mepr-cart-radius-lg);
+  background: var(--mepr-cart-color-surface);
+}
+
+/* Card header — cart icon + "Shopping Cart (N items)". */
+.mepr-cart-items__head {
+  display: flex;
+  align-items: center;
+  gap: var(--mepr-cart-space-2);
+  margin-bottom: var(--mepr-cart-space-5);
+}
+
+.mepr-cart-items__icon {
+  flex: none;
+  color: var(--mepr-cart-color-text);
+}
+
+.mepr-cart-wrap .mepr-cart-items__title {
+  margin: 0;
+  font-size: var(--mepr-cart-font-size-lg); /* 18px — Figma Text/lg */
+  line-height: 1.56;
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  color: var(--mepr-cart-color-text);
+}
+
+/* Column labels retained for assistive tech only. */
+.mepr-cart-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.mepr-cart-items__list {
+  display: flex;
+  flex-direction: column;
+}
+
+/*--------------------------------------------------------------
+# Cart Item (card row) — thumb | info + controls | price
+--------------------------------------------------------------*/
+
+.mepr-cart-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--mepr-cart-space-4);
+  padding: var(--mepr-cart-space-5) 0;
+  transition: opacity 0.3s ease;
+}
+
+.mepr-cart-item:first-child {
+  padding-top: 0;
+}
+
+/* Hairline divider between items. */
+.mepr-cart-item + .mepr-cart-item {
+  border-top: 1px solid var(--mepr-cart-color-divider);
+}
+
+.mepr-cart-row--removing {
+  opacity: 0.4;
+}
+
+/* Thumbnail */
+.mepr-cart-item__thumb {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 96px;
+  height: 96px;
+  overflow: hidden;
+  background: var(--mepr-cart-color-surface-subtle);
+  border-radius: var(--mepr-cart-radius-md);
+}
+
+.mepr-cart-item__thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mepr-cart-item__thumb-placeholder {
+  font-size: var(--mepr-cart-font-size-xs);
+  font-weight: var(--mepr-cart-font-weight-medium);
+  color: var(--mepr-cart-color-text-muted);
+}
+
+/* Info column — title, type byline, controls */
+.mepr-cart-item__info {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between; /* title pinned top, controls pinned bottom */
+  gap: var(--mepr-cart-space-3);
+  min-height: 96px; /* match the thumbnail so the stepper bottom aligns with it */
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mepr-cart-product-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mepr-cart-space-1);
+}
+
+.mepr-cart-product-name {
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  font-size: var(--mepr-cart-font-size-md);
+  color: var(--mepr-cart-color-text);
+  text-decoration: none;
+}
+
+.mepr-cart-product-type {
+  font-size: var(--mepr-cart-font-size-base);
+  color: var(--mepr-cart-color-text-secondary);
+}
+
+/* Inline error notice — toast-error tokens (Figma toast-gift-error), under product title only */
+.mepr-cart-item-unavailable {
+  display: block;
+  box-sizing: border-box;
+  margin-top: var(--mepr-cart-space-2);
+  padding: var(--mepr-cart-space-2) var(--mepr-cart-space-3);
+  background: var(--mepr-cart-toast-error-bg);
+  border: 1px solid var(--mepr-cart-toast-error-border);
+  border-radius: var(--mepr-cart-radius-md);
+  font-family: var(--mepr-cart-font-family);
+  font-size: var(--mepr-cart-font-size-sm);
+  font-weight: var(--mepr-cart-font-weight-medium);
+  line-height: 1.4;
+  color: var(--mepr-cart-toast-error-text);
+}
+
+/* Controls row — quantity + remove */
+.mepr-cart-item__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--mepr-cart-space-4);
+}
+
+/*--------------------------------------------------------------
+# Price Column — line total, unit, billing terms (right-aligned)
+--------------------------------------------------------------*/
+
+.mepr-cart-item__price {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--mepr-cart-space-1);
+  text-align: right;
+}
+
+/* Unit price kept in the DOM but hidden — the bold line total plus the billing
+   terms already convey pricing, so showing it here duplicates the amount. */
+.mepr-cart-item__price .mepr-cart-td--price {
+  display: none;
+}
+
+.mepr-cart-product-billing {
+  font-size: var(--mepr-cart-font-size-base);
+  color: var(--mepr-cart-color-text-secondary);
+}
+
+/*--------------------------------------------------------------
+# Quantity Column — visuals from shared .mepr-ds-qty-stepper
+--------------------------------------------------------------*/
+
+.mepr-cart-td--qty {
+  text-align: center;
+}
+
+/*--------------------------------------------------------------
+# Total Column
+--------------------------------------------------------------*/
+
+.mepr-cart-td--total {
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  font-size: var(--mepr-cart-font-size-md);
+  color: var(--mepr-cart-color-text);
+}
+
+/*--------------------------------------------------------------
+# Remove Button — trash icon + label, error color (Figma)
+--------------------------------------------------------------*/
+
+.mepr-cart-td--remove {
+  text-align: center;
+}
+
+.mepr-cart-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mepr-cart-space-1);
+  background: none;
+  border: none;
+  color: var(--mepr-cart-color-error);
+  cursor: pointer;
+  font-size: var(--mepr-cart-font-size-base);
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  padding: var(--mepr-cart-space-1) var(--mepr-cart-space-2) var(--mepr-cart-space-1) 0;
+  line-height: 1;
+  transition: color var(--mepr-cart-transition);
+}
+
+.mepr-cart-remove-btn__icon {
+  flex: none;
+}
+
+.mepr-cart-remove-btn:hover {
+  color: var(--mepr-cart-color-error-hover);
+}
+
+.mepr-cart-remove-btn:focus-visible {
+  outline: none;
+  border-radius: var(--mepr-cart-radius-sm);
+  box-shadow: var(--mepr-cart-focus-ring);
+}
+
+/*--------------------------------------------------------------
+# Coupon Section
+--------------------------------------------------------------*/
+
+.mepr-cart-coupon {
+  margin-bottom: 24px;
+}
+
+.mepr-cart-coupon__toggle {
+  font-size: 0.9rem;
+  color: var(--mepr-rl-accent-color, #4b7bec);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.mepr-cart-coupon__toggle:hover {
+  text-decoration: underline;
+}
+
+.mepr-cart-coupon__form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.mepr-cart-coupon .mepr-cart-coupon__input {
+  padding: 6px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 4px;
+  font-size: 0.875rem;
+  width: 200px;
+}
+
+.mepr-cart-coupon .mepr-cart-coupon__input:focus {
+  outline: 2px solid var(--tooltip-color, #4b7bec);
+  outline-offset: 1px;
+}
+
+.mepr-cart-coupon__btn {
+  padding: 6px 16px;
+  border: 1px solid #d1d5db;
+  border-radius: 4px;
+  background: #fff;
+  color: #374151;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.mepr-cart-coupon__btn:hover {
+  background: #f3f4f6;
+}
+
+/*--------------------------------------------------------------
+# Totals Section — Right-aligned below table
+--------------------------------------------------------------*/
+
+.mepr-cart-totals {
+  display: block;
+  margin-bottom: var(--mepr-cart-space-6);
+  padding: var(--mepr-cart-space-6);
+  border: 1px solid var(--mepr-cart-color-border);
+  border-radius: var(--mepr-cart-radius-lg);
+  background: var(--mepr-cart-color-surface);
+}
+
+.mepr-cart-wrap .mepr-cart-totals__title {
+  margin: 0 0 var(--mepr-cart-space-4);
+  font-size: var(--mepr-cart-font-size-lg); /* 18px — Figma Text/lg */
+  line-height: 1.56;
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  color: var(--mepr-cart-color-text);
+}
+
+.mepr-cart-totals__rows {
+  width: 100%;
+}
+
+.mepr-cart-totals__row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: var(--mepr-cart-space-2) 0;
+  font-size: var(--mepr-cart-font-size-base);
+  color: var(--mepr-cart-color-text-secondary);
+}
+
+.mepr-cart-totals__row > span:last-child {
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  color: var(--mepr-cart-color-text);
+}
+
+.mepr-cart-totals__row--muted {
+  color: var(--mepr-cart-color-text-muted);
+}
+
+.mepr-cart-totals__row--total {
+  font-size: var(--mepr-cart-font-size-md);
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  color: var(--mepr-cart-color-text);
+  border-top: 1px solid var(--mepr-cart-color-border);
+  padding-top: var(--mepr-cart-space-3);
+  margin-top: var(--mepr-cart-space-1);
+}
+
+.mepr-cart-totals__row--total span:last-child {
+  font-size: var(--mepr-cart-font-size-lg);
+}
+
+/*--------------------------------------------------------------
+# Cart Actions — Checkout + Continue Shopping
+--------------------------------------------------------------*/
+
+.mepr-cart-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mepr-cart-space-3);
+  align-items: stretch;
+  margin-top: var(--mepr-cart-space-5);
+  text-align: center;
+}
+
+a.mepr-checkout-btn,
+a.mepr-checkout-btn:visited {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 44px;
+  padding: 0 var(--mepr-cart-space-4);
+  border-radius: var(--mepr-cart-radius-md);
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  font-size: var(--mepr-cart-font-size-base);
+  background-color: var(--mepr-cart-color-primary);
+  color: var(--mepr-cart-color-on-primary);
+  box-shadow: var(--mepr-cart-shadow-xs);
+  text-decoration: none;
+  transition: background-color var(--mepr-cart-transition);
+  box-sizing: border-box;
+}
+
+a.mepr-checkout-btn:hover,
+a.mepr-checkout-btn:active {
+  background-color: var(--mepr-cart-color-primary-hover);
+  color: var(--mepr-cart-color-on-primary);
+  text-decoration: none;
+}
+
+a.mepr-checkout-btn:focus-visible {
+  outline: none;
+  background-color: var(--mepr-cart-color-primary-hover);
+  color: var(--mepr-cart-color-on-primary);
+  box-shadow: var(--mepr-cart-focus-ring);
+}
+
+span.mepr-checkout-btn.mepr-btn--disabled {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 44px;
+  padding: 0 var(--mepr-cart-space-4);
+  border-radius: var(--mepr-cart-radius-md);
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  font-size: var(--mepr-cart-font-size-base);
+  background-color: var(--mepr-cart-neutral-300);
+  color: var(--mepr-cart-color-text-muted);
+  cursor: not-allowed;
+  box-sizing: border-box;
+}
+
+.mepr-cart-continue-shopping {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mepr-cart-space-1);
+  font-size: var(--mepr-cart-font-size-base);
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  color: var(--mepr-cart-color-primary);
+  text-decoration: none;
+}
+
+.mepr-cart-continue-shopping__icon {
+  flex: none;
+}
+
+.mepr-cart-continue-shopping:hover {
+  color: var(--mepr-cart-color-primary-hover);
+  text-decoration: underline;
+}
+
+.mepr-cart-continue-shopping:focus-visible {
+  outline: none;
+  border-radius: var(--mepr-cart-radius-sm);
+  box-shadow: var(--mepr-cart-focus-ring);
+}
+
+/*--------------------------------------------------------------
+# Reassurance card (trust badges) — right column under Order Summary
+--------------------------------------------------------------*/
+
+.mepr-cart-reassurance {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mepr-cart-space-5);
+  padding: var(--mepr-cart-space-6);
+  border: 1px solid var(--mepr-cart-color-border);
+  border-radius: var(--mepr-cart-radius-lg);
+  background: var(--mepr-cart-color-surface);
+}
+
+.mepr-cart-reassurance__row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--mepr-cart-space-3);
+}
+
+.mepr-cart-reassurance__icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--mepr-cart-color-text-secondary);
+}
+
+.mepr-cart-reassurance__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mepr-cart-reassurance__title {
+  font-size: var(--mepr-cart-font-size-base);
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  color: var(--mepr-cart-color-text);
+}
+
+.mepr-cart-reassurance__desc {
+  font-size: var(--mepr-cart-font-size-base);
+  color: var(--mepr-cart-color-text-secondary);
+}
+
+/*--------------------------------------------------------------
+# Empty Cart State
+--------------------------------------------------------------*/
+
+.mepr-cart-empty {
+  text-align: center;
+  padding: 80px 20px;
+}
+
+.mepr-cart-empty__icon {
+  color: var(--mepr-cart-color-text-subtle);
+  margin-bottom: var(--mepr-cart-space-4);
+}
+
+.mepr-cart-empty__icon svg {
+  display: inline-block;
+  width: 80px;
+  height: 80px;
+}
+
+.mepr-cart-empty__title {
+  margin: 0 0 var(--mepr-cart-space-2);
+  font-size: 1.25rem; /* 20px — Figma empty-state title */
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  line-height: 1.2;
+  color: var(--mepr-cart-color-text);
+}
+
+.mepr-cart-empty__text {
+  margin: 0 0 var(--mepr-cart-space-6);
+  font-size: var(--mepr-cart-font-size-base);
+  line-height: 1.2;
+  color: var(--mepr-cart-color-text-muted);
+}
+
+/* Primary CTA — scoped to the empty state so the shared .mepr-btn--primary
+   (also used by signup/account) is left untouched. Figma Button/Primary/Default. */
+.mepr-cart-empty .mepr-btn--primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--mepr-cart-space-2);
+  height: 40px;
+  padding: 0 var(--mepr-cart-space-4);
+  border: 0;
+  border-radius: var(--mepr-cart-radius-md);
+  background: var(--mepr-cart-color-primary);
+  box-shadow: var(--mepr-cart-shadow-xs);
+  color: var(--mepr-cart-color-on-primary);
+  font-size: var(--mepr-cart-font-size-base);
+  font-weight: var(--mepr-cart-font-weight-semibold);
+  line-height: 1;
+  text-decoration: none;
+}
+
+.mepr-cart-empty .mepr-btn--primary:hover {
+  background: var(--mepr-cart-color-primary-hover);
+  color: var(--mepr-cart-color-on-primary);
+}
+
+.mepr-cart-empty .mepr-btn--primary:focus-visible {
+  outline: none;
+  box-shadow: var(--mepr-cart-focus-ring);
+}
+
+/*--------------------------------------------------------------
+# Toast Notifications
+--------------------------------------------------------------*/
+
+.mepr-toast-container {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+@keyframes mepr-slide-in-up {
+  from { transform: translateY(16px); opacity: 0; }
+  to   { transform: translateY(0);    opacity: 1; }
+}
+
+@keyframes mepr-slide-out-down {
+  from { transform: translateY(0);    opacity: 1; }
+  to   { transform: translateY(16px); opacity: 0; }
+}
+
+.mepr-toast {
+  background: #111827;
+  color: #f9fafb;
+  padding: 12px 20px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+  font-size: 0.9rem;
+  animation: mepr-slide-in-up 0.25s ease forwards;
+  min-width: 260px;
+  max-width: 400px;
+}
+
+.mepr-toast--dismissing {
+  animation: mepr-slide-out-down 0.25s ease forwards;
+}
+
+.mepr-toast__message {
+  flex: 1;
+  line-height: 1.45;
+  color: #f9fafb;
+}
+
+.mepr-toast__undo {
+  color: #93c5fd;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  font-weight: 600;
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: inherit;
+  border-bottom: 1px solid rgba(147, 197, 253, 0.4);
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.mepr-toast__undo:hover {
+  color: #bfdbfe;
+  border-color: rgba(191, 219, 254, 0.5);
+}
+
+.mepr-toast__undo:focus-visible {
+  outline: none;
+  border-radius: var(--mepr-cart-radius-sm);
+  box-shadow: 0 0 0 3px rgba(147, 197, 253, 0.55);
+}
+
+/* Coupon-removed warning toast — same fixed placement as checkout.
+   Base amber styles come from mepr-ds-components (.mepr-shop-card__atc-message--warning). */
+.mepr-coupon-removed-toast {
+  position: fixed;
+  right: var(--mepr-cart-space-6);
+  bottom: var(--mepr-cart-space-6);
+  z-index: 100000;
+  width: 380px;
+  max-width: calc(100vw - var(--mepr-cart-space-8));
+  display: flex;
+  align-items: flex-start;
+  gap: var(--mepr-cart-space-2);
+  cursor: default;
+}
+
+.mepr-coupon-removed-toast__dismiss {
+  flex: none;
+  margin: 0;
+  margin-inline-start: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 1.125rem;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.mepr-coupon-removed-toast__dismiss:hover {
+  opacity: 1;
+}
+
+.mepr-coupon-removed-toast__dismiss:focus-visible {
+  outline: none;
+  border-radius: var(--mepr-cart-radius-sm);
+  box-shadow: var(--mepr-cart-focus-ring);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mepr-toast,
+  .mepr-toast--dismissing {
+    animation: none;
+  }
+}
+
+/*--------------------------------------------------------------
+# Nav Menu Cart Icon Integration
+# (Cart icon & badge base styles are in theme.css)
+--------------------------------------------------------------*/
+
+.mepr-nav-cart-icon {
+  display: flex;
+  align-items: center;
+}
+
+.mepr-nav-cart-icon .mepr-cart-icon-link {
+  margin-right: 0;
+}
+
+/*--------------------------------------------------------------
+# Responsive — Mobile
+--------------------------------------------------------------*/
+
+@media (max-width: 768px) {
+  /* Cart item cards stack the price below the thumb + info on narrow screens. */
+  .mepr-cart-item {
+    flex-wrap: wrap;
+  }
+
+  .mepr-cart-item__thumb {
+    width: 72px;
+    height: 72px;
+  }
+
+  .mepr-cart-item__price {
+    align-items: flex-start;
+    width: 100%;
+    text-align: left;
+  }
+
+  .mepr-cart-totals__rows {
+    width: 100%;
+  }
+
+  .mepr-toast-container {
+    bottom: 16px;
+    right: 8px;
+    left: 8px;
+  }
+
+  .mepr-toast {
+    max-width: 100%;
+    min-width: unset;
+  }
+}

@@ -4,7 +4,7 @@ if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
-// phpcs:disable WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom tables with no WordPress API or object cache to use.
 class MeprDb
 {
     /**
@@ -46,6 +46,14 @@ class MeprDb
     }
 
     /**
+     * Names of tables confirmed to exist during this request, keyed by the
+     * full prefixed table name.
+     *
+     * @var array
+     */
+    private static $existing_tables = [];
+
+    /**
      * Default table names (no filters). Used by define_tables() to avoid loading MeprHooks during autoload.
      *
      * @var array
@@ -63,6 +71,8 @@ class MeprDb
         'rule_access_conditions',
         'orders',
         'order_meta',
+        'cart_sessions',
+        'saved_payment_methods',
     ];
 
     /**
@@ -103,7 +113,7 @@ class MeprDb
             return;
         }
 
-        $db    = new self();
+        $db     = new self();
         $tables = $db->tables;
 
         foreach ($tables as $table) {
@@ -152,37 +162,69 @@ class MeprDb
     /**
      * Upgrades the database for all sites in a multisite network.
      *
+     * @throws MeprDbMigrationException When any site failed to upgrade, once every site has run.
+     *
      * @return void
      */
     public function upgrade_multisite()
     {
         global $wpdb;
 
-        $bids = $wpdb->get_col("SELECT blog_id FROM {$wpdb->blogs}");
+        $bids = $wpdb->get_col($wpdb->prepare('SELECT blog_id FROM %i', $wpdb->blogs));
 
-        include_once(ABSPATH . 'wp-admin/includes/plugin.php');
+        $failures = [];
 
         // Must not name instance vars blog_id ... reserved by multisite apparently.
         foreach ($bids as $bid) {
             switch_to_blog($bid);
 
-            // Ensure MemberPress is active on the current blog?
-            if (is_plugin_active(MEPR_PLUGIN_SLUG)) {
-                $this->upgrade();
+            try {
+                // Ensure MemberPress is active on the current blog?
+                if (MeprUtils::is_plugin_active(MEPR_PLUGIN_SLUG)) {
+                    $this->upgrade();
+                }
+            } catch (MeprDbMigrationException $e) {
+                // One site's failure must not stop the rest of the network from upgrading.
+                $failures[$bid] = $e;
+            } catch (Exception $e) {
+                // Anything else gets the same treatment, and recording it here leaves the
+                // subsite its own copy of the reason.
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the previous exception is not output.
+                $failures[$bid] = new MeprDbMigrationException(esc_html($e->getMessage()), 0, $e);
+            } finally {
+                restore_current_blog();
             }
+        }
 
-            restore_current_blog();
+        if (!empty($failures)) {
+            // Every record above was written under switch_to_blog(), so it lives in the
+            // failing subsite's options. This one lands on the site running the sweep,
+            // which is where the admin who triggered it looks.
+            $first = reset($failures);
+
+            throw new MeprDbMigrationException(
+                sprintf(
+                    // Translators: %1$s: comma separated site IDs, %2$s: the first site's error.
+                    esc_html__('The database upgrade failed on site(s) %1$s. First error: %2$s', 'memberpress'),
+                    esc_html(implode(', ', array_keys($failures))),
+                    esc_html($first->getMessage())
+                ),
+                0,
+                $first // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the previous exception is not output.
+            );
         }
     }
 
     /**
      * Will automatically run once when the plugin is upgraded
+     *
+     * @throws MeprDbMigrationException When the schema did not land, or a migration failed.
+     *
+     * @return void
      */
     public function upgrade()
     {
         global $wpdb;
-
-        $this->before_do_upgrade();
 
         // This line makes it safe to check this code during admin_init action.
         if ($this->do_upgrade()) {
@@ -197,7 +239,9 @@ class MeprDb
             // This was introduced in WordPress 3.5
             // $char_col = $wpdb->get_charset_collate(); //This doesn't work for most non english setups.
             $char_col  = '';
-            $collation = $wpdb->get_row("SHOW FULL COLUMNS FROM {$wpdb->posts} WHERE field = 'post_content'");
+            $collation = $wpdb->get_row(
+                $wpdb->prepare('SHOW FULL COLUMNS FROM %i WHERE field = %s', $wpdb->posts, 'post_content')
+            );
 
             if (isset($collation->Collation)) {
                 $charset = explode('_', $collation->Collation);
@@ -212,8 +256,6 @@ class MeprDb
             if (empty($char_col)) {
                 $char_col = $wpdb->get_charset_collate();
             }
-
-            require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
 
             // Create/Upgrade Board Posts Table.
             $txns =
@@ -244,6 +286,10 @@ class MeprDb
           parent_transaction_id bigint(20) DEFAULT 0,
           order_id bigint(20) DEFAULT 0,
           refunded_at datetime DEFAULT NULL,
+          currency varchar(3) DEFAULT '',
+          amount_primary decimal(16,2) DEFAULT 0,
+          product_type varchar(100) DEFAULT 'membership',
+          flow_type varchar(50) DEFAULT 'legacy',
           PRIMARY KEY  (id),
           KEY amount (amount),
           KEY total (total),
@@ -268,10 +314,13 @@ class MeprDb
           KEY corporate_account_id (corporate_account_id),
           KEY parent_transaction_id (parent_transaction_id),
           KEY order_id (order_id),
-          KEY refunded_at (refunded_at)
+          KEY refunded_at (refunded_at),
+          KEY currency (currency),
+          KEY amount_primary (amount_primary),
+          KEY product_type (product_type(100)),
+          KEY flow_type (flow_type(50))
         ) {$char_col};";
 
-            dbDelta($txns);
 
             // Create/Upgrade Transaction Meta Table.
             $txnmeta =
@@ -285,7 +334,6 @@ class MeprDb
           KEY meta_key (meta_key)
         ) {$char_col};";
 
-            dbDelta($txnmeta);
 
             $events =
             "CREATE TABLE {$this->events} (
@@ -303,7 +351,6 @@ class MeprDb
           KEY event_created_at (created_at)
         ) {$char_col};";
 
-            dbDelta($events);
 
             $jobs =
             "CREATE TABLE {$this->jobs} (
@@ -331,7 +378,6 @@ class MeprDb
           KEY job_created_at (created_at)
         ) {$char_col};";
 
-            dbDelta($jobs);
 
             $tax_rates =
             "CREATE TABLE {$this->tax_rates} (
@@ -357,7 +403,6 @@ class MeprDb
           KEY mp_tax_shipping (tax_shipping)
         ) {$char_col};";
 
-            dbDelta($tax_rates);
 
             // This is purely so we can lump multiple cities and zips into the same rate.
             $tax_rate_locations =
@@ -373,7 +418,6 @@ class MeprDb
           KEY mp_location_type_code (location_type,location_code(191))
         ) {$char_col};";
 
-            dbDelta($tax_rate_locations);
 
             $subscriptions =
             "CREATE TABLE {$this->subscriptions} (
@@ -414,6 +458,7 @@ class MeprDb
            cc_exp_year varchar(10) DEFAULT '1999',
            token varchar(64) DEFAULT NULL,
            order_id bigint(20) DEFAULT 0,
+           currency varchar(3) DEFAULT '',
            PRIMARY KEY  (id),
            KEY mp_user_id (user_id),
            KEY mp_product_id (product_id),
@@ -437,7 +482,6 @@ class MeprDb
            KEY mp_order_id (order_id)
         ) {$char_col};";
 
-            dbDelta($subscriptions);
 
             // Create/Upgrade Subscription Meta Table.
             $submeta =
@@ -451,7 +495,6 @@ class MeprDb
           KEY meta_key (meta_key)
         ) {$char_col};";
 
-            dbDelta($submeta);
 
             $members = "
         CREATE TABLE {$this->members} (
@@ -496,7 +539,6 @@ class MeprDb
         ) {$char_col};
       ";
 
-            dbDelta($members);
 
             $rule_access =
             "CREATE TABLE {$this->rule_access_conditions} (
@@ -511,7 +553,6 @@ class MeprDb
           KEY mp_access_condition (access_condition)
         ) {$char_col};";
 
-            dbDelta($rule_access);
 
             $orders =
             "CREATE TABLE {$this->orders} (
@@ -522,15 +563,33 @@ class MeprDb
           status varchar(20) DEFAULT '" . MeprOrder::$pending_str . "',
           gateway varchar(255) DEFAULT NULL,
           created_at datetime NOT NULL,
+          order_type varchar(20) DEFAULT 'order_bumps',
+          currency varchar(3) DEFAULT 'USD',
+          subtotal decimal(16,2) DEFAULT 0.00,
+          discount_total decimal(16,2) DEFAULT 0.00,
+          tax_total decimal(16,2) DEFAULT 0.00,
+          shipping_total decimal(16,2) DEFAULT 0.00,
+          total decimal(16,2) DEFAULT 0.00,
+          amount_paid decimal(16,2) DEFAULT 0.00,
+          amount_refunded decimal(16,2) DEFAULT 0.00,
+          coupon_id bigint(20) DEFAULT NULL,
+          coupon_code varchar(255) DEFAULT NULL,
+          gateway_order_id varchar(255) DEFAULT NULL,
+          payment_method_id bigint(20) DEFAULT NULL,
+          ip_address varchar(45) DEFAULT NULL,
+          updated_at datetime DEFAULT NULL,
+          paid_at datetime DEFAULT NULL,
+          completed_at datetime DEFAULT NULL,
+          customer_note text DEFAULT NULL,
           PRIMARY KEY  (id),
           KEY user_id (user_id),
           KEY trans_num (trans_num(191)),
           KEY status (status),
           KEY gateway (gateway(191)),
-          KEY created_at (created_at)
+          KEY created_at (created_at),
+          KEY order_type (order_type)
         ) {$char_col};";
 
-            dbDelta($orders);
 
             $ordermeta =
             "CREATE TABLE {$this->order_meta} (
@@ -543,16 +602,100 @@ class MeprDb
           KEY meta_key (meta_key(191))
         ) {$char_col};";
 
-            dbDelta($ordermeta);
+
+            $cart_sessions =
+            "CREATE TABLE {$this->cart_sessions} (
+          id bigint(20) NOT NULL auto_increment,
+          session_key varchar(64) NOT NULL,
+          user_id bigint(20) DEFAULT NULL,
+          cart_data longtext NOT NULL,
+          ip_address varchar(45) DEFAULT NULL,
+          created_at datetime NOT NULL,
+          expires_at datetime NOT NULL,
+          PRIMARY KEY  (id),
+          UNIQUE KEY session_key (session_key),
+          KEY user_id (user_id),
+          KEY expires_at (expires_at)
+        ) {$char_col};";
+
+
+            $saved_payment_methods =
+            "CREATE TABLE {$this->saved_payment_methods} (
+          id bigint(20) NOT NULL auto_increment,
+          user_id bigint(20) NOT NULL,
+          gateway varchar(255) NOT NULL,
+          token varchar(255) NOT NULL,
+          type varchar(50) DEFAULT 'card',
+          brand varchar(50) DEFAULT NULL,
+          last4 varchar(4) DEFAULT NULL,
+          exp_month varchar(2) DEFAULT NULL,
+          exp_year varchar(4) DEFAULT NULL,
+          is_default tinyint(1) DEFAULT 0,
+          created_at datetime NOT NULL,
+          PRIMARY KEY  (id),
+          KEY user_id (user_id),
+          KEY gateway (gateway(191)),
+          KEY is_default (is_default)
+        ) {$char_col};";
+
+
+            // One list: the sweep and the verification below read the same definitions,
+            // so a table can never be created without also being verified.
+            $definitions = [
+                $txns,
+                $txnmeta,
+                $events,
+                $jobs,
+                $tax_rates,
+                $tax_rate_locations,
+                $subscriptions,
+                $submeta,
+                $members,
+                $rule_access,
+                $orders,
+                $ordermeta,
+                $cart_sessions,
+                $saved_payment_methods,
+            ];
+
+            if (!function_exists('dbDelta')) {
+                require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+            }
+
+            foreach ($definitions as $definition) {
+                dbDelta($definition);
+            }
+
+            $missing = $this->missing_schema($definitions);
+
+            if (!empty($missing)) {
+                // Nothing below may run: mepr_db_version staying behind is what makes the
+                // next request retry, and the exception records the reason and stops the
+                // caller reporting a completed upgrade.
+                delete_transient('_mepr_table_columns_info');
+
+                throw new MeprDbMigrationException(sprintf(
+                    // Translators: %s: comma separated list of the missing tables and columns.
+                    esc_html__(
+                        'The database upgrade could not be applied to: %s. It will be retried on the next request.',
+                        'memberpress'
+                    ),
+                    esc_html(implode(', ', $missing))
+                ));
+            }
 
             try {
                 $this->after_upgrade($old_db_version);
-
-                // Update the version in the DB now that we've run the upgrade.
-                update_option('mepr_db_version', MEPR_VERSION);
+            } catch (MeprDbMigrationException $e) {
+                throw $e;
             } catch (Exception $e) {
-                // Do nothing.
+                // Same reasoning: a failed migration or backfill must not stamp the version.
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the previous exception is not output.
+                throw new MeprDbMigrationException(esc_html($e->getMessage()), 0, $e);
             }
+
+            // Update the version in the DB now that we've run the upgrade.
+            update_option('mepr_db_version', MEPR_VERSION);
 
             // Ensure that the rewrite rules are flushed & in place.
             MeprUtils::flush_rewrite_rules();
@@ -560,6 +703,124 @@ class MeprDb
             // Clear the column info transient in case schemas changed.
             delete_transient('_mepr_table_columns_info');
         }
+    }
+
+    /**
+     * Tables and columns declared by the given CREATE TABLE statements that the database lacks.
+     *
+     * Note that dbDelta reports the changes it meant to make, not the ones that
+     * landed, so a rejected or interrupted ALTER leaves no trace here. Presence only:
+     * types, indexes and collations legitimately drift from the definition.
+     *
+     * @param array $definitions The CREATE TABLE statements handed to dbDelta.
+     *
+     * @return array Missing "table" and "table.column" names, empty when the schema is current.
+     */
+    protected function missing_schema(array $definitions)
+    {
+        global $wpdb;
+
+        $missing = [];
+
+        foreach ($definitions as $definition) {
+            if (!preg_match('/CREATE TABLE\s+`?(\w+)`?\s*\(/i', $definition, $matches)) {
+                continue;
+            }
+
+            $table = $matches[1];
+
+            if (!$this->table_exists($table)) {
+                $missing[] = $table;
+                continue;
+            }
+
+            $columns = $this->table_columns($table);
+
+            // A table that exists always has columns, so an empty read means the schema
+            // could not be inspected. Report the table rather than treating an
+            // unverified schema as current.
+            if (empty($columns)) {
+                MeprUtils::debug_log("Could not read the columns of {$table}: " . $wpdb->last_error);
+                $missing[] = $table;
+                continue;
+            }
+
+            foreach (self::definition_columns($definition) as $column) {
+                if (!in_array(strtolower($column), $columns, true)) {
+                    $missing[] = "{$table}.{$column}";
+                }
+            }
+        }
+
+        return $missing;
+    }
+
+    /**
+     * Lowercased column names of a table, empty when they could not be read.
+     *
+     * SHOW COLUMNS needs only a privilege on the table itself, so it answers on hosts
+     * where information_schema is filtered, and it reads a whole table in one query
+     * rather than one per column as column_exists() does.
+     *
+     * @param string $table The name of the table.
+     *
+     * @return array
+     */
+    protected function table_columns($table)
+    {
+        global $wpdb;
+
+        $columns = $wpdb->get_col($wpdb->prepare('SHOW COLUMNS FROM %i', $table));
+
+        return array_map('strtolower', (array) $columns);
+    }
+
+    /**
+     * Column names declared by a CREATE TABLE statement.
+     *
+     * Our definitions put one column per line, so the first token of a line that
+     * does not open an index or constraint is a column name.
+     *
+     * @param string $definition The CREATE TABLE statement.
+     *
+     * @return array
+     */
+    protected static function definition_columns($definition)
+    {
+        $columns  = [];
+        $keywords = [
+            'create',
+            'primary',
+            'key',
+            'unique',
+            'index',
+            'fulltext',
+            'spatial',
+            'constraint',
+            'foreign',
+            'check',
+            'default',
+            'engine',
+            'charset',
+            'collate',
+        ];
+
+        foreach (preg_split('/\R/', $definition) as $line) {
+            $line = trim($line);
+
+            if (!preg_match('/^(`?)([a-zA-Z0-9_]+)\1\s+\S/', $line, $matches)) {
+                continue;
+            }
+
+            // Backticks mark an identifier, so a quoted reserved word is a column name.
+            if ($matches[1] === '' && in_array(strtolower($matches[2]), $keywords, true)) {
+                continue;
+            }
+
+            $columns[] = $matches[2];
+        }
+
+        return $columns;
     }
 
     /**
@@ -576,6 +837,14 @@ class MeprDb
         // TODO: We should delete this at some point in the future when we're
         // confident that no members are still using version 1.0.6 of MemberPress.
         MeprOptions::migrate_to_new_unauth_system();
+
+        // Move the background email jobs setting to its prefixed option name.
+        $bkg_email_jobs_enabled = get_option('mp-bkg-email-jobs-enabled', null);
+
+        if (null !== $bkg_email_jobs_enabled) {
+            update_option('mepr-bkg-email-jobs-enabled', $bkg_email_jobs_enabled);
+            delete_option('mp-bkg-email-jobs-enabled');
+        }
     }
 
     /**
@@ -589,13 +858,113 @@ class MeprDb
     {
         MeprDbMigrations::run($from_version, MEPR_VERSION);
 
-        // For fresh installations (or upgrades pre-1.3.9), enqueue a job to update all member data in the background.
-        if (empty($from_version) || version_compare($from_version, '1.3.9', '<')) {
-            $job = new MeprUpdateMemberDataJob();
-            $job->enqueue_in('15m');
-        }
+        // Backfill currency and amount_primary for existing transactions.
+        $this->do_currency_backfill();
 
         return true;
+    }
+
+    /**
+     * Backfill currency and amount_primary columns for existing transactions.
+     *
+     * Fills an empty currency from the row's subscription, else the primary code. Then fills
+     * amount_primary from amount on primary-currency rows. A non-primary row needs an exchange
+     * rate, so it stays 0 and on the MeprReports fallback.
+     *
+     * Processes in batches of 5,000 rows to avoid timeouts on large datasets.
+     * Idempotent -- safe to re-run; skips immediately once marked complete.
+     *
+     * @throws MeprDbMigrationException When the currency columns are missing or an update fails.
+     *
+     * @return void
+     */
+    public function do_currency_backfill(): void
+    {
+        // A new flag: the v1 pass stamped the primary code on every blank row, so this runs once more.
+        if (get_option('mepr_currency_backfill_v2_complete')) {
+            return;
+        }
+
+        global $wpdb;
+
+        // A failed UPDATE returns false, which ends the batch loop exactly like a
+        // finished backfill does, so both failures below have to be raised: the
+        // completion flag is only ever written once, and nothing re-runs after it.
+        // Read the columns the way missing_schema() does: information_schema is the
+        // source a filtered host answers wrongly, and here a wrong answer is fatal.
+        $columns = $this->table_columns($this->transactions);
+
+        if (!in_array('currency', $columns, true) || !in_array('amount_primary', $columns, true)) {
+            throw new MeprDbMigrationException(
+                esc_html__('The currency backfill cannot run: the currency columns are missing.', 'memberpress')
+            );
+        }
+
+        $primary_code = strtoupper(MeprOptions::fetch()->currency_code ?: 'USD');
+
+        // Subquery, not a join: MySQL rejects LIMIT on a multi-table UPDATE, which would lose
+        // the batching. UPPER() because create() stores uppercased codes and pass two below
+        // compares against an uppercased primary.
+        //
+        // No first-transaction tier, unlike MeprTransaction::resolve_currency(): a non-primary
+        // currency only comes from the cart, which stamps the subscription too, so a blank
+        // s.currency means a legacy subscription whose rows are primary. Adding the tier would
+        // also mean selecting from the table being updated, which MySQL rejects.
+        $this->run_currency_backfill_batches(
+            "UPDATE %i AS t
+             SET t.currency = COALESCE(
+                 UPPER(NULLIF((SELECT s.currency FROM %i AS s WHERE s.id = t.subscription_id), '')),
+                 %s
+             )
+             WHERE t.currency = '' OR t.currency IS NULL
+             LIMIT 5000",
+            [$this->transactions, $this->subscriptions, $primary_code]
+        );
+
+        // Primary-currency rows only. A non-primary row needs a rate, so it keeps
+        // amount_primary at 0 and MeprReports::primary_amount_sql() falls back to its
+        // `amount`. Do not "fix" that by copying amount here: it would put a foreign figure
+        // in a primary-currency column and read as authoritative.
+        $this->run_currency_backfill_batches(
+            'UPDATE %i AS t
+             SET t.amount_primary = t.amount
+             WHERE t.amount_primary = 0 AND t.amount <> 0 AND t.currency = %s
+             LIMIT 5000',
+            [$this->transactions, $primary_code]
+        );
+
+        update_option('mepr_currency_backfill_v2_complete', MEPR_VERSION);
+
+        // The v1 flag has no readers left; drop it so it cannot confuse a later migration.
+        delete_option('mepr_currency_backfill_complete');
+    }
+
+    /**
+     * Run one backfill statement in batches until it stops matching rows.
+     *
+     * @param string  $sql  The UPDATE statement, already carrying its own LIMIT.
+     * @param mixed[] $args The values to prepare the statement with.
+     *
+     * @throws MeprDbMigrationException When an update fails.
+     *
+     * @return void
+     */
+    private function run_currency_backfill_batches(string $sql, array $args): void
+    {
+        global $wpdb;
+
+        do {
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Callers pass a literal statement with placeholders.
+            $updated = $wpdb->query($wpdb->prepare($sql, $args));
+
+            if ($updated === false) {
+                throw new MeprDbMigrationException(sprintf(
+                    // Translators: %s: the database error message.
+                    esc_html__('The currency backfill failed: %s', 'memberpress'),
+                    esc_html($wpdb->last_error)
+                ));
+            }
+        } while ($updated > 0);
     }
 
     /**
@@ -638,12 +1007,17 @@ class MeprDb
     {
         global $wpdb;
 
-        $query = "ALTER TABLE {$table} ADD COLUMN {$column} {$type}";
+        // The column definition is raw SQL, so a literal percent sign in it is escaped for prepare().
+        $query = 'ALTER TABLE %i ADD COLUMN %i ' . str_replace('%', '%%', $type);
+        $args  = [$table, $column];
         if ($index) {
-            $query .= ", ADD INDEX mp_{$column} ({$column})";
+            $query .= ', ADD INDEX %i (%i)';
+            $args[] = 'mp_' . $column;
+            $args[] = $column;
         }
 
-        return $wpdb->query($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Only the column definition is unprepared, it comes from the caller.
+        return $wpdb->query($wpdb->prepare($query, $args));
     }
 
     /**
@@ -659,9 +1033,19 @@ class MeprDb
     {
         global $wpdb;
 
-        $query = "ALTER TABLE {$table} DROP {$type} {$column}";
+        $type = strtoupper($type);
 
-        return $wpdb->query($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        if ('COLUMN' === $type) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange -- Dropping a column is the purpose of this helper.
+            return $wpdb->query($wpdb->prepare('ALTER TABLE %i DROP COLUMN %i', $table, $column));
+        }
+
+        if ('INDEX' === $type || 'KEY' === $type) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange -- Dropping an index is the purpose of this helper.
+            return $wpdb->query($wpdb->prepare('ALTER TABLE %i DROP INDEX %i', $table, $column));
+        }
+
+        return false;
     }
 
     /**
@@ -676,18 +1060,14 @@ class MeprDb
     {
         global $wpdb;
 
-        $drop_array = array_map(
-            function ($column) {
-                return "DROP COLUMN {$column}";
-            },
-            $columns
+        return $wpdb->query(
+            // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- One %i per column.
+            $wpdb->prepare(
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange -- Dropping columns is the purpose of this helper.
+                'ALTER TABLE %i ' . implode(', ', array_fill(0, count($columns), 'DROP COLUMN %i')),
+                array_merge([$table], array_values($columns))
+            )
         );
-
-        $drop_string = join(', ', $drop_array);
-
-        $query = "ALTER TABLE {$table} {$drop_string}";
-
-        return $wpdb->query($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
     }
 
     /**
@@ -715,7 +1095,7 @@ class MeprDb
                 continue;
             }
 
-            $cols[$i] = "`$key`";
+            $cols[$i] = $key;
             if (is_numeric($value) and preg_match('!\.!', $value)) {
                 $vars[$i] = '%f';
             } elseif (is_int($value) or is_bool($value)) {
@@ -732,26 +1112,27 @@ class MeprDb
                 $values[$i] = $value;
             }
 
-            $i++;
+            ++$i;
         }
 
         if ($record_created_at) {
-            $cols[$i] = 'created_at';
-            $vars[$i] = "'" . MeprUtils::db_now() . "'";
+            $cols[$i]   = 'created_at';
+            $vars[$i]   = '%s';
+            $values[$i] = MeprUtils::db_now();
         }
 
         if (empty($cols)) {
             return false;
         }
 
-        $cols_str = implode(',', $cols);
-        $vars_str = implode(',', $vars);
-
+        // Identifiers first, then the values, in the order their placeholders appear.
         $query_results = $wpdb->query(
+            // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- One %i per column and one value placeholder per value.
             $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "INSERT INTO {$table} ({$cols_str}) VALUES ({$vars_str})",
-                $values
+                'INSERT INTO %i (' . implode(',', array_fill(0, count($cols), '%i')) . ')'
+                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $vars only holds %d, %f and %s.
+                . ' VALUES (' . implode(',', $vars) . ')',
+                array_merge([$table], $cols, $values)
             )
         );
 
@@ -779,24 +1160,18 @@ class MeprDb
             return false;
         }
 
-        $set    = '';
-        $values = [];
+        $set    = [];
+        $values = [$table];
         foreach ($args as $key => $value) {
-            if (empty($set)) {
-                $set .= ' SET';
-            } else {
-                $set .= ',';
-            }
-
-            $set .= " `{$key}`=";
-
             if (is_numeric($value) and preg_match('!\.!', $value)) {
-                $set .= '%f';
+                $set[] = '%i=%f';
             } elseif (is_int($value) or is_bool($value)) {
-                $set .= '%d';
+                $set[] = '%i=%d';
             } else {
-                $set .= '%s';
+                $set[] = '%i=%s';
             }
+
+            $values[] = $key;
 
             if (is_bool($value)) {
                 $values[] = $value ? 1 : 0;
@@ -808,10 +1183,20 @@ class MeprDb
         }
 
         $values[] = $id;
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $wpdb->query($wpdb->prepare("UPDATE {$table}{$set} WHERE id=%d", $values));
 
-        return $id;
+        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- $set only holds %i=%d, %i=%f and %i=%s.
+        $result = $wpdb->query(
+            // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- One %i and one value placeholder per column.
+            $wpdb->prepare(
+                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $set only holds %i=%d, %i=%f and %i=%s.
+                'UPDATE %i SET ' . implode(',', $set) . ' WHERE id=%d',
+                $values
+            )
+        );
+
+        // A query that wrote identical values back reports zero affected rows,
+        // so only a false return, a query error, counts as failure.
+        return false === $result ? false : $id;
     }
 
     /**
@@ -825,15 +1210,9 @@ class MeprDb
     public function delete_records($table, $args)
     {
         global $wpdb;
-        extract(MeprDb::get_where_clause_and_values($table, $args));
 
-        if (!empty($values)) {
-            // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            return $wpdb->query($wpdb->prepare("DELETE FROM {$table}{$where}", $values));
-        }
-
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        return $wpdb->query("DELETE FROM {$table}{$where}");
+        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- The WHERE clause is prepared by prepared_where().
+        return $wpdb->query($wpdb->prepare('DELETE FROM %i', $table) . self::prepared_where($table, $args));
     }
 
     /**
@@ -861,19 +1240,18 @@ class MeprDb
     public function get_count($table, $args = [])
     {
         global $wpdb;
-        extract(MeprDb::get_where_clause_and_values($table, $args));
 
-        if (!empty($values)) {
-            // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            return (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$table}{$where}", $values));
-        }
-
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        return (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table}{$where}");
+        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- The WHERE clause is prepared by prepared_where().
+        return (int) $wpdb->get_var(
+            $wpdb->prepare('SELECT COUNT(*) FROM %i', $table) . self::prepared_where($table, $args)
+        );
     }
 
     /**
      * Gets the WHERE clause and values for a query based on conditions.
+     *
+     * Each column name is a %i placeholder, so the values array holds the column name
+     * followed by its value, for every condition.
      *
      * @param string $table The name of the table.
      * @param array  $args  An associative array of conditions.
@@ -887,9 +1265,10 @@ class MeprDb
         $where  = '';
         $values = [];
         foreach ($args as $key => $value) {
-            $where .= (empty($where) ? ' WHERE' : ' AND');
-            $where .= " `{$key}`=";
-            $where .= $mepr_db->get_column_prepare_type($table, $key, $value);
+            $where   .= (empty($where) ? ' WHERE' : ' AND');
+            $where   .= ' %i=';
+            $where   .= $mepr_db->get_column_prepare_type($table, $key, $value);
+            $values[] = $key;
 
             if (is_bool($value)) {
                 $values[] = $value ? 1 : 0;
@@ -899,6 +1278,28 @@ class MeprDb
         }
 
         return compact('where', 'values');
+    }
+
+    /**
+     * Gets the prepared WHERE clause for a query based on conditions.
+     *
+     * @param string $table The name of the table.
+     * @param array  $args  An associative array of conditions.
+     *
+     * @return string The prepared WHERE clause, empty when there are no conditions.
+     */
+    private static function prepared_where($table, $args)
+    {
+        global $wpdb;
+
+        $clause = self::get_where_clause_and_values($table, $args);
+
+        if (empty($clause['values'])) {
+            return '';
+        }
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- %i=%d, %i=%f, %i=%s.
+        return $wpdb->prepare($clause['where'], $clause['values']);
     }
 
     /**
@@ -914,15 +1315,11 @@ class MeprDb
     {
         global $wpdb;
 
-        extract(MeprDb::get_where_clause_and_values($table, $args));
-
-        if (!empty($values)) {
-            // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            return $wpdb->get_row($wpdb->prepare("SELECT * FROM {$table}{$where} LIMIT 1", $values), $return_type);
-        }
-
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        return $wpdb->get_row("SELECT * FROM {$table}{$where} LIMIT 1", $return_type);
+        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- The WHERE clause is prepared by prepared_where().
+        return $wpdb->get_row(
+            $wpdb->prepare('SELECT * FROM %i', $table) . self::prepared_where($table, $args) . ' LIMIT 1',
+            $return_type
+        );
     }
 
     /**
@@ -954,6 +1351,40 @@ class MeprDb
     }
 
     /**
+     * Builds the ORDER BY and LIMIT clauses for the record getters.
+     *
+     * The order is accepted only as a comma separated list of column names, each with an optional
+     * backtick quoting, table prefix and ASC or DESC. The limit is accepted only as one or two
+     * integers. A value that does not match is left out of the query.
+     *
+     * @param string         $order_by The ORDER BY expression, without the keyword.
+     * @param string|integer $limit    The LIMIT value, without the keyword.
+     *
+     * @return string The clauses with a leading space, or an empty string.
+     */
+    private static function order_and_limit($order_by, $limit)
+    {
+        global $wpdb;
+
+        $clauses  = '';
+        $column   = '(?:`\w+`|\w+)';
+        $term     = $column . '(?:\.' . $column . ')?(?:\s+(?:ASC|DESC))?';
+        $order_by = trim((string) $order_by);
+
+        if (!empty($order_by) && preg_match("/^{$term}(?:\s*,\s*{$term})*$/i", $order_by)) {
+            $clauses .= " ORDER BY {$order_by}";
+        }
+
+        if (!empty($limit) && preg_match('/^(\d+)(?:\s*,\s*(\d+))?$/', trim((string) $limit), $matches)) {
+            $clauses .= isset($matches[2])
+                ? $wpdb->prepare(' LIMIT %d, %d', $matches[1], $matches[2])
+                : $wpdb->prepare(' LIMIT %d', $matches[1]);
+        }
+
+        return $clauses;
+    }
+
+    /**
      * Gets multiple records from a table based on conditions.
      *
      * @param string $table       The name of the table.
@@ -968,22 +1399,12 @@ class MeprDb
     {
         global $wpdb;
 
-        extract(MeprDb::get_where_clause_and_values($table, $args));
-
-        if (!empty($order_by)) {
-            $order_by = " ORDER BY {$order_by}";
-        }
-        if (!empty($limit)) {
-            $limit = " LIMIT {$limit}";
-        }
-
-        if (!empty($values)) {
-            // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            return $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table}{$where}{$order_by}{$limit}", $values), $return_type);
-        }
-
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        return $wpdb->get_results("SELECT * FROM {$table}{$where}{$order_by}{$limit}", $return_type);
+        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- The WHERE clause is prepared by prepared_where(), ORDER BY is allowlisted and LIMIT is bound by order_and_limit().
+        return $wpdb->get_results(
+            $wpdb->prepare('SELECT * FROM %i', $table)
+            . self::prepared_where($table, $args) . self::order_and_limit($order_by, $limit),
+            $return_type
+        );
     }
 
     // Same as get_records but will return an array of MeprBaseModel objects.
@@ -1037,22 +1458,11 @@ class MeprDb
     {
         global $wpdb;
 
-        extract(MeprDb::get_where_clause_and_values($table, $args));
-
-        if (!empty($order_by)) {
-            $order_by = " ORDER BY {$order_by}";
-        }
-        if (!empty($limit)) {
-            $limit = " LIMIT {$limit}";
-        }
-
-        if (!empty($values)) {
-            // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            return $wpdb->get_col($wpdb->prepare("SELECT {$table}.{$col} FROM {$table}{$where}{$order_by}{$limit}", $values));
-        }
-
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        return $wpdb->get_col("SELECT {$table}.{$col} FROM {$table}{$where}{$order_by}{$limit}");
+        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- The WHERE clause is prepared by prepared_where(), ORDER BY is allowlisted and LIMIT is bound by order_and_limit().
+        return $wpdb->get_col(
+            $wpdb->prepare('SELECT %i.%i FROM %i', $table, $col, $table)
+            . self::prepared_where($table, $args) . self::order_and_limit($order_by, $limit)
+        );
     }
 
     // Built to work with WordPress' built in WP_List_Table class.
@@ -1161,8 +1571,8 @@ class MeprDb
 
                 foreach ($terms as $term) {
                     foreach ($cols as $col => $code) {
-                        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                        $searches[] = $wpdb->prepare("{$code} LIKE %s", "%{$term}%");
+                        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $code is a column expression from the caller's column map.
+                        $searches[] = $wpdb->prepare("{$code} LIKE %s", '%' . $wpdb->esc_like($term) . '%');
                     }
                 }
 
@@ -1189,8 +1599,8 @@ class MeprDb
                         $important_join_str = ' ' . implode(' ', $important_joins);
                     }
 
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    $searches[] = $wpdb->prepare("{$search_field} LIKE %s", "%{$search}%");
+                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $search_field is a column chosen from the caller's allowed list.
+                    $searches[] = $wpdb->prepare("{$search_field} LIKE %s", '%' . $wpdb->esc_like($search) . '%');
                 }
 
                 if (!empty($searches)) {
@@ -1226,14 +1636,18 @@ class MeprDb
             // Allows us to run the bazillion JOINS we use on the list tables.
             $wpdb->query('SET SQL_BIG_SELECTS=1');
 
-            $st      = microtime(true);
-            $results = $wpdb->get_results($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $st = microtime(true);
+
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Built from the callers' fragments, search terms are prepared above.
+            $results = $wpdb->get_results($query);
 
             $results_exetime = microtime(true) - $st;
             MeprUtils::debug_log("List Table Query Time: {$results_exetime} sec");
 
-            $st    = microtime(true);
-            $count = $wpdb->get_var($total_query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $st = microtime(true);
+
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Built from the callers' fragments, search terms are prepared above.
+            $count = $wpdb->get_var($total_query);
 
             $count_exetime = microtime(true) - $st;
             MeprUtils::debug_log("List Table Total Query Time: {$count_exetime} sec");
@@ -1301,7 +1715,26 @@ class MeprDb
     }
 
     /**
+     * Forgets which tables were found to exist.
+     *
+     * The record lasts for the life of the request, which outlives a single
+     * test, so a suite that creates or drops tables resets it between cases.
+     *
+     * @return void
+     */
+    public static function forget_existing_tables(): void
+    {
+        self::$existing_tables = [];
+    }
+
+    /**
      * Checks if a table exists in the database.
+     *
+     * Tables that were found are remembered for the rest of the request, so
+     * callers in a loop pay for one query rather than one per iteration. Only
+     * hits are remembered: a table can be created part way through a request,
+     * as the migrations do, but nothing here drops one. The key is the full
+     * prefixed name, so a blog switch looks up its own tables.
      *
      * @param string $table The name of the table.
      *
@@ -1310,9 +1743,19 @@ class MeprDb
     public function table_exists($table)
     {
         global $wpdb;
-        $table_res = $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table));
 
-        return is_null($table_res) ? false : (strtolower($table_res) === strtolower($table));
+        if (isset(self::$existing_tables[$table])) {
+            return true;
+        }
+
+        $table_res = $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table));
+        $exists    = is_null($table_res) ? false : (strtolower($table_res) === strtolower($table));
+
+        if ($exists) {
+            self::$existing_tables[$table] = true;
+        }
+
+        return $exists;
     }
 
     /**
@@ -1326,8 +1769,7 @@ class MeprDb
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-        $statuses = $wpdb->get_row($wpdb->prepare('SHOW TABLE STATUS FROM ' . DB_NAME . ' WHERE Name=%s', $table));
+        $statuses = $wpdb->get_row($wpdb->prepare('SHOW TABLE STATUS FROM %i WHERE Name=%s', DB_NAME, $table));
 
         if (!empty($statuses)) {
             return $statuses->Collation;
@@ -1347,8 +1789,8 @@ class MeprDb
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $create = $wpdb->get_row("SHOW CREATE TABLE {$table}", ARRAY_A);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange -- SHOW CREATE TABLE only reads the table definition.
+        $create = $wpdb->get_row($wpdb->prepare('SHOW CREATE TABLE %i', $table), ARRAY_A);
 
         if (
             !empty($create) &&
@@ -1489,8 +1931,8 @@ class MeprDb
      * @param  string  $object_col Column containing the foreign id of the associated object.
      * @param  integer $object_id  Foreign id of the associated object.
      * @param  string  $meta_key   Meta key.
-     * @param  string  $meta_value Meta value. Will be serialized if an object or an array.
-     * @param  string  $unique     Value should be unique for the meta_key/object_id.
+     * @param  mixed   $meta_value Meta value. Will be serialized if an object or an array.
+     * @param  boolean $unique     Value should be unique for the meta_key/object_id.
      * @return integer|false The meta ID on success, false on failure.
      */
     public function add_metadata($table, $object_col, $object_id, $meta_key, $meta_value, $unique = false)
@@ -1504,9 +1946,10 @@ class MeprDb
         $object_id = absint($object_id);
         if (
             $unique && $wpdb->get_var($wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT COUNT(*) FROM $table WHERE meta_key = %s AND $object_col = %d",
+                'SELECT COUNT(*) FROM %i WHERE meta_key = %s AND %i = %d',
+                $table,
                 $meta_key,
+                $object_col,
                 $object_id
             ))
         ) {
@@ -1542,7 +1985,7 @@ class MeprDb
      * @param  string  $object_col Column containing the foreign id of the associated object.
      * @param  integer $object_id  Foreign id of the associated object.
      * @param  string  $meta_key   Meta key.
-     * @param  string  $meta_value Meta value. Will be serialized if an object or an array.
+     * @param  mixed   $meta_value Meta value. Will be serialized if an object or an array.
      * @param  string  $prev_value Prev value.
      * @return integer|boolean Meta ID if the key didn't exist, true on successful update, false on failure.
      */
@@ -1626,50 +2069,44 @@ class MeprDb
 
         $meta_value = maybe_serialize($meta_value);
 
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $query = $wpdb->prepare("SELECT id FROM {$table} WHERE meta_key = %s", $meta_key);
+        $query = $wpdb->prepare('SELECT id FROM %i WHERE meta_key = %s', $table, $meta_key);
 
         if (!$delete_all) {
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            $query .= $wpdb->prepare(" AND {$object_col} = %d", $object_id);
+            $query .= $wpdb->prepare(' AND %i = %d', $object_col, $object_id);
         }
 
         if ('' !== $meta_value && null !== $meta_value && false !== $meta_value) {
             $query .= $wpdb->prepare(' AND meta_value = %s', $meta_value);
         }
 
-        $meta_ids = $wpdb->get_col($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $query only holds prepared fragments.
+        $meta_ids = $wpdb->get_col($query);
         if (!count($meta_ids)) {
             return false;
         }
 
         if ($delete_all) {
             if ('' !== $meta_value && null !== $meta_value && false !== $meta_value) {
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                $object_ids = $wpdb->get_col($wpdb->prepare("SELECT id FROM $table WHERE meta_key = %s AND meta_value = %s", $meta_key, $meta_value));
+                $object_ids = $wpdb->get_col($wpdb->prepare(
+                    'SELECT id FROM %i WHERE meta_key = %s AND meta_value = %s',
+                    $table,
+                    $meta_key,
+                    $meta_value
+                ));
             } else {
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                $object_ids = $wpdb->get_col($wpdb->prepare("SELECT id FROM $table WHERE meta_key = %s", $meta_key));
+                $object_ids = $wpdb->get_col(
+                    $wpdb->prepare('SELECT id FROM %i WHERE meta_key = %s', $table, $meta_key)
+                );
             }
         }
 
-        $placeholders = implode(',', array_fill(0, count($meta_ids), '%d'));
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $count = $wpdb->query($wpdb->prepare("DELETE FROM $table WHERE id IN( $placeholders )", $meta_ids));
+        $count = $wpdb->query(
+            $wpdb->prepare(
+                'DELETE FROM %i WHERE id IN (' . implode(',', array_fill(0, count($meta_ids), '%d')) . ')',
+                array_merge([$table], $meta_ids)
+            )
+        );
         return !empty($count);
     }
-
-    /**
-     * Conditionally schedules cron jobs for database migration.
-     * If inactive_memberships column does not exist before upgrade, then schedule the cron job to populate the column in the members table
-     *
-     * @return void
-     */
-    public function before_do_upgrade()
-    {
-        if ($this->table_exists($this->members) && !$this->column_exists($this->members, 'inactive_memberships') && !wp_next_scheduled('mepr_migrate_members_table_015')) {
-            wp_schedule_event(time() + MeprUtils::minutes(10), 'mepr_migrate_members_table_015_interval', 'mepr_migrate_members_table_015');
-        }
-    }
 }
-// phpcs:enable WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching

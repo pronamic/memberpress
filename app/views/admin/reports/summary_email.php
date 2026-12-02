@@ -6,7 +6,8 @@ defined('ABSPATH') || exit;
  */
 
 // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-$charset = apply_filters('wp_mail_charset', get_bloginfo('charset'));
+$charset     = apply_filters('wp_mail_charset', get_bloginfo('charset'));
+$change_kses = MeprAppHelper::kses_form_tags();
 ?>
 
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
@@ -49,21 +50,21 @@ $charset = apply_filters('wp_mail_charset', get_bloginfo('charset'));
                         <div style="border:1px solid #ccc;text-align:center;margin:0 5px;padding:10px;">
                           <div style="font-family:Helvetica,Arial,sans-serif;font-size:13px;"><?php esc_html_e('Amount Collected', 'memberpress'); ?></div>
                           <div style="font-family:Helvetica,Arial,sans-serif;font-weight:bold;font-size:21px;padding:10px 0;"><?php echo esc_html(MeprAppHelper::format_currency(($last_week['revenue'] + $last_week['refunds']), true, false)); ?></div>
-                          <?php echo MeprSummaryEmailCtrl::get_change_percent(($last_week['revenue'] + $last_week['refunds']), ($previous_week['revenue'] + $previous_week['refunds'])); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                          <?php echo wp_kses(MeprSummaryEmailCtrl::get_change_percent(($last_week['revenue'] + $last_week['refunds']), ($previous_week['revenue'] + $previous_week['refunds'])), $change_kses); ?>
                         </div>
                       </td>
                       <td valign="top" align="center" width="33.33333333%">
                         <div style="border:1px solid #ccc;text-align:center;margin:0 5px;padding:10px;">
                           <div style="font-family:Helvetica,Arial,sans-serif;font-size:13px;"><?php esc_html_e('Amount Refunded', 'memberpress'); ?></div>
                           <div style="font-family:Helvetica,Arial,sans-serif;font-weight:bold;font-size:21px;padding:10px 0;"><?php echo esc_html(MeprAppHelper::format_currency($last_week['refunds'], true, false)); ?></div>
-                          <?php echo MeprSummaryEmailCtrl::get_change_percent($last_week['refunds'], $previous_week['refunds'], false); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                          <?php echo wp_kses(MeprSummaryEmailCtrl::get_change_percent($last_week['refunds'], $previous_week['refunds'], false), $change_kses); ?>
                         </div>
                       </td>
                       <td valign="top" align="center" width="33.33333333%">
                         <div style="border:1px solid #ccc;text-align:center;margin:0 5px;padding:10px;">
                           <div style="font-family:Helvetica,Arial,sans-serif;font-size:13px;"><?php esc_html_e('Total Income', 'memberpress'); ?></div>
                           <div style="font-family:Helvetica,Arial,sans-serif;font-weight:bold;font-size:21px;padding:10px 0;"><?php echo esc_html(MeprAppHelper::format_currency($last_week['revenue'], true, false)); ?></div>
-                          <?php echo MeprSummaryEmailCtrl::get_change_percent($last_week['revenue'], $previous_week['revenue']); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                          <?php echo wp_kses(MeprSummaryEmailCtrl::get_change_percent($last_week['revenue'], $previous_week['revenue']), $change_kses); ?>
                         </div>
                       </td>
                     </tr>
@@ -75,14 +76,14 @@ $charset = apply_filters('wp_mail_charset', get_bloginfo('charset'));
                         <div style="border:1px solid #ccc;text-align:center;margin:0 5px;padding:10px;">
                           <div style="font-family:Helvetica,Arial,sans-serif;font-size:13px;"><?php esc_html_e('Recurring Income', 'memberpress'); ?></div>
                           <div style="font-family:Helvetica,Arial,sans-serif;font-weight:bold;font-size:21px;padding:10px 0;"><?php echo esc_html(MeprAppHelper::format_currency($last_week['recurring'], true, false)); ?></div>
-                          <?php echo MeprSummaryEmailCtrl::get_change_percent($last_week['recurring'], $previous_week['recurring']); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                          <?php echo wp_kses(MeprSummaryEmailCtrl::get_change_percent($last_week['recurring'], $previous_week['recurring']), $change_kses); ?>
                         </div>
                       </td>
                       <td valign="top" align="center" width="33.33333333%">
                         <div style="border:1px solid #ccc;text-align:center;margin:0 5px;padding:10px;">
                           <div style="font-family:Helvetica,Arial,sans-serif;font-size:13px;"><?php esc_html_e('New Income', 'memberpress'); ?></div>
                           <div style="font-family:Helvetica,Arial,sans-serif;font-weight:bold;font-size:21px;padding:10px 0;"><?php echo esc_html(MeprAppHelper::format_currency($last_week['new'], true, false)); ?></div>
-                          <?php echo MeprSummaryEmailCtrl::get_change_percent($last_week['new'], $previous_week['new']); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                          <?php echo wp_kses(MeprSummaryEmailCtrl::get_change_percent($last_week['new'], $previous_week['new']), $change_kses); ?>
                         </div>
                       </td>
                       <td width="16.66666666%">&nbsp;</td>
@@ -99,21 +100,21 @@ $charset = apply_filters('wp_mail_charset', get_bloginfo('charset'));
                         <div style="border:1px solid #ccc;text-align:center;margin:0 5px;padding:10px;">
                           <div style="font-family:Helvetica,Arial,sans-serif;font-size:13px;"><?php esc_html_e('Refunded Transactions', 'memberpress'); ?></div>
                           <div style="font-family:Helvetica,Arial,sans-serif;font-weight:bold;font-size:21px;padding:10px 0;"><?php echo esc_html($last_week['refunded']); ?></div>
-                          <?php echo MeprSummaryEmailCtrl::get_change_percent($last_week['refunded'], $previous_week['refunded'], false); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                          <?php echo wp_kses(MeprSummaryEmailCtrl::get_change_percent($last_week['refunded'], $previous_week['refunded'], false), $change_kses); ?>
                         </div>
                       </td>
                       <td valign="top" align="center" width="33.33333333%">
                         <div style="border:1px solid #ccc;text-align:center;margin:0 5px;padding:10px;">
                           <div style="font-family:Helvetica,Arial,sans-serif;font-size:13px;"><?php esc_html_e('Pending Transactions', 'memberpress'); ?></div>
                           <div style="font-family:Helvetica,Arial,sans-serif;font-weight:bold;font-size:21px;padding:10px 0;"><?php echo esc_html($last_week['pending']); ?></div>
-                          <?php echo MeprSummaryEmailCtrl::get_change_percent($last_week['pending'], $previous_week['pending'], false); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                          <?php echo wp_kses(MeprSummaryEmailCtrl::get_change_percent($last_week['pending'], $previous_week['pending'], false), $change_kses); ?>
                         </div>
                       </td>
                       <td valign="top" align="center" width="33.33333333%">
                         <div style="border:1px solid #ccc;text-align:center;margin:0 5px;padding:10px;">
                           <div style="font-family:Helvetica,Arial,sans-serif;font-size:13px;"><?php esc_html_e('Failed Transactions', 'memberpress'); ?></div>
                           <div style="font-family:Helvetica,Arial,sans-serif;font-weight:bold;font-size:21px;padding:10px 0;"><?php echo esc_html($last_week['failed']); ?></div>
-                          <?php echo MeprSummaryEmailCtrl::get_change_percent($last_week['failed'], $previous_week['failed'], false); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                          <?php echo wp_kses(MeprSummaryEmailCtrl::get_change_percent($last_week['failed'], $previous_week['failed'], false), $change_kses); ?>
                         </div>
                       </td>
                     </tr>
@@ -125,7 +126,7 @@ $charset = apply_filters('wp_mail_charset', get_bloginfo('charset'));
                         <div style="border:1px solid #ccc;text-align:center;margin:0 5px;padding:10px;">
                           <div style="font-family:Helvetica,Arial,sans-serif;font-size:13px;"><?php esc_html_e('Completed Transactions', 'memberpress'); ?></div>
                           <div style="font-family:Helvetica,Arial,sans-serif;font-weight:bold;font-size:21px;padding:10px 0;"><?php echo esc_html($last_week['completed']); ?></div>
-                          <?php echo MeprSummaryEmailCtrl::get_change_percent($last_week['completed'], $previous_week['completed']); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+                          <?php echo wp_kses(MeprSummaryEmailCtrl::get_change_percent($last_week['completed'], $previous_week['completed']), $change_kses); ?>
                         </div>
                       </td>
                       <td valign="top" align="center" width="33.33333333%">&nbsp;</td>

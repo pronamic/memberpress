@@ -1,8 +1,8 @@
 <?php
-
 defined('ABSPATH') || exit;
-
-wp_footer(); ?>
+?>
+  </div><!-- #page -->
+<?php wp_footer(); ?>
 </body>
 
 </html>

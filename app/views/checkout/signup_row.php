@@ -45,7 +45,7 @@
       </span>
     </div>
   <?php endif; ?>
-  <?php echo MeprUsersHelper::render_custom_field($line, $value, [], $unique_suffix); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+  <?php echo wp_kses(MeprUsersHelper::render_custom_field($line, $value, [], $unique_suffix), MeprAppHelper::kses_form_tags()); ?>
   <?php if (in_array($line->field_type, ['radios', 'checkboxes'], true)) { ?>
     </fieldset>
   <?php } ?>

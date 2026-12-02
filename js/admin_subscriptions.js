@@ -65,9 +65,17 @@ jQuery(document).ready(function() {
 
   //Suspend SUB JS
   jQuery('a.mepr-suspend-sub').click(function() {
-    if(confirm(MeprSub.suspend_sub)) {
-      var i = jQuery(this).attr('data-value');
+    var $link = jQuery(this);
 
+    // Ignore clicks while this subscription's request is still running.
+    if ($link.data('busy')) {
+      return false;
+    }
+
+    if(confirm(MeprSub.suspend_sub)) {
+      var i = $link.attr('data-value');
+
+      $link.data('busy', true);
       jQuery('tr#record_' + i + ' .mepr_loader').show();
 
       var data = {
@@ -88,17 +96,27 @@ jQuery(document).ready(function() {
         } else {
           alert(response.data || MeprSub.suspend_sub_error);
         }
+      }).always(function () {
+        $link.data('busy', false);
       });
     }
 
     return false;
   });
 
-  //Suspend SUB JS
+  //Resume SUB JS
   jQuery('a.mepr-resume-sub').click(function() {
-    if(confirm(MeprSub.resume_sub)) {
-      var i = jQuery(this).attr('data-value');
+    var $link = jQuery(this);
 
+    // Ignore clicks while this subscription's request is still running.
+    if ($link.data('busy')) {
+      return false;
+    }
+
+    if(confirm(MeprSub.resume_sub)) {
+      var i = $link.attr('data-value');
+
+      $link.data('busy', true);
       jQuery('tr#record_' + i + ' .mepr_loader').show();
 
       var data = {
@@ -106,6 +124,10 @@ jQuery(document).ready(function() {
         id: i,
         mepr_subscriptions_nonce: MeprSub.resume_subscription_nonce
       };
+
+      // Set when the customer email request takes over, so the link stays
+      // busy and the loader stays up until that request finishes too.
+      var emailing = false;
 
       jQuery.ajax({
         type: 'POST',
@@ -115,7 +137,7 @@ jQuery(document).ready(function() {
       })
       .done(function (response) {
         if (response === null || typeof response != 'object' || response.status === 'error') {
-          alert(MeprSub.resume_sub_error);
+          alert((response && response.message) || MeprSub.resume_sub_error);
         } else if (response.status === 'success') {
           jQuery('a#status-row-' + i).text(MeprSub.resume_text);
           jQuery('select#status-select-' + i).val('active');
@@ -124,6 +146,7 @@ jQuery(document).ready(function() {
           alert(MeprSub.resume_sub_success);
         } else if (response.status === 'requires_action') {
           if (confirm(MeprSub.resume_sub_requires_action)) {
+            emailing = true;
             jQuery('tr#record_' + i + ' .mepr_loader').show();
 
             jQuery.ajax({
@@ -154,6 +177,7 @@ jQuery(document).ready(function() {
             })
             .always(function () {
               jQuery('tr#record_' + i + ' .mepr_loader').hide();
+              $link.data('busy', false);
             });
           }
         }
@@ -162,7 +186,10 @@ jQuery(document).ready(function() {
         alert(MeprSub.resume_sub_error);
       })
       .always(function () {
-        jQuery('tr#record_' + i + ' .mepr_loader').hide();
+        if (!emailing) {
+          jQuery('tr#record_' + i + ' .mepr_loader').hide();
+          $link.data('busy', false);
+        }
       });
     }
 
@@ -171,9 +198,17 @@ jQuery(document).ready(function() {
 
   //Cancel SUB JS
   jQuery('a.mepr-cancel-sub').click(function() {
-    if(confirm(MeprSub.cancel_sub)) {
-      var i = jQuery(this).attr('data-value');
+    var $link = jQuery(this);
 
+    // Ignore clicks while this subscription's request is still running.
+    if ($link.data('busy')) {
+      return false;
+    }
+
+    if(confirm(MeprSub.cancel_sub)) {
+      var i = $link.attr('data-value');
+
+      $link.data('busy', true);
       jQuery('tr#record_' + i + ' .mepr_loader').show();
 
       var data = {
@@ -195,6 +230,8 @@ jQuery(document).ready(function() {
         } else {
           alert(MeprSub.cancel_sub_error); //Alerts user that the subscription could not be deleted
         }
+      }).always(function () {
+        $link.data('busy', false);
       });
     }
 

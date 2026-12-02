@@ -4,10 +4,88 @@ if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
+use MemberPress\GroundLevel\Support\Time;
+
 #[AllowDynamicProperties]
 class MeprStripeGateway extends MeprBaseRealAjaxGateway
 {
+    /**
+     * The pinned Stripe API version, sent on every request this class makes.
+     *
+     * The invoice tax readers are tied to this version's field names: an
+     * invoice carries `total_tax_amounts` and an invoice line carries
+     * `tax_amounts`, which later API versions rename to `total_taxes` and
+     * `taxes`. Every reader must move in the same change as a version bump,
+     * or the tax rows silently read as empty: the invoice level in
+     * MeprStripeTaxIntegration (`parse_invoice_tax_lines()` and its
+     * `total_tax_amounts.tax_rate` expand), and the line level in
+     * MeprOrderQuoteBuilder (the `lines.data.tax_amounts.tax_rate` and
+     * `data.tax_amounts.tax_rate` expands) plus `invoice_line_amount_breakdowns()`
+     * here. Checkout sessions are a different shape and use `taxes`.
+     *
+     * This pin does NOT govern webhook events. listener() fetches each event
+     * back from Stripe. Stripe renders an event's object once, at the
+     * account's default API version when the event is created, and returns it
+     * in that shape whatever version is requested. So `$event->data['object']`
+     * can be older or newer than this pin, and a handler reads from it only
+     * fields that are the same in every version: `id`, `customer`,
+     * `billing_reason`, `amount_paid`, `hosted_invoice_url`, `metadata`,
+     * `livemode` and `card.last4`. The one exception reads both shapes:
+     * get_payment_intent_charge_id() takes `latest_charge` or `charges`.
+     * Everything else, tax included, comes from the object the handler
+     * fetches through this class, which brings it under this pin.
+     */
     const STRIPE_API_VERSION = '2022-11-15';
+
+    /**
+     * Invoice billing reasons Stripe uses for invoices that are not a
+     * subscription's period payment, such as an invoice a merchant creates
+     * by hand. Any other reason, including one Stripe adds later, is decided
+     * on the invoice fetched at the pinned API version.
+     *
+     * @var array<int,string>
+     */
+    private const NON_RENEWAL_BILLING_REASONS = ['manual', 'quote_accept', 'automatic_pending_invoice_item_invoice'];
+
+    /**
+     * Stripe's maximum number of metadata keys on one object.
+     *
+     * @var integer
+     */
+    public const STRIPE_METADATA_MAX_KEYS = 50;
+
+    /**
+     * The number of seconds a subscription stays locked for a resume, pause or
+     * cancel when the request holding the lock never releases it.
+     */
+    private const SUBSCRIPTION_LOCK_TTL = 300;
+
+    /**
+     * The number of seconds a payment webhook or a cancel waits for a
+     * subscription that another request is changing. A webhook that still
+     * cannot get the lock fails, and Stripe retries it.
+     */
+    private const SUBSCRIPTION_LOCK_WAIT = 10;
+
+    /**
+     * The metadata key that marks a Stripe subscription as created by a
+     * resume, holding the MemberPress subscription id.
+     */
+    private const RESUMED_SUBSCRIPTION_METADATA_KEY = 'memberpress_resumed_subscription_id';
+
+    /**
+     * The subscription meta key holding Stripe's billing cycle anchor and
+     * current period for the subscription's current Stripe subscription.
+     */
+    private const BILLING_ANCHOR_META_KEY = 'stripe_billing_anchor';
+
+    /**
+     * Seconds added to a paid period's end before taking its UTC date. Stripe
+     * creates the next invoice at the end of the period and charges it about
+     * an hour later, so access outlasts that charge even when the period ends
+     * just before midnight UTC.
+     */
+    private const CHARGE_ALLOWANCE = 7200;
 
     /**
      * Used in the view to identify the gateway
@@ -79,6 +157,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 'use_label'               => true,
                 'use_icon'                => true,
                 'use_desc'                => true,
+                'enable_for_cart'         => false,
                 'email'                   => '',
                 'sandbox'                 => false,
                 'force_ssl'               => false,
@@ -183,6 +262,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         return $stripe_tax->id;
     }
 
+    // phpcs:disable Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
     /**
      * Create a Checkout session and redirect the user to Stripe.
      *
@@ -190,6 +270,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * @param  MeprProduct           $product The product.
      * @param  MeprUser              $usr     The user.
      * @param  MeprSubscription|null $sub     The subscription (null for one-time payments).
+     * @throws MeprGatewayException           If a recurring product arrives without its subscription.
      * @throws MeprHttpException              If there was an HTTP error connecting to Stripe.
      * @throws MeprRemoteException            If there was an invalid or error response from Stripe.
      */
@@ -227,12 +308,20 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $this->notify_url('return')
         );
 
+        $currency          = $mepr_options->currency_code;
         $customer_id       = $this->get_customer_id($usr);
         $base_price        = MeprHooks::apply_filters('mepr_stripe_product_base_price', $product->adjusted_price(), $product, $usr, $sub);
         $base_price        = MeprUtils::maybe_round_to_minimum_amount($base_price);
-        $price_id          = $this->get_stripe_price_id($sub, $product, $base_price);
+        $price_id          = $this->get_stripe_price_id((float) $base_price, $product, $sub);
         $stripe_product_id = $this->get_product_id($product);
-        $coupon            = $txn->coupon();
+
+        /*
+         * Coupon objects in this gateway only arrive from module-owned
+         * accessors and filters that return false in stripped builds;
+         * every use sits behind instanceof checks or type hints, which
+         * never autoload. mepr:coupon-surface
+         */
+        $coupon = $txn->coupon();
 
         if ($coupon instanceof MeprCoupon) {
             $discount_amount = $this->get_coupon_discount_amount($coupon, $product);
@@ -241,7 +330,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             if ($discount_amount > 0 && $discount_mode !== 'first-payment') {
                 if ($tax_inclusive) {
                     if ($coupon->get_discount_type($product) !== 'percent') {
-                        $stripe_coupon_id = $this->get_coupon_id($coupon, $this->to_zero_decimal_amount($coupon->get_discount_amount($product)), false, $product);
+                        $stripe_coupon_id = $this->get_coupon_id($coupon, (string) $this->to_zero_decimal_amount($coupon->get_discount_amount($product), $currency), false, $product);
                     } else {
                         $stripe_coupon_id = $this->get_coupon_id($coupon, $coupon->get_discount_amount($product), false, $product);
                     }
@@ -252,7 +341,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
             if ($product->is_one_time_payment() && $discount_mode === 'first-payment' && $coupon->get_first_payment_discount_amount($product) > 0) {
                 if ($coupon->get_first_payment_discount_type($product) !== 'percent') {
-                    $stripe_coupon_id = $this->get_coupon_id($coupon, $this->to_zero_decimal_amount($coupon->get_first_payment_discount_amount($product)), true, $product);
+                    $stripe_coupon_id = $this->get_coupon_id($coupon, (string) $this->to_zero_decimal_amount($coupon->get_first_payment_discount_amount($product), $currency), true, $product);
                 } else {
                     $stripe_coupon_id = $this->get_coupon_id($coupon, $coupon->get_first_payment_discount_amount($product), true, $product);
                 }
@@ -279,7 +368,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                     $price                       = $tmp_coupon->apply_discount($product->price, false, $product);
                     $price                       = MeprHooks::apply_filters('mepr_stripe_product_base_price', $price, $product, $usr, $sub);
                     $price                       = MeprUtils::maybe_round_to_minimum_amount($price);
-                    $price_id                    = $this->get_stripe_price_id($sub, $product, $price);
+                    $price_id                    = $this->get_stripe_price_id((float) $price, $product, $sub);
                 }
             } else {
                 $discounted_amount = $coupon->apply_discount($base_price, $product->is_one_time_payment(), $product);
@@ -288,13 +377,13 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 // If the coupon brings the amount below the minimum charge amount, set the amount to the minimum charge amount
                 // and don't use a Stripe coupon.
                 if ($minimum_amount && $discounted_amount < $minimum_amount) {
-                    $price_id         = $this->get_stripe_price_id($sub, $product, $minimum_amount);
+                    $price_id         = $this->get_stripe_price_id((float) $minimum_amount, $product, $sub);
                     $stripe_coupon_id = null;
                 }
             }
         }
 
-        if ($calculate_taxes && $txn->tax_rate > 0 && $txn->tax_amount > 0) {
+        if (!self::use_automatic_tax() && $calculate_taxes && $txn->tax_rate > 0 && $txn->tax_amount > 0) {
             $tax_rate_id = $this->get_stripe_tax_rate_id($txn->tax_desc, $txn->tax_rate, $product, $tax_inclusive);
         }
 
@@ -309,13 +398,19 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         ]);
 
         if (!$product->is_one_time_payment()) {
+            if (!($sub instanceof MeprSubscription)) {
+                throw new MeprGatewayException(esc_html__('Subscription not found', 'memberpress'));
+            }
+
             $metadata = array_filter(array_merge($metadata, [
                 'memberpress_subscription_id' => $sub->id,
             ]));
 
+            list($min_payment, $max_payment) = $this->payment_amount_range((float) $txn->total, (float) $sub->total);
+
             $checkout_session = [
                 'customer'             => $customer_id,
-                'payment_method_types' => $this->get_subscription_payment_method_types(),
+                'payment_method_types' => $this->get_subscription_payment_method_types($min_payment, $max_payment),
                 'line_items'           => [
                     [
                         'price'    => $price_id,
@@ -334,9 +429,34 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             if (!empty($product->post_title)) {
                 $checkout_session['subscription_data']['description'] = $product->post_title;
             }
+
+            // Site A — subscription path. application_fee_percent on the Stripe
+            // subscription drives the cycle-1 fee; cycle-2+ is set fresh by the
+            // invoice.created webhook regardless. A free trial has a $0 cycle-1
+            // invoice, so a fetch + stamp here would be wasted.
+            $is_free_trial = ($sub instanceof MeprSubscription)
+                && $sub->trial
+                && $sub->trial_days > 0
+                && (float) $sub->trial_total <= 0.00;
+
+            if (!$is_free_trial) {
+                $fee         = $this->fee_service()->fetch_fee($this->id);
+                $fee_percent = $fee['percent'];
+                if ($fee_percent > 0) {
+                    $checkout_session['subscription_data']['application_fee_percent'] = $fee_percent;
+                    $checkout_session = self::merge_fee_metadata(
+                        $checkout_session,
+                        $fee['metadata'],
+                        'subscription_data'
+                    );
+                }
+            }
         } else {
-            $payment_method_types   = $this->get_payment_intent_payment_method_types(null, (float) $txn->total);
-            $payment_method_options = [];
+            $store_payment_method            = MeprHooks::apply_filters('mepr_stripe_payment_intent_store_payment_method', false, $txn, $product);
+            $setup_future_usage              = $store_payment_method ? 'off_session' : null;
+            list($min_payment, $max_payment) = $this->payment_amount_range((float) $txn->total);
+            $payment_method_types            = $this->get_payment_intent_payment_method_types($setup_future_usage, $min_payment, $max_payment);
+            $payment_method_options          = [];
 
             if (in_array('wechat_pay', $payment_method_types, true)) {
                 $payment_method_options = array_merge($payment_method_options, [
@@ -368,7 +488,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 $checkout_session['payment_intent_data']['description'] = $product->post_title;
             }
 
-            if (MeprHooks::apply_filters('mepr_stripe_payment_intent_store_payment_method', false, $txn, $product)) {
+            if ($store_payment_method) {
                 $checkout_session['payment_intent_data']['setup_future_usage'] = 'off_session';
             }
 
@@ -403,9 +523,35 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             }
 
             $checkout_session['payment_method_types'] = $payment_method_types;
+
+            // Site B — one-time payment path. The fee base is $txn->total — the
+            // amount the customer is actually charged in both tax modes (with
+            // exclusive tax, Stripe adds the tax on top of the pre-tax line
+            // items) — matching how Stripe applies application_fee_percent to
+            // the tax-inclusive invoice on the subscription paths. Stripe
+            // expects application_fee_amount in the currency's zero-decimal
+            // form. The fee rounds to the nearest unit with a half rounding
+            // up, the way Stripe rounds the fee it computes from
+            // application_fee_percent, and the round(…, 6) clears float
+            // representation error before rounding so it cannot decide a
+            // half: 375 cents at 9.2% is 34.5, held as 34.499999999999993.
+            // The fee metadata is relayed only with a fee, so a fee that
+            // rounds to zero carries none.
+            $fee                 = $this->fee_service()->fetch_fee($this->id);
+            $fee_percent         = $fee['percent'];
+            $zero_decimal_amount = (int) $this->to_zero_decimal_amount((float) $txn->total, $currency);
+            $application_fee     = (int) round(round($zero_decimal_amount * $fee_percent / 100, 6));
+            if ($application_fee > 0) {
+                $checkout_session['payment_intent_data']['application_fee_amount'] = $application_fee;
+                $checkout_session = self::merge_fee_metadata(
+                    $checkout_session,
+                    $fee['metadata'],
+                    'payment_intent_data'
+                );
+            }
         }
 
-        if ($sub instanceof MeprSubscription && $sub->trial > 0) {
+        if ($sub instanceof MeprSubscription && $sub->trial && $sub->trial_days > 0) {
             $checkout_session['subscription_data']['trial_period_days'] = $sub->trial_days;
 
             // The section below sets the recurring price amount to the coupon discounted amount.
@@ -417,7 +563,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 $price                                      = $tmp_coupon->apply_discount($product->price, false, $product);
                 $price                                      = MeprHooks::apply_filters('mepr_stripe_product_base_price', $price, $product, $usr, $sub);
                 $price                                      = MeprUtils::maybe_round_to_minimum_amount($price);
-                $checkout_session['line_items'][0]['price'] = $this->get_stripe_price_id($sub, $product, $price);
+                $checkout_session['line_items'][0]['price'] = $this->get_stripe_price_id((float) $price, $product, $sub);
             }
 
             if ($tax_inclusive) {
@@ -426,25 +572,37 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 $trial_amount = $sub->trial_total - $sub->trial_tax_amount;
             }
 
-            $trial_amount = (self::is_zero_decimal_currency()) ? MeprUtils::format_float(($trial_amount), 0) : MeprUtils::format_float(($trial_amount * 100), 0);
+            $trial_amount = $this->to_zero_decimal_amount($trial_amount, $currency);
             $trial_plan   = [
                 'quantity'   => 1,
                 'price_data' => [
-                    'currency'    => $mepr_options->currency_code,
+                    'currency'    => $currency,
                     'product'     => $this->get_product_id($product, true),
                     'unit_amount' => $trial_amount,
                 ],
             ];
 
-            if (isset($tax_rate_id)) {
+            if (self::use_automatic_tax()) {
+                // The behavior is explicit, so the trial charge never
+                // depends on the Stripe account's default behavior
+                // agreeing with the site's tax mode.
+                $trial_plan['price_data']['tax_behavior'] = $mepr_options->attr('tax_calc_type') === 'inclusive' ? 'inclusive' : 'exclusive';
+            } elseif (isset($tax_rate_id)) {
                 $trial_plan['tax_rates'] = [$tax_rate_id];
             }
 
             $checkout_session['line_items'][] = $trial_plan;
         }
 
-        if (isset($tax_rate_id)) {
-            $checkout_session['line_items'][0]['tax_rates'] = [$tax_rate_id];
+        if (self::use_automatic_tax()) {
+            $checkout_session['automatic_tax'] = ['enabled' => 'true'];
+            if (!empty($customer_id)) {
+                $checkout_session['customer_update'] = ['address' => 'auto'];
+            }
+        } else {
+            if (isset($tax_rate_id)) {
+                $checkout_session['line_items'][0]['tax_rates'] = [$tax_rate_id];
+            }
         }
 
         if (isset($stripe_coupon_id)) {
@@ -470,22 +628,6 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         $checkout_session = MeprHooks::apply_filters('mepr_stripe_checkout_session_args', $checkout_session, $txn, $sub);
 
-        if (!$product->is_one_time_payment()) {
-            $application_fee_percentage = $this->get_application_fee_percentage();
-            if (!empty($application_fee_percentage)) {
-                if (!isset($checkout_session['subscription_data'])) {
-                    $checkout_session['subscription_data'] = [];
-                }
-                $checkout_session['subscription_data']['application_fee_percent'] = $application_fee_percentage;
-            }
-        } else {
-            $application_fee_percentage = $this->get_application_fee_percentage();
-            $application_fee            = floor($txn->amount * $application_fee_percentage / 100);
-            if (!empty($application_fee)) {
-                $checkout_session['payment_intent_data']['application_fee_amount'] = $application_fee;
-            }
-        }
-
         $checkout_session = (object) $this->send_stripe_request('checkout/sessions', $checkout_session, 'post');
 
         $txn->trans_num = $checkout_session->id;
@@ -493,6 +635,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         MeprUtils::wp_redirect($checkout_session->url, 303);
     }
+    // phpcs:enable Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
 
     // phpcs:disable Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
     /**
@@ -506,6 +649,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * @throws MeprGatewayException           If there was an error processing the transaction.
      * @throws MeprHttpException              If there was an HTTP error connecting to Stripe.
      * @throws MeprRemoteException            If there was an invalid or error response from Stripe.
+     * @throws Exception                      If pricing the order fails (the attempt aborts).
      */
     public function create_multi_item_checkout_session(MeprTransaction $txn, MeprProduct $prd, MeprUser $usr, $coupon_code = '', array $order_bumps = [])
     {
@@ -520,14 +664,23 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             'membership_id'  => $prd->ID,
         ];
 
+        // $amount feeds the Stripe line items, so with exclusive tax it must be
+        // the pre-tax figure (Stripe adds the tax on top via the line item's tax
+        // rate). $charge tracks what the customer is actually charged — the
+        // tax-inclusive total in both modes — and is accumulated separately as
+        // the application-fee base.
+        $sub = null;
+
         if ($prd->is_one_time_payment() || !$prd->is_payment_required($coupon_code)) {
             if ($prd->is_payment_required($coupon_code)) {
                 $amount = $calculate_taxes && !$tax_inclusive && $txn->tax_rate > 0 ? (float) $txn->amount : (float) $txn->total;
+                $charge = (float) $txn->total;
             } else {
                 $amount = 0.00;
+                $charge = 0.00;
             }
 
-            $line_items[] = $this->build_line_item($this->get_one_time_price_id($prd, $amount), $txn, $prd);
+            $line_items[] = $this->build_line_item($this->get_stripe_price_id($amount, $prd, null, true), $txn, $prd);
         } else {
             $sub = $txn->subscription();
 
@@ -536,12 +689,15 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             }
 
             $amount             = $calculate_taxes && !$tax_inclusive && $txn->tax_rate > 0 ? (float) $sub->price : (float) $sub->total;
-            $line_items[]       = $this->build_line_item($this->get_stripe_price_id($sub, $prd, $amount), $txn, $prd);
+            $charge             = (float) $sub->total;
+            $line_items[]       = $this->build_line_item($this->get_stripe_price_id($amount, $prd, $sub), $txn, $prd);
             $thankyou_page_args = array_merge($thankyou_page_args, ['subscription_id' => $sub->id]);
         }
 
-        $total            = $amount;
-        $has_subscription = false;
+        $total                       = $amount;
+        $charge_total                = $charge;
+        $has_subscription_order_bump = false;
+        $bump_subscriptions          = [];
 
         foreach ($order_bumps as $transaction) {
             $product = $transaction->product();
@@ -552,8 +708,10 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
             if (!$transaction->is_payment_required()) {
                 $amount = 0.00;
+                $charge = 0.00;
             } elseif ($transaction->is_one_time_payment()) {
                 $amount = $calculate_taxes && !$tax_inclusive && $transaction->tax_rate > 0 ? (float) $transaction->amount : (float) $transaction->total;
+                $charge = (float) $transaction->total;
             } else {
                 $subscription = $transaction->subscription();
 
@@ -563,16 +721,39 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
                 if ($subscription->trial && $subscription->trial_days > 0) {
                     $amount = $calculate_taxes && !$tax_inclusive && $transaction->tax_rate > 0 ? (float) $subscription->trial_amount : (float) $subscription->trial_total;
+                    $charge = (float) $subscription->trial_total;
                 } else {
                     $amount = $calculate_taxes && !$tax_inclusive && $transaction->tax_rate > 0 ? (float) $subscription->price : (float) $subscription->total;
+                    $charge = (float) $subscription->total;
                 }
 
-                $has_subscription = true;
+                $has_subscription_order_bump = true;
+                $bump_subscriptions[]        = $subscription;
             }
 
-            $line_items[] = $this->build_line_item($this->get_one_time_price_id($product, $amount), $transaction, $product);
-            $total       += $amount;
+            $line_items[]  = $this->build_line_item($this->get_stripe_price_id($amount, $product, null, true), $transaction, $product);
+            $total        += $amount;
+            $charge_total += $charge;
         }
+
+        // The submit quote prices the same rows Stripe's page charges in
+        // the unchanged-address case: its total is the application-fee
+        // base, and its lines commit to the stored rows, so the pending
+        // window renders the priced allocation. The webhook copy and the
+        // return-time sync still verify against the actual charge and
+        // correct any divergence (an address changed on the hosted page).
+        // Pricing fails closed, the one policy across all submit surfaces.
+        $quote = (new MeprOrderQuoteBuilder())->price_order($txn, $sub, $order_bumps);
+
+        if ($quote instanceof MeprOrderQuote) {
+            $charge_total = (float) $quote->totals['total'];
+        }
+
+        // Every payment this order produces: the charge taken now, plus every
+        // renewal the order commits to.
+        $renewals = $this->get_renewal_amounts($sub, $bump_subscriptions);
+
+        list($min_payment, $max_payment) = $this->payment_amount_range($charge_total, ...$renewals);
 
         $metadata = array_filter([
             'platform'                  => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
@@ -586,9 +767,13 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         if ($prd->is_one_time_payment() || !$prd->is_payment_required($coupon_code)) {
             if ($total > 0.00) {
-                $store_payment_method   = MeprHooks::apply_filters('mepr_stripe_payment_intent_store_payment_method', $has_subscription, $txn, $prd);
+                $store_payment_method   = MeprHooks::apply_filters('mepr_stripe_payment_intent_store_payment_method', $has_subscription_order_bump, $txn, $prd);
                 $setup_future_usage     = $store_payment_method ? 'off_session' : null;
-                $payment_method_types   = $this->get_payment_intent_payment_method_types($setup_future_usage, $total);
+                $payment_method_types   = $this->get_payment_intent_payment_method_types(
+                    $setup_future_usage,
+                    $min_payment,
+                    $max_payment
+                );
                 $payment_method_options = [];
 
                 if (in_array('wechat_pay', $payment_method_types, true)) {
@@ -649,11 +834,28 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 }
 
                 $args['payment_method_types'] = $payment_method_types;
+
+                // Site F — multi-item payment-mode path. Stamp application_fee_amount
+                // computed from $charge_total — the customer-charged, tax-inclusive
+                // sum ($total is pre-tax with exclusive tax) — in the currency's
+                // zero-decimal form, rounded to the nearest unit with a half
+                // rounding up as Stripe rounds a percent fee. The round(…, 6)
+                // clears float representation error before rounding. The fee
+                // metadata is relayed only with a fee, so a fee that rounds to
+                // zero carries none.
+                $fee                 = $this->fee_service()->fetch_fee($this->id);
+                $fee_percent         = $fee['percent'];
+                $zero_decimal_amount = (int) $this->to_zero_decimal_amount($charge_total, $mepr_options->currency_code);
+                $application_fee     = (int) round(round($zero_decimal_amount * $fee_percent / 100, 6));
+                if ($application_fee > 0) {
+                    $args['payment_intent_data']['application_fee_amount'] = $application_fee;
+                    $args = self::merge_fee_metadata($args, $fee['metadata'], 'payment_intent_data');
+                }
             } else {
                 $args = [
                     'mode'                 => 'setup',
                     'customer'             => $this->get_customer_id($usr),
-                    'payment_method_types' => $this->get_setup_intent_payment_method_types(),
+                    'payment_method_types' => $this->get_setup_intent_payment_method_types($min_payment, $max_payment),
                     'metadata'             => $metadata,
                     'setup_intent_data'    => [
                         'metadata' => $metadata,
@@ -678,7 +880,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $args = [
                 'mode'                 => 'subscription',
                 'customer'             => $this->get_customer_id($usr),
-                'payment_method_types' => $this->get_subscription_payment_method_types(),
+                'payment_method_types' => $this->get_subscription_payment_method_types($min_payment, $max_payment),
                 'metadata'             => $metadata,
                 'subscription_data'    => [
                     'metadata' => $metadata,
@@ -691,7 +893,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
             if ($sub->trial && $sub->trial_days > 0) {
                 $amount    = $calculate_taxes && !$tax_inclusive && $txn->tax_rate > 0 ? (float) $sub->trial_amount : (float) $sub->trial_total;
-                $line_item = $this->build_line_item($this->get_one_time_price_id($prd, $amount), $txn, $prd);
+                $line_item = $this->build_line_item($this->get_stripe_price_id($amount, $prd, null, true), $txn, $prd);
                 array_unshift($line_items, $line_item);
 
                 $args['subscription_data']['trial_period_days'] = $sub->trial_days;
@@ -700,6 +902,17 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $args = array_merge($args, [
                 'line_items' => $line_items,
             ]);
+
+            // Site G — multi-item subscription-mode path. Stamp application_fee_percent.
+            // Applies to the initial invoice (which folds in any paid-trial or
+            // order-bump line_items) and to recurring invoices until the
+            // invoice.created webhook clears it on cycle 2+.
+            $fee         = $this->fee_service()->fetch_fee($this->id);
+            $fee_percent = $fee['percent'];
+            if ($fee_percent > 0) {
+                $args['subscription_data']['application_fee_percent'] = $fee_percent;
+                $args = self::merge_fee_metadata($args, $fee['metadata'], 'subscription_data');
+            }
         }
 
         $success_url = add_query_arg(
@@ -715,6 +928,20 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             'cancel_url'  => MeprUtils::get_current_url(),
         ]);
 
+        // Under automatic tax the line items carry the pre-tax amounts, so the
+        // session must compute tax itself; customer_update lets Stripe read the
+        // customer's address for the calculation. The legacy path keeps its
+        // per-line tax_rates from build_line_item() instead. Setup mode charges
+        // nothing now, so it carries no tax — and Stripe rejects automatic_tax
+        // there; the recurring bumps' own subscriptions tax their charges.
+        if (self::use_automatic_tax() && ($args['mode'] ?? '') !== 'setup') {
+            $args['automatic_tax'] = ['enabled' => 'true'];
+
+            if (!empty($args['customer'])) {
+                $args['customer_update'] = ['address' => 'auto'];
+            }
+        }
+
         $args = MeprHooks::apply_filters('mepr_stripe_checkout_session_args', $args, $txn);
 
         $checkout_session = (object) $this->send_stripe_request('checkout/sessions', $args, 'post');
@@ -729,51 +956,95 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     /**
      * Convert the given amount to a zero-decimal Stripe amount
      *
-     * @param  float $amount The amount to convert.
-     * @return string The zero-decimal amount
+     * The rounding runs through format_float(), so the digits match the
+     * historical string form byte-for-byte wherever a legacy meta-key hash
+     * needs them — those call sites cast the result back to string.
+     *
+     * Always name the currency the amount is charged in. Omitting it is
+     * deprecated: it assumes the site primary currency, which is wrong for
+     * any amount charged in a secondary one.
+     *
+     * @param  float       $amount   The amount to convert.
+     * @param  string|null $currency ISO 4217 currency code. Null assumes the site primary.
+     * @return integer The zero-decimal amount
      */
-    public function to_zero_decimal_amount($amount)
+    public function to_zero_decimal_amount($amount, ?string $currency = null): int
     {
-        return self::is_zero_decimal_currency() ? MeprUtils::format_float($amount, 0) : MeprUtils::format_float(($amount * 100), 0);
+        if ($currency === null) {
+            _doing_it_wrong(
+                __METHOD__,
+                'Pass the currency the amount is charged in; omitting it assumes the site primary currency.',
+                '1.12.18'
+            );
+
+            $currency = MeprOptions::fetch()->currency_code;
+        }
+
+        return (int) (MeprCurrencyService::is_zero_decimal($currency)
+            ? MeprUtils::format_float($amount, 0)
+            : MeprUtils::format_float(($amount * 100), 0));
+    }
+
+    /**
+     * Charge currency for payment-method filtering.
+     * Explicit currency wins; omit → site primary (legacy). Cart must pass the charge currency.
+     *
+     * @param  string|null $currency ISO 4217 code.
+     * @return string
+     */
+    private function resolve_payment_method_currency($currency = null)
+    {
+        if (!empty($currency)) {
+            return strtoupper((string) $currency);
+        }
+
+        return strtoupper(MeprOptions::fetch()->currency_code ?: 'USD');
     }
 
     /**
      * Get the payment method types for SetupIntents (free trials)
      *
-     * @return array
+     * @param  float|null  $min_amount The smallest payment the order requires.
+     * @param  float|null  $max_amount The largest payment the order requires.
+     * @param  string|null $currency   Charge currency (null = primary).
+     * @return array The filtered payment method types
      */
-    public function get_setup_intent_payment_method_types()
+    public function get_setup_intent_payment_method_types(?float $min_amount = null, ?float $max_amount = null, ?string $currency = null)
     {
         $types           = ['card'];
         $payment_methods = $this->settings->payment_methods;
+        $currency        = $this->resolve_payment_method_currency($currency);
 
         if (is_array($payment_methods) && count($payment_methods)) {
-            foreach ($this->get_available_payment_methods() as $payment_method) {
+            foreach ($this->get_available_payment_methods($currency) as $payment_method) {
                 if (in_array($payment_method['key'], $payment_methods, true) && in_array('setup_intents', $payment_method['capabilities'], true)) {
                     $types[] = $payment_method['key'];
                 }
             }
         }
 
-        $types = MeprHooks::apply_filters('mepr_stripe_setup_intent_payment_method_types', $types);
+        $types = MeprHooks::apply_filters('mepr_stripe_setup_intent_payment_method_types', $types, $currency);
 
-        return $this->filter_incompatible_payment_method_types(array_unique($types));
+        return $this->filter_incompatible_payment_method_types(array_unique($types), $min_amount, $max_amount, $currency);
     }
 
     /**
      * Get the payment method types for PaymentIntents (one-time payments)
      *
      * @param  string|null $setup_future_usage The setup future usage value.
-     * @param  float|null  $amount             The amount to filter payment method types for.
+     * @param  float|null  $min_amount         The smallest payment the order requires.
+     * @param  float|null  $max_amount         The largest payment the order requires.
+     * @param  string|null $currency           Charge currency (null = primary).
      * @return array The filtered payment method types
      */
-    public function get_payment_intent_payment_method_types($setup_future_usage = null, $amount = null)
+    public function get_payment_intent_payment_method_types($setup_future_usage = null, ?float $min_amount = null, ?float $max_amount = null, ?string $currency = null)
     {
         $types           = ['card'];
         $payment_methods = $this->settings->payment_methods;
+        $currency        = $this->resolve_payment_method_currency($currency);
 
         if (is_array($payment_methods) && count($payment_methods)) {
-            foreach ($this->get_available_payment_methods() as $payment_method) {
+            foreach ($this->get_available_payment_methods($currency) as $payment_method) {
                 if (in_array($payment_method['key'], $payment_methods, true) && in_array('payment_intents', $payment_method['capabilities'], true)) {
                     if (is_null($setup_future_usage)) {
                         $types[] = $payment_method['key'];
@@ -784,71 +1055,191 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             }
         }
 
-        $types = MeprHooks::apply_filters('mepr_stripe_payment_intent_payment_method_types', $types);
+        $types = MeprHooks::apply_filters('mepr_stripe_payment_intent_payment_method_types', $types, $currency);
 
-        return $this->filter_incompatible_payment_method_types(array_unique($types), $amount);
+        return $this->filter_incompatible_payment_method_types(array_unique($types), $min_amount, $max_amount, $currency);
     }
 
     /**
      * Get the payment method types for Subscriptions (paid trials, recurring subscriptions)
      *
-     * @return array
+     * @param  float|null  $min_amount The smallest payment the order requires.
+     * @param  float|null  $max_amount The largest payment the order requires.
+     * @param  string|null $currency   Charge currency (null = primary).
+     * @return array The filtered payment method types
      */
-    public function get_subscription_payment_method_types()
+    public function get_subscription_payment_method_types(?float $min_amount = null, ?float $max_amount = null, ?string $currency = null)
     {
         $types           = ['card'];
         $payment_methods = $this->settings->payment_methods;
+        $currency        = $this->resolve_payment_method_currency($currency);
 
         if (is_array($payment_methods) && count($payment_methods)) {
-            foreach ($this->get_available_payment_methods() as $payment_method) {
+            foreach ($this->get_available_payment_methods($currency) as $payment_method) {
                 if (in_array($payment_method['key'], $payment_methods, true) && in_array('subscriptions', $payment_method['capabilities'], true)) {
                     $types[] = $payment_method['key'];
                 }
             }
         }
 
-        $types = MeprHooks::apply_filters('mepr_stripe_subscription_payment_method_types', $types);
+        $types = MeprHooks::apply_filters('mepr_stripe_subscription_payment_method_types', $types, $currency);
 
-        return $this->filter_incompatible_payment_method_types(array_unique($types));
+        return $this->filter_incompatible_payment_method_types(array_unique($types), $min_amount, $max_amount, $currency);
     }
 
     /**
      * Get the payment method types for the SetupIntent when updating a subscription's payment method
      *
-     * @return array
+     * @param  float|null  $min_amount The smallest payment the order requires.
+     * @param  float|null  $max_amount The largest payment the order requires.
+     * @param  string|null $currency   Charge currency (null = primary).
+     * @return array The filtered payment method types
      */
-    public function get_update_setup_intent_payment_method_types()
+    public function get_update_setup_intent_payment_method_types(?float $min_amount = null, ?float $max_amount = null, ?string $currency = null)
     {
         $types           = ['card'];
         $payment_methods = $this->settings->payment_methods;
+        $currency        = $this->resolve_payment_method_currency($currency);
 
         if (is_array($payment_methods) && count($payment_methods)) {
-            foreach ($this->get_available_payment_methods() as $payment_method) {
+            foreach ($this->get_available_payment_methods($currency) as $payment_method) {
                 if (in_array($payment_method['key'], $payment_methods, true) && in_array('setup_intents', $payment_method['capabilities'], true)) {
                     $types[] = $payment_method['key'];
                 }
             }
         }
 
-        $types = MeprHooks::apply_filters('mepr_stripe_update_setup_intent_payment_method_types', $types);
+        $types = MeprHooks::apply_filters('mepr_stripe_update_setup_intent_payment_method_types', $types, $currency);
 
-        return $this->filter_incompatible_payment_method_types(array_unique($types));
+        return $this->filter_incompatible_payment_method_types(array_unique($types), $min_amount, $max_amount, $currency);
+    }
+
+    /**
+     * Get the smallest and largest payment an order will require.
+     *
+     * A zero is not a payment, so it takes no part in the range: an order that
+     * charges nothing at checkout is constrained only by its renewals, and an
+     * order with no payments at all constrains nothing.
+     *
+     * @param  float ...$amounts Every payment the order produces, in any order.
+     * @return array{0: float|null, 1: float|null} The smallest and the largest, both null when there are none
+     */
+    public function payment_amount_range(float ...$amounts): array
+    {
+        $payments = array_filter($amounts, static function (float $amount): bool {
+            return $amount > 0.00;
+        });
+
+        return count($payments) ? [min($payments), max($payments)] : [null, null];
+    }
+
+    /**
+     * Get every renewal payment an order commits to: one for the main
+     * subscription and one for each subscription order bump.
+     *
+     * @param  MeprSubscription|null $sub                The order's main subscription (null when it has none).
+     * @param  MeprSubscription[]    $bump_subscriptions The subscriptions created by the order bumps.
+     * @return float[] The amount each subscription renews at.
+     */
+    private function get_renewal_amounts(?MeprSubscription $sub, array $bump_subscriptions): array
+    {
+        $renewals = [];
+
+        if ($sub instanceof MeprSubscription) {
+            $renewals[] = (float) $sub->total;
+        }
+
+        foreach ($bump_subscriptions as $subscription) {
+            $renewals[] = (float) $subscription->total;
+        }
+
+        return $renewals;
+    }
+
+    /**
+     * The currency a subscription bills in.
+     *
+     * A subscription carries its own currency and legacy rows carry none, so
+     * the store primary is the fallback. Both the account page's mount and the
+     * SetupIntent it creates read this, so they cannot disagree about which
+     * methods the subscription's renewals allow.
+     *
+     * @param  MeprSubscription $sub The subscription.
+     * @return string
+     */
+    public function subscription_currency(MeprSubscription $sub): string
+    {
+        return !empty($sub->currency)
+            ? (string) $sub->currency
+            : MeprOptions::fetch()->currency_code;
+    }
+
+    /**
+     * Whether an order's payment range falls outside a payment method's own limits.
+     *
+     * Judges the smallest payment against the method's floor and the largest against
+     * its ceiling. A null bound is unconstrained, so it clears that end. Both ends are
+     * always considered, because a method excluded for only one of them is the mistake
+     * this range model exists to prevent.
+     *
+     * @param  float|null $min_amount The smallest payment the order requires.
+     * @param  float|null $max_amount The largest payment the order requires.
+     * @param  float|null $floor      The method's minimum supported payment, or null for none.
+     * @param  float|null $ceiling    The method's maximum supported payment, or null for none.
+     * @return boolean
+     */
+    private function payment_range_outside_limits(?float $min_amount, ?float $max_amount, ?float $floor, ?float $ceiling): bool
+    {
+        if (!is_null($floor) && !is_null($min_amount) && $min_amount < $floor) {
+            return true;
+        }
+
+        return !is_null($ceiling) && !is_null($max_amount) && $max_amount > $ceiling;
     }
 
     /**
      * Filter out payment methods that are incompatible with the current setup or payment amount
      *
-     * @param  array              $types  The payment method types to filter.
-     * @param  float|integer|null $amount The payment amount to filter payment method types for.
+     * An order produces a range of payments: the charge taken at checkout and
+     * every renewal it commits to. A method has to be able to take all of them,
+     * so its lower bound is judged against the smallest and its upper bound
+     * against the largest. Judging either bound against the wrong end lets
+     * through a method that fails on one of the payments.
+     *
+     * Both null means the order takes no payment at all, which is no constraint:
+     * there is nothing for a method to be incompatible with.
+     *
+     * @param  array       $types      The payment method types to filter.
+     * @param  float|null  $min_amount The smallest payment the order requires.
+     * @param  float|null  $max_amount The largest payment the order requires.
+     * @param  string|null $currency   Charge currency (null = primary).
      * @return array
      */
-    private function filter_incompatible_payment_method_types(array $types, $amount = null)
+    private function filter_incompatible_payment_method_types(array $types, ?float $min_amount = null, ?float $max_amount = null, ?string $currency = null)
     {
         $mepr_options = MeprOptions::fetch();
+        $currency     = $this->resolve_payment_method_currency($currency);
 
+        // A zero is no payment, so a falsy bound means unconstrained. A caller
+        // with one amount to give passes it as the min alone, and the max
+        // falling back to it judges both of a method's bounds against that
+        // single amount.
+        $min_amount = $min_amount ?: null;
+        $max_amount = $max_amount ?: $min_amount;
+
+        // Each limit below is denominated in one currency. The list reaching
+        // this point is already filtered to methods that settle in the charge
+        // currency (get_available_payment_methods), so a single-currency
+        // method meets its limit only when that limit's currency is the
+        // charge currency. Afterpay is the one method offered across several
+        // currencies, so its ceiling reads $currency directly. A new
+        // multi-currency method with an amount limit needs the same
+        // treatment, as does anything the
+        // mepr_stripe_*_payment_method_types filters add, since those run
+        // after the currency filter and before this one.
         $key = array_search('affirm', $types, true);
         if ($key !== false) {
-            if (!is_null($amount) && $amount < 50) {
+            if ($this->payment_range_outside_limits($min_amount, $max_amount, 50, null)) {
                 // Affirm does not support a payment amount less than 50 USD.
                 array_splice($types, $key, 1);
             } elseif ($mepr_options->show_address_fields) {
@@ -866,13 +1257,15 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             if (!$mepr_options->show_fname_lname || !$mepr_options->require_fname_lname || !$mepr_options->show_address_fields || !$mepr_options->require_address_fields) {
                 // Name and Address fields are required to use Afterpay/Clearpay.
                 array_splice($types, $key, 1);
-            } elseif (!is_null($amount)) {
+            } else {
                 // Check if outside transaction limits: https://stripe.com/docs/payments/afterpay-clearpay#collection-schedule.
                 if (
-                    $amount < 1 ||
-                    (in_array($mepr_options->currency_code, ['AUD', 'CAD', 'NZD'], true) && $amount > 2000) ||
-                    (in_array($mepr_options->currency_code, ['GBP', 'EUR'], true) && $amount > 1000) ||
-                    ($mepr_options->currency_code === 'USD' && $amount > 4000)
+                    (!is_null($min_amount) && $min_amount < 1) ||
+                    (!is_null($max_amount) && (
+                        (in_array($currency, ['AUD', 'CAD', 'NZD'], true) && $max_amount > 2000) ||
+                        (in_array($currency, ['GBP', 'EUR'], true) && $max_amount > 1000) ||
+                        ($currency === 'USD' && $max_amount > 4000)
+                    ))
                 ) {
                     array_splice($types, $key, 1);
                 }
@@ -893,7 +1286,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         $key = array_search('konbini', $types, true);
         if ($key !== false) {
-            if (!is_null($amount) && ($amount < 120 || $amount > 300000)) {
+            if ($this->payment_range_outside_limits($min_amount, $max_amount, 120, 300000)) {
                 // Konbini does not support a payment amount less than 120 or greater than 300000 JPY.
                 array_splice($types, $key, 1);
             }
@@ -901,7 +1294,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         $key = array_search('boleto', $types, true);
         if ($key !== false) {
-            if (!is_null($amount) && ($amount < 5 || $amount > 49999.99)) {
+            if ($this->payment_range_outside_limits($min_amount, $max_amount, 5, 49999.99)) {
                 // Boleto does not support a payment amount less than 5 or greater than 49999.99 BRL.
                 array_splice($types, $key, 1);
             }
@@ -909,7 +1302,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         $key = array_search('oxxo', $types, true);
         if ($key !== false) {
-            if (!is_null($amount) && ($amount < 10 || $amount > 10000)) {
+            if ($this->payment_range_outside_limits($min_amount, $max_amount, 10, 10000)) {
                 // OXXO does not support a payment amount less than 10 or greater than 10000 MXN.
                 array_splice($types, $key, 1);
             }
@@ -917,8 +1310,16 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         $key = array_search('twint', $types, true);
         if ($key !== false) {
-            if (!is_null($amount) && $amount > 5000) {
+            if ($this->payment_range_outside_limits($min_amount, $max_amount, null, 5000)) {
                 // TWINT does not support a payment amount greater than 5000 CHF.
+                array_splice($types, $key, 1);
+            }
+        }
+
+        $key = array_search('pay_by_bank', $types, true);
+        if ($key !== false) {
+            if ($this->payment_range_outside_limits($min_amount, $max_amount, 0.50, 10000)) {
+                // Pay by Bank does not support a payment amount less than 0.50 or greater than 10000 GBP by default.
                 array_splice($types, $key, 1);
             }
         }
@@ -933,7 +1334,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      */
     private function get_address_country()
     {
-        $country = isset($_POST['mepr-address-country']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-country'])) : '';
+        $country = isset($_POST['mepr-address-country']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-country'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- read-only input used to build the payment method list; no state is changed.
 
         if (empty($country) && is_user_logged_in()) {
             $country = get_user_meta(get_current_user_id(), 'mepr-address-country', true);
@@ -945,24 +1346,33 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     /**
      * Create a PaymentIntent via the Stripe API
      *
-     * @param  float           $amount             The payment amount.
-     * @param  string          $customer_id        The Stripe Customer ID.
-     * @param  MeprTransaction $txn                The MemberPress transaction.
-     * @param  MeprProduct     $prd                The MemberPress product.
-     * @param  string|null     $setup_future_usage Set the setup_future_usage parameter.
+     * @param  float               $amount             The payment amount.
+     * @param  string              $customer_id        The Stripe Customer ID.
+     * @param  MeprTransaction     $txn                The MemberPress transaction.
+     * @param  MeprProduct         $prd                The MemberPress product.
+     * @param  string|null         $setup_future_usage Set the setup_future_usage parameter.
+     * @param  MeprOrderQuote|null $quote              The submit quote that priced the order.
+     * @param  float|null          $min_payment        The smallest payment the order requires, defaulting to this charge.
+     * @param  float|null          $max_payment        The largest payment the order requires, defaulting to this charge.
+     * @param  string|null         $currency           Charge currency (null = primary).
      * @return stdClass                                The Stripe PaymentIntent data
      * @throws MeprHttpException                       If there was an HTTP error connecting to Stripe.
      * @throws MeprRemoteException                     If there was an invalid or error response from Stripe.
      */
-    public function create_payment_intent($amount, $customer_id, MeprTransaction $txn, MeprProduct $prd, $setup_future_usage = null)
+    public function create_payment_intent($amount, $customer_id, MeprTransaction $txn, MeprProduct $prd, $setup_future_usage = null, ?MeprOrderQuote $quote = null, ?float $min_payment = null, ?float $max_payment = null, $currency = null)
     {
-        $mepr_options = MeprOptions::fetch();
+        $mepr_options    = MeprOptions::fetch();
+        $charge_currency = !empty($currency)
+            ? strtoupper((string) $currency)
+            : strtoupper($mepr_options->currency_code ?: 'USD');
+        $min_payment     = $min_payment ?? (float) $amount;
+        $max_payment     = $max_payment ?? (float) $amount;
 
         $args = [
-            'amount'               => $this->to_zero_decimal_amount($amount),
-            'currency'             => $mepr_options->currency_code,
+            'amount'               => $this->to_zero_decimal_amount($amount, $charge_currency),
+            'currency'             => $charge_currency,
             'customer'             => $customer_id,
-            'payment_method_types' => $this->get_payment_intent_payment_method_types($setup_future_usage, $amount),
+            'payment_method_types' => $this->get_payment_intent_payment_method_types($setup_future_usage, $min_payment, $max_payment, $charge_currency),
             'description'          => $prd->post_title,
             'metadata'             => [
                 'platform'              => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
@@ -980,15 +1390,441 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         $args = MeprHooks::apply_filters('mepr_stripe_payment_intent_args', $args, $txn);
 
-        $args = $this->add_application_fee_amount($args);
+        // Site C — PaymentIntent path. `$args['amount']` is already in the currency's zero-decimal
+        // form from to_zero_decimal_amount a few lines above, so the math is direct. The fee
+        // rounds to the nearest unit with a half rounding up as Stripe rounds a percent fee,
+        // and the round(…, 6) clears float representation error before rounding. The fee
+        // metadata is relayed only with a fee, so a fee that rounds to zero carries none.
+        $fee         = $this->fee_service()->fetch_fee($this->id);
+        $fee_percent = $fee['percent'];
+        if ($fee_percent > 0) {
+            $application_fee = (int) round(round((int) $args['amount'] * $fee_percent / 100, 6));
+            if ($application_fee > 0) {
+                $args['application_fee_amount'] = $application_fee;
+                $args                           = self::merge_fee_metadata($args, $fee['metadata']);
+            }
+        }
+
+        if ($quote instanceof MeprOrderQuote) {
+            $args = $this->add_payment_intent_tax_calculation($args, $quote);
+            $args = $this->add_payment_intent_line_items($args, $txn, $quote, $charge_currency);
+        }
 
         $payment_intent = (object) $this->send_stripe_request('payment_intents', $args, 'post');
 
-        if (is_array($payment_intent)) {
-            $this->maybe_record_txn_application_fee_meta($args, $txn);
+        return $payment_intent;
+    }
+
+    /**
+     * Attach the submit quote's tax calculation to the PaymentIntent args.
+     *
+     * Under automatic tax, a one-time payment charged as a bare PaymentIntent
+     * carries its tax calculation via hooks[inputs][tax][calculation]
+     * (Stripe's simplified PaymentIntents integration): Stripe records the
+     * tax transaction itself when the PaymentIntent succeeds and reverses it
+     * when the payment is refunded, so Stripe-gateway transactions never
+     * record manually; see MeprStripeTaxIntegration::create_tax_transaction().
+     *
+     * The attached calculation is the one the submit quote priced the order
+     * with: the PaymentIntent amount is that quote's total, so the filed
+     * amounts and the charged amount are one number by construction. A
+     * rate-based quote (automatic tax off, or a state Stripe cannot price)
+     * carries no calculation and attaches nothing.
+     *
+     * @param  array          $args  The PaymentIntent creation args.
+     * @param  MeprOrderQuote $quote The submit quote that priced the order.
+     * @return array
+     */
+    private function add_payment_intent_tax_calculation(array $args, MeprOrderQuote $quote): array
+    {
+        if (
+            !isset($args['amount'])
+            || $quote->engine !== MeprOrderQuote::ENGINE_STRIPE_AUTOMATIC
+            || $quote->calculation_id === ''
+        ) {
+            return $args;
         }
 
-        return $payment_intent;
+        $args['hooks'] = [
+            'inputs' => [
+                'tax' => [
+                    'calculation' => $quote->calculation_id,
+                ],
+            ],
+        ];
+
+        return $args;
+    }
+
+    /**
+     * Apply a charged amount breakdown to a transaction unless the stored
+     * row already carries it.
+     *
+     * With the allocation persisted at submission, the webhook copy is a
+     * verifier: the stored row normally equals the charged breakdown and
+     * nothing is rewritten. A divergence (a hosted address change on
+     * Stripe's page, a failed-open persistence step) is copied
+     * over the stored row and logged, so the recorded amount always
+     * equals the charged reality.
+     *
+     * @param  MeprTransaction $transaction The stored transaction.
+     * @param  array           $breakdown   The charged breakdown.
+     * @return boolean Whether the breakdown was copied (false: already equal).
+     */
+    private function verify_amount_breakdown(MeprTransaction $transaction, array $breakdown): bool
+    {
+        $matches = round((float) $transaction->tax_rate, 3) === round((float) ($breakdown['tax_rate'] ?? 0), 3)
+            && (string) $transaction->tax_desc === (string) ($breakdown['tax_desc'] ?? '')
+            && (string) $transaction->tax_class === (string) ($breakdown['tax_class'] ?? '');
+
+        foreach (['amount', 'total', 'tax_amount', 'tax_reversal_amount'] as $field) {
+            if (round((float) $transaction->$field, 2) !== round((float) ($breakdown[$field] ?? 0), 2)) {
+                $matches = false;
+                break;
+            }
+        }
+
+        if ($matches) {
+            return false;
+        }
+
+        MeprUtils::debug_log(sprintf(
+            'stripe-tax-divergence: txn %d stored %s + %s tax = %s differs from charged %s + %s tax = %s; copying the charged figures',
+            $transaction->id,
+            $transaction->amount,
+            $transaction->tax_amount,
+            $transaction->total,
+            $breakdown['amount'],
+            $breakdown['tax_amount'],
+            $breakdown['total']
+        ));
+
+        $transaction->apply_amount_breakdown($breakdown);
+
+        return true;
+    }
+
+    /**
+     * Sync a pending hosted order's tax rows from its Checkout session at
+     * return time.
+     *
+     * A hosted customer can change their billing address on Stripe's page,
+     * so the charged tax can differ from the preview persisted at
+     * submission. The webhook copy corrects that within seconds, but the
+     * customer can reach the thank-you page first. When the order is
+     * still pending at return time, the session's charged split is
+     * verified onto the stored rows, so the first render already shows
+     * the charged reality.
+     * Value writes go through verify_amount_breakdown(), so racing the
+     * webhook is harmless: both writers derive from the same session, and
+     * the later one finds equal rows and does nothing. Completion stays
+     * with the webhook, guaranteed by the persistence shape: corrections
+     * land as a conditional tax-field update that fires only while the
+     * stored row is still pending, so a webhook completing the order
+     * mid-sync is never overwritten (storing the whole row would knock it
+     * back to pending under the session trans_num, with nothing left to
+     * re-complete it). Fail-open: any failure is logged and leaves the
+     * rows for the webhook copy.
+     *
+     * @param  MeprTransaction $txn The main transaction of the return.
+     * @return void
+     */
+    private function sync_pending_session_taxes(MeprTransaction $txn): void
+    {
+        if (
+            !self::use_automatic_tax()
+            || strpos((string) $txn->trans_num, 'cs_') !== 0
+            || $txn->status !== MeprTransaction::$pending_str
+        ) {
+            return;
+        }
+
+        try {
+            $checkout_session = (object) $this->send_stripe_request("checkout/sessions/$txn->trans_num", [
+                'expand' => [
+                    'line_items.data.taxes',
+                    'total_details.breakdown',
+                    'subscription.latest_invoice.total_tax_amounts.tax_rate',
+                ],
+            ], 'get');
+
+            $order                   = $txn->order();
+            $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id($order->id, $txn->id) : [];
+
+            if (count($order_bump_transactions)) {
+                $transactions = array_merge([$txn], $order_bump_transactions);
+                $breakdowns   = $this->session_line_amount_breakdowns($checkout_session, $transactions);
+
+                foreach ($transactions as $transaction) {
+                    if (isset($breakdowns[(int) $transaction->id]) && $this->verify_amount_breakdown($transaction, $breakdowns[(int) $transaction->id])) {
+                        $this->store_pending_tax_fields($transaction);
+                    }
+                }
+            } elseif ($txn->is_one_time_payment()) {
+                $breakdown = $this->session_amount_breakdown($checkout_session);
+
+                if (is_array($breakdown) && $this->verify_amount_breakdown($txn, $breakdown)) {
+                    $this->store_pending_tax_fields($txn);
+                }
+            } else {
+                // A single-subscription session charges through its first
+                // invoice; the invoice's charged split verifies onto the
+                // pending row. Renewals never reach here: their rows are
+                // webhook-born, never pending at a return.
+                $invoice = (array) ($checkout_session->subscription['latest_invoice'] ?? []);
+
+                if (!empty($invoice)) {
+                    $breakdown = $this->invoice_amount_breakdown((object) $invoice);
+
+                    if (is_array($breakdown) && $this->verify_amount_breakdown($txn, $breakdown)) {
+                        $this->store_pending_tax_fields($txn);
+                    }
+                }
+            }
+        } catch (Exception $e) {
+            MeprUtils::debug_log(sprintf('stripe-tax-return-sync-failed: txn %d: %s', $txn->id, $e->getMessage()));
+        }
+    }
+
+    /**
+     * Persist a tax-field correction as a conditional update.
+     *
+     * One statement updates the tax fields alone, and only while the
+     * stored row is still pending, so a writer completing the order
+     * mid-correction keeps its completion and its charge trans_num.
+     * The webhook copy and the return-time sync both derive their
+     * figures from the same session, so whichever writes second finds
+     * equal rows and nothing is lost by writing nothing; the in-memory
+     * instance keeps the applied figures for the render either way.
+     *
+     * @param  MeprTransaction $transaction The corrected transaction.
+     * @return void
+     */
+    private function store_pending_tax_fields(MeprTransaction $transaction): void
+    {
+        global $wpdb;
+
+        $mepr_db = new MeprDb();
+
+        $wpdb->update(
+            $mepr_db->transactions,
+            [
+                'amount'              => (string) $transaction->amount,
+                'total'               => (string) $transaction->total,
+                'tax_amount'          => (string) $transaction->tax_amount,
+                'tax_rate'            => (string) $transaction->tax_rate,
+                'tax_desc'            => (string) $transaction->tax_desc,
+                'tax_class'           => (string) $transaction->tax_class,
+                'tax_reversal_amount' => (string) $transaction->tax_reversal_amount,
+            ],
+            [
+                'id'     => $transaction->id,
+                'status' => MeprTransaction::$pending_str,
+            ]
+        );
+    }
+
+    /**
+     * Reconcile a subscription's first-period rows to its charged invoice.
+     *
+     * Stripe computes the first invoice's tax with automatic_tax on its own
+     * side, independent of the submit quote, so a degraded quote (a transient
+     * pricing failure, or Stripe Tax enabled with no designated tax payment
+     * method) can stamp rate-based figures that the charged invoice overrides.
+     * The charged order total is checked first; only a divergence there
+     * re-derives per line from the invoice's line items, so the line read
+     * fires rarely. A divergent row is copied over and logged through
+     * verify_amount_breakdown(). Called from the subscription_create webhook
+     * and from the return handler, so the thank-you page reconciles before the
+     * webhook lands; whichever writer runs second finds equal rows and does
+     * nothing. A mixed order whose lines cannot be attributed leaves the
+     * stamps and logs.
+     *
+     * The main's subscription rides in as the caller's LIVE instance: both
+     * callers hold it and store it later, so a trial-trio correction must
+     * land on that instance, never on a re-fetched copy the later store
+     * would clobber.
+     *
+     * @param  MeprTransaction       $txn       The pending main subscription transaction.
+     * @param  MeprSubscription|null $sub       The main's live subscription instance.
+     * @param  MeprTransaction[]     $bump_txns The order's other pending transactions.
+     * @param  stdClass              $invoice   The charged first invoice, total_tax_amounts.tax_rate expanded.
+     * @return void
+     */
+    private function reconcile_subscription_invoice_taxes(MeprTransaction $txn, ?MeprSubscription $sub, array $bump_txns, stdClass $invoice): void
+    {
+        if (!self::use_automatic_tax()) {
+            return;
+        }
+
+        $order_breakdown = $this->invoice_amount_breakdown($invoice);
+
+        if (!is_array($order_breakdown)) {
+            return;
+        }
+
+        $transactions  = array_merge([$txn], $bump_txns);
+        $stamped_total = 0.0;
+        $charging      = [];
+
+        foreach ($transactions as $transaction) {
+            $stamped_total += (float) $transaction->total;
+
+            if ($this->charges_at_purchase($transaction)) {
+                $charging[] = $transaction;
+            }
+        }
+
+        // The charged order total agrees with the stamps: they carry Stripe's
+        // own allocation and nothing is re-derived.
+        if (round($stamped_total, 2) === round((float) $order_breakdown['total'], 2)) {
+            return;
+        }
+
+        // When one component charges at purchase, the whole order total is
+        // that row's own split, so copy the order-level breakdown onto it
+        // directly. This is the lone subscription and the single-charge shape
+        // whose only other bumps are free or free-trial (charging nothing
+        // now), where the charging row can be a recurring subscription line
+        // the invoice does not tag per transaction. Only a genuinely
+        // multi-charge order needs the per-line re-derivation.
+        if (count($charging) <= 1) {
+            $target = $charging[0] ?? $txn;
+
+            if ($this->verify_amount_breakdown($target, $order_breakdown)) {
+                $target->store();
+
+                // A corrected bump's subscription is not held by any
+                // caller here, so a fresh load cannot be clobbered.
+                $target_sub = $target === $txn ? $sub : ($target->subscription() ?: null);
+
+                if ($target_sub instanceof MeprSubscription && $target_sub->trial && $target_sub->trial_days > 0) {
+                    $this->reconcile_trial_figures($target_sub, $order_breakdown);
+                }
+            }
+
+            return;
+        }
+
+        // A multi-charge order re-derives each line from the invoice, verify-only.
+        $breakdowns = $this->invoice_line_amount_breakdowns($invoice, $transactions);
+
+        if (empty($breakdowns)) {
+            MeprUtils::debug_log(sprintf(
+                'stripe-tax-divergence: order %d first invoice %s total %s diverges from the stamped rows, but its lines could not be attributed; the stamps stand',
+                (int) $txn->order_id,
+                $invoice->id,
+                $order_breakdown['total']
+            ));
+
+            return;
+        }
+
+        foreach ($transactions as $transaction) {
+            if (isset($breakdowns[(int) $transaction->id]) && $this->verify_amount_breakdown($transaction, $breakdowns[(int) $transaction->id])) {
+                $transaction->store();
+
+                $subscription = $transaction === $txn ? $sub : ($transaction->subscription() ?: null);
+
+                if ($subscription instanceof MeprSubscription && $subscription->trial && $subscription->trial_days > 0) {
+                    $this->reconcile_trial_figures($subscription, $breakdowns[(int) $transaction->id]);
+                }
+            }
+        }
+    }
+
+    /**
+     * Copy a corrected first-period breakdown onto a trialing
+     * subscription's trial figures.
+     *
+     * The trial figures are the first period's display authority:
+     * activate_subscription() restamps the confirmation row from
+     * first_period_breakdown(), so a correction that reached only the
+     * transaction row would be reverted at activation.
+     *
+     * @param  MeprSubscription $sub       The trialing subscription.
+     * @param  array            $breakdown The charged breakdown.
+     * @return void
+     */
+    private function reconcile_trial_figures(MeprSubscription $sub, array $breakdown): void
+    {
+        $sub->trial_amount              = $breakdown['amount'];
+        $sub->trial_tax_amount          = $breakdown['tax_amount'];
+        $sub->trial_total               = $breakdown['total'];
+        $sub->trial_tax_reversal_amount = $breakdown['tax_reversal_amount'];
+        $sub->store();
+    }
+
+    /**
+     * Add L2/L3 card data to the PaymentIntent args.
+     *
+     * One line per charged component with the net unit cost and its tax from
+     * MemberPress's own transaction fields, plus order and customer
+     * references, so eligible commercial cards qualify for L2/L3 interchange
+     * rates. Independent of any tax engine — zero-tax lines are valid.
+     *
+     * Arithmetic validation is disabled so a totals mismatch (a third-party
+     * filter changing the amount, zero-decimal-currency rounding) can never
+     * block the sale: Stripe creates the PaymentIntent, surfaces the
+     * mismatch in amount_details.error, and withholds the data from card
+     * networks for that charge.
+     *
+     * @param  array           $args     The PaymentIntent creation args.
+     * @param  MeprTransaction $txn      The main transaction the PaymentIntent charges.
+     * @param  MeprOrderQuote  $quote    The submit quote that priced the order.
+     * @param  string          $currency The currency the PaymentIntent charges in.
+     * @return array
+     */
+    private function add_payment_intent_line_items(
+        array $args,
+        MeprTransaction $txn,
+        MeprOrderQuote $quote,
+        string $currency
+    ): array {
+        /**
+         * Filter whether the PaymentIntent carries L2/L3 payment line items.
+         *
+         * The line items send product names and order/customer references to
+         * card networks (and Klarna displays them to the customer), so a
+         * merchant can disable them site-wide or per purchase.
+         *
+         * @param boolean         $enabled Whether to send the line items.
+         * @param MeprTransaction $txn     The main transaction the PaymentIntent charges.
+         */
+        if (!MeprHooks::apply_filters('mepr_stripe_payment_intent_line_items', true, $txn)) {
+            return $args;
+        }
+
+        $line_items = [];
+
+        foreach ($quote->lines as $line) {
+            $line_items[] = [
+                'product_name'    => (new MeprProduct($line->product_id))->display_name(),
+                'product_code'    => (string) $line->product_id,
+                'unit_cost'       => $this->to_zero_decimal_amount($line->amount, $currency),
+                'quantity'        => 1,
+                'unit_of_measure' => 'each',
+                'tax'             => ['total_tax_amount' => $this->to_zero_decimal_amount($line->tax_amount, $currency)],
+            ];
+        }
+
+        if (empty($line_items)) {
+            return $args;
+        }
+
+        $order = $txn->order();
+
+        $args['payment_details'] = [
+            'customer_reference' => (string) $txn->user_id,
+            'order_reference'    => $order instanceof MeprOrder ? "ord_$order->id" : "txn_$txn->id",
+        ];
+
+        $args['amount_details'] = [
+            'enforce_arithmetic_validation' => 'false',
+            'line_items'                    => $line_items,
+        ];
+
+        return $args;
     }
 
     // phpcs:disable Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
@@ -1040,12 +1876,13 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      */
     public function process_payment_form($txn)
     {
-        if (isset($_REQUEST['mepr_payment_methods_hidden'])) {
-            $order_bump_product_ids = isset($_POST['mepr_order_bumps']) && is_array($_POST['mepr_order_bumps']) ? array_map('intval', $_POST['mepr_order_bumps']) : [];
-            $order_bump_products    = MeprCheckoutCtrl::get_order_bump_products($txn->product_id, $order_bump_product_ids);
+        $order_bump_product_ids = isset($_POST['mepr_order_bumps']) && is_array($_POST['mepr_order_bumps']) ? array_map('intval', $_POST['mepr_order_bumps']) : []; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the checkout handler verifies the nonce or the transaction checkout token before invoking the gateway.
+        $payment_methods_hidden = isset($_REQUEST['mepr_payment_methods_hidden']); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- the checkout handler verifies the nonce or the transaction checkout token before invoking the gateway.
+
+        if ($payment_methods_hidden) {
+            $order_bump_products = MeprCheckoutCtrl::get_order_bump_products($txn->product_id, $order_bump_product_ids);
             $this->process_order($txn, $order_bump_products);
         } elseif ($this->settings->stripe_checkout_enabled === 'on') {
-            $order_bump_product_ids = isset($_POST['mepr_order_bumps']) && is_array($_POST['mepr_order_bumps']) ? array_map('intval', $_POST['mepr_order_bumps']) : [];
             $this->checkout_redirect($txn, $order_bump_product_ids);
         }
 
@@ -1081,13 +1918,14 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      *
      * This can happen if the customer has a credit balance in Stripe that covers the full recurring payment amount.
      *
-     * @param MeprSubscription $sub       The subscription object.
-     * @param float            $amount    The payment amount.
-     * @param string           $trans_num The transaction number.
+     * @param MeprSubscription $sub        The subscription object.
+     * @param float            $amount     The payment amount.
+     * @param string           $trans_num  The transaction number.
+     * @param string|null      $expires_at The expiration to store, or null to derive it from the subscription.
      *
      * @return void
      */
-    public function record_free_sub_payment(MeprSubscription $sub, $amount, $trans_num)
+    public function record_free_sub_payment(MeprSubscription $sub, $amount, $trans_num, ?string $expires_at = null)
     {
         if (MeprTransaction::txn_exists($trans_num)) {
             return;
@@ -1101,8 +1939,320 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $txn->trans_num       = $trans_num;
         $txn->gateway         = $this->id;
         $txn->subscription_id = $sub->id;
+        $txn->expires_at      = $expires_at;
         $txn->set_gross($amount);
         $txn->store();
+    }
+
+    /**
+     * The expiration for a subscription payment, from the period its invoice
+     * paid for.
+     *
+     * Access runs to the end of the paid period, plus the charge allowance and
+     * grace days, at 23:59:59 UTC. When the invoice gives no paid period, the
+     * fallback is returned.
+     *
+     * @param  MeprSubscription $sub      The subscription the payment is for.
+     * @param  object           $invoice  The paid Stripe invoice, at the pinned API version.
+     * @param  string|null      $fallback The expiration to use when the invoice gives no paid period.
+     * @return string|null The expiration, or the fallback.
+     */
+    private function invoice_period_expires_at(
+        MeprSubscription $sub,
+        object $invoice,
+        ?string $fallback = null
+    ): ?string {
+        /**
+         * Filter whether Stripe payments expire at the end of the period their
+         * invoice paid for. The same filter decides whether Stripe's billing
+         * cycle anchor and current period are remembered, and used for the
+         * renewal base date and the length of the current period.
+         *
+         * @param boolean          $enabled Whether to use Stripe's periods.
+         * @param MeprSubscription $sub     The subscription.
+         * @param object|null      $invoice The paid invoice, or null when the billing anchor is remembered or read.
+         */
+        if (!MeprHooks::apply_filters('mepr_stripe_expires_at_from_invoice_period', true, $sub, $invoice)) {
+            return $fallback;
+        }
+
+        $period = $this->invoice_paid_period($invoice);
+
+        if (!($period instanceof MeprStripeInvoicePeriod)) {
+            return $fallback;
+        }
+
+        /**
+         * Filter the charge allowance: the time added to the end of a paid
+         * period, because Stripe charges a renewal about an hour after its
+         * billing time.
+         *
+         * @param integer          $allowance The allowance in seconds, 7200 by default; a negative value counts as 0.
+         * @param MeprSubscription $sub       The subscription.
+         * @param object           $invoice   The paid invoice.
+         */
+        $allowance = (int) MeprHooks::apply_filters(
+            'mepr_stripe_charge_allowance',
+            self::CHARGE_ALLOWANCE,
+            $sub,
+            $invoice
+        );
+        $allowance = max(0, $allowance);
+        $grace     = MeprUtils::days(MeprOptions::fetch()->grace_expire_days);
+
+        return MeprUtils::ts_to_mysql_date($period->end + $allowance + $grace, 'Y-m-d 23:59:59');
+    }
+
+    /**
+     * The period a Stripe invoice paid for.
+     *
+     * When the invoice gives none, the reason is written to the debug log.
+     *
+     * @param  object $invoice The Stripe invoice, at the pinned API version.
+     * @return MeprStripeInvoicePeriod|null The paid period, or null when the invoice gives none.
+     */
+    private function invoice_paid_period(object $invoice): ?MeprStripeInvoicePeriod
+    {
+        $embedded = is_array($invoice->lines ?? null) ? $invoice->lines : [];
+
+        if (empty($invoice->subscription) || !is_string($invoice->subscription)) {
+            $this->log_no_paid_period($invoice, 'it names no subscription');
+
+            return null;
+        }
+
+        if (empty($embedded['data']) && empty($embedded['has_more'])) {
+            $this->log_no_paid_period($invoice, 'it has no lines');
+
+            return null;
+        }
+
+        $lines = $this->invoice_line_items($invoice);
+
+        if ($lines === null) {
+            $this->log_no_paid_period($invoice, 'its lines could not all be read');
+
+            return null;
+        }
+
+        $period = MeprStripeInvoicePeriod::from_invoice_lines($invoice->subscription, $lines);
+
+        if (!($period instanceof MeprStripeInvoicePeriod)) {
+            $this->log_no_paid_period($invoice, 'no subscription line qualifies, or its items end on different dates');
+        }
+
+        return $period;
+    }
+
+    /**
+     * Log why an invoice gave no paid period, so a fallback expiration can be traced.
+     *
+     * @param  object $invoice The Stripe invoice.
+     * @param  string $reason  Why no paid period was read.
+     * @return void
+     */
+    private function log_no_paid_period(object $invoice, string $reason): void
+    {
+        MeprUtils::debug_log(sprintf(
+            'stripe-invoice-period: invoice %s gave no paid period because %s; the fallback expiration is used',
+            $invoice->id ?? '',
+            $reason
+        ));
+    }
+
+    /**
+     * An invoice's line items, fetching the full list when the invoice holds
+     * only the first page.
+     *
+     * @param  object $invoice The Stripe invoice.
+     * @return array<int,array<string,mixed>>|null The lines, or null when they cannot all be read.
+     */
+    private function invoice_line_items(object $invoice): ?array
+    {
+        $lines = is_array($invoice->lines ?? null) ? $invoice->lines : [];
+
+        if (empty($lines['data']) || !empty($lines['has_more'])) {
+            try {
+                $lines = (array) $this->send_stripe_request("invoices/$invoice->id/lines", ['limit' => 100], 'get');
+            } catch (MeprHttpException | MeprRemoteException $e) {
+                return null;
+            }
+        }
+
+        if (!empty($lines['has_more']) || !is_array($lines['data'] ?? null)) {
+            return null;
+        }
+
+        return $lines['data'];
+    }
+
+    /**
+     * Remember Stripe's billing cycle anchor and current period on the
+     * subscription.
+     *
+     * Stripe keeps the anchor on the subscription's billing day and time, and
+     * moves it when the billing day changes, as with a billing cycle reset or a
+     * trial. While Stripe reports a trial, its current period is the trial, so
+     * the period is remembered as unknown and the length of the current period
+     * comes from MemberPress's own count. Only the subscription's current Stripe
+     * subscription is remembered.
+     *
+     * @param  MeprSubscription         $sub                 The subscription.
+     * @param  array<string,mixed>|null $stripe_subscription The Stripe subscription, or null when none was returned.
+     * @return void
+     */
+    private function remember_billing_cycle(MeprSubscription $sub, ?array $stripe_subscription): void
+    {
+        if ($stripe_subscription === null || ($stripe_subscription['id'] ?? '') !== $sub->subscr_id) {
+            return;
+        }
+
+        $anchor = (int) ($stripe_subscription['billing_cycle_anchor'] ?? 0);
+
+        // This filter is documented in invoice_period_expires_at().
+        if ($anchor <= 0 || !MeprHooks::apply_filters('mepr_stripe_expires_at_from_invoice_period', true, $sub, null)) {
+            return;
+        }
+
+        $trialing = ($stripe_subscription['status'] ?? '') === 'trialing';
+
+        $sub->update_meta(self::BILLING_ANCHOR_META_KEY, [
+            'subscription' => $sub->subscr_id,
+            'anchor'       => $anchor,
+            'period_start' => $trialing ? 0 : (int) ($stripe_subscription['current_period_start'] ?? 0),
+            'period_end'   => $trialing ? 0 : (int) ($stripe_subscription['current_period_end'] ?? 0),
+        ]);
+    }
+
+    /**
+     * Stripe's billing cycle anchor and current period remembered for the
+     * subscription's current Stripe subscription.
+     *
+     * @param  MeprSubscription $sub The subscription.
+     * @return array<string,mixed>|null The remembered values, or null when none apply.
+     */
+    private function remembered_billing_cycle(MeprSubscription $sub): ?array
+    {
+        // This filter is documented in invoice_period_expires_at().
+        if (!MeprHooks::apply_filters('mepr_stripe_expires_at_from_invoice_period', true, $sub, null)) {
+            return null;
+        }
+
+        $stored = $sub->get_meta(self::BILLING_ANCHOR_META_KEY, true);
+
+        if (!is_array($stored) || ($stored['subscription'] ?? '') !== $sub->subscr_id) {
+            return null;
+        }
+
+        return $stored;
+    }
+
+    /**
+     * Stripe's billing cycle anchor remembered for the subscription. Only its
+     * day, month and time of day count: Stripe can report a future anchor.
+     *
+     * @param  MeprSubscription $sub The subscription.
+     * @return integer|null The anchor, as a UTC timestamp, or null when none is remembered.
+     */
+    private function billing_anchor(MeprSubscription $sub): ?int
+    {
+        $anchor = (int) ($this->remembered_billing_cycle($sub)['anchor'] ?? 0);
+
+        return $anchor > 0 ? $anchor : null;
+    }
+
+    /**
+     * The length of one period of the membership's plan, ending where Stripe's
+     * current period ends, as Stripe last reported it.
+     *
+     * Stripe's period is used when it is one period of the plan on Stripe's
+     * billing grid. A shorter period, such as the first one before a billing
+     * anchor set ahead, counts as one whole period. A longer period, or one
+     * that ends off the grid, is not used, as when Stripe bills a longer
+     * interval than the membership's plan or ends a period early: the
+     * membership's price is for its own plan.
+     *
+     * @param  MeprSubscription $sub The subscription.
+     * @return integer|null The length in seconds, or null when no period is remembered, Stripe reports a trial,
+     *                      the period is longer than one plan period or ends off Stripe's billing grid, or
+     *                      the `mepr_stripe_expires_at_from_invoice_period` filter turns Stripe's periods off.
+     */
+    public function get_current_period_seconds(MeprSubscription $sub): ?int
+    {
+        $remembered = $this->remembered_billing_cycle($sub);
+        $start      = (int) ($remembered['period_start'] ?? 0);
+        $end        = (int) ($remembered['period_end'] ?? 0);
+        $plan_start = self::plan_period_start($sub, $end, (int) ($remembered['anchor'] ?? 0));
+
+        if ($start <= 0 || $end <= $start || $plan_start === null || $start < $plan_start) {
+            return null;
+        }
+
+        return $end - $plan_start;
+    }
+
+    /**
+     * The start of the period of the membership's plan that ends at $end, when
+     * $end is on Stripe's billing grid. A weekly plan bills on the anchor's
+     * weekday and time.
+     *
+     * @param  MeprSubscription $sub    The subscription.
+     * @param  integer          $end    The period end, as a UTC timestamp.
+     * @param  integer          $anchor Stripe's billing cycle anchor, as a UTC timestamp.
+     * @return integer|null The period start, as a UTC timestamp, or null when $end is off the grid, the anchor is
+     *                      unknown or the plan has no billing period.
+     */
+    private static function plan_period_start(MeprSubscription $sub, int $end, int $anchor): ?int
+    {
+        $period = (int) $sub->period;
+
+        if ($anchor <= 0 || $end <= 0 || $period <= 0) {
+            return null;
+        }
+
+        if ($sub->period_type === 'weeks') {
+            return ($end - $anchor) % MeprUtils::weeks() === 0 ? $end - MeprUtils::weeks($period) : null;
+        }
+
+        $months = 0;
+
+        if ($sub->period_type === 'months') {
+            $months = $period;
+        } elseif ($sub->period_type === 'years') {
+            $months = 12 * $period;
+        }
+
+        $year  = (int) gmdate('Y', $end);
+        $month = (int) gmdate('n', $end);
+
+        if ($months <= 0 || $end !== self::billing_time($year, $month, $anchor)) {
+            return null;
+        }
+
+        return self::billing_time($year, $month - $months, $anchor);
+    }
+
+    /**
+     * When Stripe bills in a month: on the anchor's day of the month, or on the
+     * month's last day when it is shorter, at the anchor's time of day.
+     *
+     * @param  integer $year   The year.
+     * @param  integer $month  The month; a month outside 1 to 12 runs into a later or earlier year.
+     * @param  integer $anchor Stripe's billing cycle anchor, as a UTC timestamp.
+     * @return integer The billing time, as a UTC timestamp.
+     */
+    private static function billing_time(int $year, int $month, int $anchor): int
+    {
+        $first = gmmktime(0, 0, 0, $month, 1, $year);
+
+        return gmmktime(
+            (int) gmdate('G', $anchor),
+            (int) gmdate('i', $anchor),
+            (int) gmdate('s', $anchor),
+            (int) gmdate('n', $first),
+            min((int) gmdate('j', $anchor), (int) gmdate('t', $first)),
+            (int) gmdate('Y', $first)
+        );
     }
 
     /**
@@ -1111,28 +2261,88 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * @param  stdClass $invoice The Stripe Invoice data.
      * @throws MeprHttpException            If there was an HTTP error connecting to Stripe.
      * @throws MeprRemoteException          If there was an invalid or error response from Stripe.
+     * @throws MeprGatewayException         When another request is still changing the subscription after the wait.
      */
     public function handle_invoice_payment_succeeded_webhook($invoice)
     {
-        if (empty($invoice->subscription) || empty($invoice->customer)) {
+        // Invoices that can be ruled out are skipped before the invoice is
+        // fetched, to avoid rate limit errors: one without a customer, one
+        // whose billing reason marks it as something other than a period
+        // payment, and the $0 first invoice of a subscription. The event's
+        // copy of the invoice is in the shape of the API version the event
+        // was created at, so these checks read only fields that are the same
+        // in every version.
+        if (empty($invoice->customer)) {
             return;
         }
 
-        // We don't do anything here for $0 invoices that are also the first subscription payment, or the first subscription
-        // payment for Stripe Checkout. Return early to avoid unnecessary Stripe requests (to prevent rate limit errors).
-        if ($invoice->billing_reason === 'subscription_create' && (!isset($invoice->charge) || $this->settings->stripe_checkout_enabled === 'on')) {
+        $billing_reason = $invoice->billing_reason ?? null;
+
+        if (in_array($billing_reason, self::NON_RENEWAL_BILLING_REASONS, true)) {
             return;
         }
 
-        // Fetch expanded invoice data from Stripe.
+        if (
+            $billing_reason === 'subscription_create' &&
+            isset($invoice->amount_paid) &&
+            (int) $invoice->amount_paid === 0
+        ) {
+            return;
+        }
+
+        // Fetch expanded invoice data from Stripe. This fetch is what puts the
+        // invoice under this class's pinned API version, so every other field
+        // is read from it.
+        //
+        // `total_tax_amounts.tax_rate` is load-bearing for tax recording, and
+        // for BOTH levels of it. Unexpanded, each `tax_rate` is a bare `txr_`
+        // id string, which reshape_invoice_tax_rows() reads as a 0 percentage,
+        // so charged_amount_breakdown() returns null and the allocation is
+        // lost. invoice_line_amount_breakdowns() then resolves each line's
+        // `tax_amounts` rate id through the map it builds from these expanded
+        // rows, so this one expand serves the per-line reader as well and no
+        // `lines.data.tax_amounts.tax_rate` expand is needed.
         $invoice = (object) $this->send_stripe_request("invoices/$invoice->id", [
             'expand' => [
                 'charge',
                 'customer',
                 'payment_intent',
                 'payment_intent.payment_method',
+                'subscription',
+                'total_tax_amounts.tax_rate',
             ],
         ], 'get');
+
+        // The expanded subscription carries Stripe's billing cycle anchor;
+        // every other reader takes the invoice's subscription as its id.
+        $stripe_subscription = is_array($invoice->subscription ?? null) ? $invoice->subscription : null;
+
+        if ($stripe_subscription !== null) {
+            $invoice->subscription = (string) ($stripe_subscription['id'] ?? '');
+        }
+
+        if (
+            empty($invoice->subscription) ||
+            in_array($invoice->billing_reason ?? null, self::NON_RENEWAL_BILLING_REASONS, true)
+        ) {
+            return;
+        }
+
+        // A first invoice with no charge ($0, or paid outside Stripe) has
+        // nothing to record; the check before the fetch catches the $0 case
+        // without a request. The first subscription payment for Stripe
+        // Checkout is recorded by the Checkout completion. A subscription
+        // created by a resume is not a Checkout subscription, so its first
+        // payment is recorded here on every site.
+        if (
+            $invoice->billing_reason === 'subscription_create' &&
+            (
+                !isset($invoice->charge) ||
+                ($this->settings->stripe_checkout_enabled === 'on' && !$this->is_resume_invoice($invoice))
+            )
+        ) {
+            return;
+        }
 
         $customer       = isset($invoice->customer) ? (object) $invoice->customer : null;
         $payment_method = isset($invoice->payment_intent['payment_method']) ? (object) $invoice->payment_intent['payment_method'] : null;
@@ -1155,6 +2365,61 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             return;
         }
 
+        // A resume, pause or cancel of this subscription can be running at the
+        // same moment, so the payment is recorded under the subscription's lock.
+        $this->with_subscription_lock(
+            $sub->id,
+            fn(int $id) => $this->record_invoice_payment_succeeded(
+                $invoice,
+                new MeprSubscription($id),
+                $customer,
+                $payment_method,
+                $stripe_subscription
+            ),
+            self::SUBSCRIPTION_LOCK_WAIT
+        );
+    }
+
+    /**
+     * Whether the invoice belongs to a Stripe subscription created by a resume.
+     *
+     * @param  object $invoice The Stripe invoice, fetched at the pinned API version.
+     * @return boolean
+     */
+    private function is_resume_invoice(object $invoice): bool
+    {
+        return !empty($invoice->subscription_details['metadata'][self::RESUMED_SUBSCRIPTION_METADATA_KEY]);
+    }
+
+    /**
+     * Record a paid subscription invoice from the payment webhook, while
+     * holding the subscription's lock.
+     *
+     * @param  object                   $invoice             The re-fetched Stripe invoice.
+     * @param  MeprSubscription         $sub                 The subscription the invoice belongs to.
+     * @param  object|null              $customer            The Stripe customer.
+     * @param  object|null              $payment_method      The Stripe payment method.
+     * @param  array<string,mixed>|null $stripe_subscription The invoice's Stripe subscription, when the fetch expanded it.
+     * @return void
+     */
+    private function record_invoice_payment_succeeded(
+        object $invoice,
+        MeprSubscription $sub,
+        ?object $customer,
+        ?object $payment_method,
+        ?array $stripe_subscription
+    ): void {
+        // Stripe's billing day is remembered before anything is recorded, so
+        // every date derived from the renewal base date follows it.
+        $this->remember_billing_cycle($sub, $stripe_subscription);
+
+        // The first-period allocation stamped on the pending row at
+        // submission, read back when the first subscription charge is
+        // recorded. A subscription created outside the pending-row flow,
+        // and every renewal, leave this null and derive from the charged
+        // invoice.
+        $stamped_breakdown = null;
+
         if ($invoice->billing_reason === 'subscription_create') {
             $txn_res = MeprTransaction::get_one_by_trans_num($invoice->id);
 
@@ -1163,11 +2428,15 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
                 if (!empty($txn->id) && $txn->gateway === $this->id && (int) $txn->subscription_id === (int) $sub->id) {
                     $order                   = $txn->order();
-                    $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id_and_gateway($order->id, $this->id, $txn->id) : [];
+                    $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id($order->id, $txn->id) : [];
+
+                    $this->reconcile_subscription_invoice_taxes($txn, $sub, $order_bump_transactions, $invoice);
+
+                    $stamped_breakdown = $txn->amount_breakdown();
 
                     if ($order instanceof MeprOrder && count($order_bump_transactions)) {
                         if (!$order->is_complete() && !$order->is_processing()) {
-                              $order->update_meta('processing', true);
+                              $order->start_processing();
 
                               $this->record_cc_vars($sub, $payment_method);
                               $this->record_create_sub($sub);
@@ -1180,8 +2449,14 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                                 $txn_expires_at_override = null;
                             }
 
+                            $txn_expires_at_override = $this->invoice_period_expires_at(
+                                $sub,
+                                $invoice,
+                                $txn_expires_at_override
+                            );
+
                             if ($amount > 0) {
-                                $this->record_sub_payment($sub, $amount, sprintf('mi_%d_%s', $order->id, uniqid()), $this->get_card($payment_method), $txn_expires_at_override, $order->id);
+                                $this->record_sub_payment($sub, $amount, sprintf('mi_%d_%s', $order->id, uniqid()), $this->get_card($payment_method), $txn_expires_at_override, $order->id, $txn->amount_breakdown());
                             }
 
                             foreach ($order_bump_transactions as $transaction) {
@@ -1197,8 +2472,9 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                                 } else {
                                     if ($customer && $payment_method) {
                                         try {
-                                            $this->create_sub($transaction, $customer->id, $payment_method, $trans_num, $order->id);
+                                            $this->create_sub($transaction, $customer->id, $payment_method, $trans_num, $order->id, $transaction->amount_breakdown());
                                         } catch (Exception $e) {
+                                            MeprUtils::debug_log(sprintf('stripe-order-bump-create-sub-failed: txn %d: %s', $transaction->id, $e->getMessage()));
                                             continue;
                                         }
                                     }
@@ -1232,6 +2508,12 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 if (isset($txn_res->id) && $txn_res->id > 0) {
                     return;
                 }
+
+                // A resume that charged immediately has already recorded this
+                // charge and set the subscription's status.
+                if (isset($invoice->charge['id']) && MeprTransaction::txn_exists($invoice->charge['id'])) {
+                    return;
+                }
             }
 
             $this->record_cc_vars($sub, $payment_method);
@@ -1250,7 +2532,10 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $amount                  = (float) $invoice->charge['amount'];
             $txn_expires_at_override = null;
 
-            if (!self::is_zero_decimal_currency()) {
+            // Detect zero-decimal from the invoice currency, not the site primary
+            // (no active session on a webhook, so the default would be wrong).
+            $invoice_currency = strtoupper($invoice->currency ?? '') ?: MeprOptions::fetch()->currency_code;
+            if (!self::is_zero_decimal_currency($invoice_currency)) {
                 $amount = $amount / 100;
             }
 
@@ -1258,11 +2543,23 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 $txn_expires_at_override = MeprUtils::ts_to_mysql_date(time() + MeprUtils::days($sub->trial_days), 'Y-m-d 23:59:59');
             }
 
-            $this->record_sub_payment($sub, $amount, $invoice->charge['id'], $this->get_card($payment_method), $txn_expires_at_override);
-        } elseif ($invoice->billing_reason !== 'subscription_create') {
-            $amount = self::is_zero_decimal_currency() ? $invoice->total : $invoice->total / 100;
+            $txn_expires_at_override = $this->invoice_period_expires_at($sub, $invoice, $txn_expires_at_override);
 
-            $this->record_free_sub_payment($sub, $amount, $invoice->id);
+            // A first subscription payment records the allocation stamped
+            // at submission, the figures every surface displayed; a renewal
+            // (and a subscription created outside the pending-row flow)
+            // derives from the charged invoice.
+            $breakdown = $invoice->billing_reason === 'subscription_create' && is_array($stamped_breakdown)
+                ? $stamped_breakdown
+                : $this->invoice_amount_breakdown($invoice);
+
+            $this->record_sub_payment($sub, $amount, $invoice->charge['id'], $this->get_card($payment_method), $txn_expires_at_override, 0, $breakdown);
+        } elseif ($invoice->billing_reason !== 'subscription_create') {
+            $invoice_currency = strtoupper($invoice->currency ?? '') ?: MeprOptions::fetch()->currency_code;
+            $amount           = self::is_zero_decimal_currency($invoice_currency) ? $invoice->total : $invoice->total / 100;
+            $expires_at       = $this->invoice_period_expires_at($sub, $invoice);
+
+            $this->record_free_sub_payment($sub, $amount, $invoice->id, $expires_at);
         }
     }
 
@@ -1271,7 +2568,9 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      *
      * Sends an email to the customer to pay the outstanding invoice.
      *
-     * @param stdClass $invoice The Stripe Invoice object.
+     * @param  stdClass $invoice The event's copy of the invoice; only `id` and `hosted_invoice_url` are read.
+     * @throws MeprHttpException   If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
      */
     public function handle_invoice_payment_failed_webhook($invoice)
     {
@@ -1279,7 +2578,12 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $email = MeprEmailFactory::fetch('MeprUserStripeInvoiceEmail');
 
             if ($email->enabled() && $invoice->hosted_invoice_url) {
-                $sub = MeprSubscription::get_one_by_subscr_id($invoice->subscription);
+                // The event's copy of the invoice is in the shape of the API
+                // version the event was created at, so the subscription is
+                // read from the invoice fetched at the pinned version.
+                $invoice = (object) $this->send_stripe_request("invoices/$invoice->id", [], 'get');
+
+                $sub = MeprSubscription::get_one_by_subscr_id($invoice->subscription ?? '');
 
                 if (!($sub instanceof MeprSubscription)) {
                     // Look for an old cus_xxx subscription.
@@ -1309,8 +2613,91 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                     }
                 }
             }
+        } catch (MeprHttpException | MeprRemoteException $e) {
+            // The listener answers a Stripe error with an error response, so
+            // Stripe retries the event.
+            throw $e;
         } catch (Exception $e) {
             // Fail silently.
+        }
+    }
+
+    /**
+     * Handle the invoice.finalization_failed webhook.
+     *
+     * Stripe Tax with automatic_tax may fail to finalize an invoice when the
+     * customer's billing address cannot be validated. We notify the member so
+     * they can update their billing address and keep the subscription active.
+     *
+     * @param  stdClass $invoice The event's copy of the invoice; only `id` is read.
+     * @throws MeprHttpException   If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
+     */
+    public function handle_invoice_finalization_failed_webhook($invoice)
+    {
+        try {
+            $email = MeprEmailFactory::fetch('MeprUserStripeAddressInvalidEmail');
+
+            if (!$email->enabled()) {
+                return;
+            }
+
+            // The event's copy of the invoice is in the shape of the API
+            // version the event was created at, so the subscription is read
+            // from the invoice fetched at the pinned version.
+            $invoice = (object) $this->send_stripe_request("invoices/$invoice->id", [], 'get');
+
+            $sub = MeprSubscription::get_one_by_subscr_id($invoice->subscription ?? '');
+
+            if (!($sub instanceof MeprSubscription) || $sub->id <= 0) {
+                // Look for an old cus_xxx subscription, mirroring payment_failed behavior.
+                $sub = isset($invoice->customer) ? MeprSubscription::get_one_by_subscr_id($invoice->customer) : false;
+            }
+
+            if (!($sub instanceof MeprSubscription) || $sub->id <= 0) {
+                return;
+            }
+
+            if ($sub->gateway !== $this->id) {
+                // A different gateway instance will pick it up.
+                return;
+            }
+
+            // Stripe retries finalization of the same invoice automatically,
+            // so the member is notified once per invoice; a new billing
+            // period fails on a new invoice and notifies afresh.
+            $invoice_id = (string) ($invoice->id ?? '');
+
+            if ($invoice_id !== '' && $sub->get_meta('stripe_finalization_failed_notice', true) === $invoice_id) {
+                return;
+            }
+
+            $usr = $sub->user();
+
+            if ($usr->ID > 0) {
+                $email->to = $usr->formatted_email();
+
+                $params = MeprSubscriptionsHelper::get_email_params($sub);
+
+                $email->send($params);
+
+                if ($invoice_id !== '') {
+                    $sub->update_meta('stripe_finalization_failed_notice', $invoice_id);
+                }
+            }
+        } catch (MeprHttpException | MeprRemoteException $e) {
+            // The listener answers a Stripe error with an error response, so
+            // Stripe retries the event.
+            throw $e;
+        } catch (Exception $e) {
+            MeprUtils::debug_log(sprintf(
+                'invoice_finalization_failed handling failed: %s',
+                wp_json_encode([
+                    'gateway_id' => $this->id,
+                    'invoice_id' => $invoice->id ?? '',
+                    'message'    => $e->getMessage(),
+                ])
+            ));
         }
     }
 
@@ -1338,6 +2725,21 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             return;
         }
 
+        // --- Cart order branch ---
+        // Look up a cart order by the PaymentIntent ID stored in order meta. Checked BEFORE
+        // the transaction-based lookup so cart orders are handled atomically. A lookup failure
+        // must never abort the legacy path, so swallow it and fall through.
+        try {
+            $cart_order = $this->find_cart_order_by_payment_intent($payment_intent->id);
+        } catch (Exception $e) {
+            MeprUtils::debug_log('Cart order PI lookup failed, falling back to legacy: ' . $e->getMessage());
+            $cart_order = null;
+        }
+        if ($cart_order instanceof MeprOrder && $cart_order->order_type === MeprOrder::$cart_type_str) {
+            $this->handle_cart_order_payment_intent_succeeded($cart_order, $payment_intent, $charge_id);
+            return;
+        }
+        // --- End cart order branch ---
         $txn_res = MeprTransaction::get_one_by_trans_num($payment_intent->id);
 
         if (empty($txn_res) || !isset($txn_res->id)) {
@@ -1361,11 +2763,11 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $customer                = (object) $payment_intent->customer;
             $payment_method          = (object) $payment_intent->payment_method;
             $order                   = $txn->order();
-            $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id_and_gateway($order->id, $this->id, $txn->id) : [];
+            $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id($order->id, $txn->id) : [];
 
             if ($order instanceof MeprOrder && count($order_bump_transactions)) {
                 if (!$order->is_complete() && !$order->is_processing()) {
-                    $order->update_meta('processing', true);
+                    $order->start_processing();
 
                     foreach (array_merge([$txn], $order_bump_transactions) as $transaction) {
                         $trans_num = sprintf('mi_%d_%s', $order->id, uniqid());
@@ -1379,7 +2781,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                             $this->record_one_time_payment($transaction, $trans_num);
                         } else {
                             try {
-                                $this->create_sub($transaction, $customer->id, $payment_method, $trans_num, $order->id);
+                                $this->create_sub($transaction, $customer->id, $payment_method, $trans_num, $order->id, $transaction->amount_breakdown());
                             } catch (Exception $e) {
                                 continue;
                             }
@@ -1409,6 +2811,315 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
+     * Handle a succeeded PaymentIntent for a cart order: complete it, or backfill subscriptions.
+     *
+     * @param MeprOrder $cart_order     The cart order tied to the PaymentIntent.
+     * @param object    $payment_intent The Stripe PaymentIntent from the webhook event.
+     * @param string    $charge_id      The Stripe charge ID.
+     */
+    private function handle_cart_order_payment_intent_succeeded(MeprOrder $cart_order, $payment_intent, $charge_id)
+    {
+        // The place_order() method holds the processing lock (and upgrades cancel the old Stripe sub inside
+        // that window). Returning 200 here would drop Stripe retries and leave mp-sub- placeholders.
+        if ($cart_order->is_processing()) {
+            http_response_code(500);
+            wp_die(esc_html__('Cart order is still processing.', 'memberpress'));
+        }
+
+        try {
+            // Expand the PI for the customer + payment method needed to create Stripe subscriptions.
+            $pi_expanded = (object) $this->send_stripe_request("payment_intents/{$payment_intent->id}", [
+                'expand' => ['payment_method', 'customer'],
+            ], 'get');
+
+            $customer       = (object) $pi_expanded->customer;
+            $payment_method = (object) $pi_expanded->payment_method;
+
+            if ($cart_order->is_complete()) {
+                // The place_order() method beat us — only backfill any missing Stripe subscriptions.
+                $this->create_missing_cart_subscriptions($cart_order, $customer, $payment_method);
+            } else {
+                $this->complete_cart_order_from_webhook($cart_order, $charge_id, $customer, $payment_method);
+            }
+
+            $this->maybe_set_cart_customer_default_payment_method($customer, $payment_method);
+        } catch (Exception $e) {
+            // Log for diagnosis, then 500 so Stripe retries the event (cart guards keep retries safe).
+            MeprUtils::debug_log('Cart order webhook error for order ' . $cart_order->id . ': ' . $e->getMessage());
+            http_response_code(500);
+            wp_die(esc_html($e->getMessage()));
+        }
+    }
+
+    /**
+     * Complete a pending cart order from the webhook via the shared cart path
+     * (address sync, txn completion, transaction-completed / tax reporting),
+     * then create any missing Stripe subscriptions.
+     *
+     * Callers must only invoke this when the order is not already complete;
+     * if place_order() won the race, they call create_missing_cart_subscriptions() only.
+     *
+     * @param MeprOrder $cart_order     The pending cart order to complete.
+     * @param string    $charge_id      The Stripe charge ID.
+     * @param object    $customer       The expanded Stripe customer.
+     * @param object    $payment_method The expanded Stripe payment method.
+     */
+    private function complete_cart_order_from_webhook(MeprOrder $cart_order, $charge_id, $customer, $payment_method)
+    {
+        // Shared completion: syncs billing → mepr-address-*, fires signup /
+        // transaction-completed hooks, activates MP subs.
+        $completed = MeprCartCheckoutService::complete_cart_order($cart_order, (string) $charge_id);
+
+        // Pay took the lock after the caller's check; 500 so Stripe retries if Pay's completion fails.
+        if (!$completed && !$cart_order->is_complete()) {
+            http_response_code(500);
+            wp_die(esc_html__('Cart order is still processing.', 'memberpress'));
+        }
+
+        // Stripe gateway subscriptions (idempotent; cart already recorded first payment).
+        $this->create_missing_cart_subscriptions($cart_order, $customer, $payment_method);
+
+        MeprHooks::do_action('mepr_cart_order_completed_webhook', $cart_order, $charge_id);
+    }
+
+    /**
+     * Ensure Stripe subscriptions exist for recurring cart lines (idempotent).
+     *
+     * Used by the synchronous place_order path so upgrades (which cancel the old Stripe sub inside
+     * complete_cart_order and widen the webhook race) still get a real `sub_` even when the
+     * payment_intent.succeeded webhook arrives during the processing lock. Webhooks also call this
+     * via create_missing_cart_subscriptions().
+     *
+     * Resolves customer + payment method from the order's PaymentIntent / SetupIntent meta when
+     * callers do not already have them.
+     *
+     * @param  MeprOrder   $cart_order     The cart order.
+     * @param  object|null $customer       Optional Stripe Customer object (needs ->id).
+     * @param  object|null $payment_method Optional Stripe PaymentMethod object (needs ->id).
+     * @return void
+     */
+    public function ensure_cart_stripe_subscriptions(MeprOrder $cart_order, $customer = null, $payment_method = null)
+    {
+        $customer_id = (is_object($customer) && !empty($customer->id)) ? (string) $customer->id : '';
+        $pm_id       = (is_object($payment_method) && !empty($payment_method->id)) ? (string) $payment_method->id : '';
+
+        if ($customer_id === '' || $pm_id === '') {
+            $resolved = $this->resolve_cart_customer_and_payment_method($cart_order);
+            if ($resolved === null) {
+                MeprUtils::debug_log(
+                    'Cart Stripe subscription ensure skipped for order ' . $cart_order->id
+                    . ': could not resolve customer/payment method from intent meta.'
+                );
+                return;
+            }
+            $customer       = $resolved['customer'];
+            $payment_method = $resolved['payment_method'];
+        }
+
+        $this->create_missing_cart_subscriptions($cart_order, $customer, $payment_method);
+        $this->maybe_set_cart_customer_default_payment_method($customer, $payment_method);
+    }
+
+    /**
+     * Load Stripe customer + payment method from the cart order's PI or SI meta.
+     *
+     * @param  MeprOrder $cart_order The cart order.
+     * @return array{customer:object,payment_method:object}|null
+     */
+    private function resolve_cart_customer_and_payment_method(MeprOrder $cart_order)
+    {
+        $pi_id = (string) $cart_order->get_meta('_mepr_cart_payment_intent_id', true);
+        if ($pi_id !== '') {
+            $expanded = (object) $this->send_stripe_request("payment_intents/{$pi_id}", [
+                'expand' => ['payment_method', 'customer'],
+            ], 'get');
+            if (!empty($expanded->customer) && !empty($expanded->payment_method)) {
+                return [
+                    'customer'       => (object) $expanded->customer,
+                    'payment_method' => (object) $expanded->payment_method,
+                ];
+            }
+        }
+
+        $si_id = (string) $cart_order->get_meta('_mepr_cart_setup_intent_id', true);
+        if ($si_id !== '') {
+            $expanded = (object) $this->send_stripe_request("setup_intents/{$si_id}", [
+                'expand' => ['payment_method', 'customer'],
+            ], 'get');
+            if (!empty($expanded->customer) && !empty($expanded->payment_method)) {
+                return [
+                    'customer'       => (object) $expanded->customer,
+                    'payment_method' => (object) $expanded->payment_method,
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Backfill Stripe subscriptions for recurring transactions that don't have one yet (idempotent).
+     *
+     * @param MeprOrder $cart_order     The cart order whose lines are checked.
+     * @param object    $customer       The expanded Stripe customer.
+     * @param object    $payment_method The expanded Stripe payment method.
+     */
+    private function create_missing_cart_subscriptions(MeprOrder $cart_order, $customer, $payment_method)
+    {
+        foreach (MeprTransaction::get_all_by_order_id($cart_order->id) as $transaction) {
+            if ($transaction->is_one_time_payment() || !$transaction->is_payment_required()) {
+                continue;
+            }
+
+            $sub = $transaction->subscription();
+
+            // Skip only when a REAL Stripe subscription already exists. The subscription model seeds
+            // a `mp-sub-` placeholder id at creation, so !empty() would treat every cart sub as
+            // already built and never create the gateway subscription.
+            if (!($sub instanceof MeprSubscription) || strpos((string) $sub->subscr_id, 'sub_') === 0) {
+                continue;
+            }
+
+            try {
+                $this->create_cart_stripe_subscription($transaction, $customer->id, $payment_method);
+            } catch (Exception $e) {
+                // Do not swallow silently — currency/plan/coupon mismatches otherwise leave mp-sub- placeholders forever.
+                MeprUtils::debug_log(
+                    'Cart Stripe subscription create failed for txn ' . $transaction->id . ': ' . $e->getMessage()
+                );
+                continue;
+            }
+        }
+    }
+
+    /**
+     * Create ONLY the Stripe subscription object for a cart recurring line. The cart already
+     * activated the subscription and recorded the first payment synchronously at completion, so this
+     * deliberately reuses create_subscription() but NOT create_sub()/record_create_sub() — the
+     * latter routes through activate_subscription(), which rewrites the sub's first transaction into
+     * a zero-amount confirmation txn and would wipe out the cart's recorded payment. It also skips
+     * record_sub_payment() to avoid a duplicate payment record. Idempotent on a real `sub_` id.
+     *
+     * @param  MeprTransaction $txn            The cart recurring transaction.
+     * @param  string          $customer_id    The Stripe Customer ID.
+     * @param  object          $payment_method The Stripe PaymentMethod.
+     * @return void
+     */
+    private function create_cart_stripe_subscription(MeprTransaction $txn, $customer_id, $payment_method)
+    {
+        $sub = $txn->subscription();
+        if (!($sub instanceof MeprSubscription)) {
+            return;
+        }
+
+        // Idempotent: a real Stripe subscription already exists (e.g. a webhook retry).
+        if (strpos((string) $sub->subscr_id, 'sub_') === 0) {
+            return;
+        }
+
+        if ($sub->trial && $sub->trial_days > 0) {
+            $trial_days = (int) $sub->trial_days;
+        } else {
+            // The first period was already paid at checkout — trial the subscription one period so
+            // Stripe's first charge is the next renewal, not an immediate duplicate charge.
+            $now        = new DateTimeImmutable('now');
+            $end        = $now->modify(sprintf('+%d %s', $sub->period, $sub->period_type));
+            $trial_days = (int) $end->diff($now)->format('%a');
+        }
+
+        // The cart charges this line at checkout and the subscription bills every
+        // renewal after it, so both figures are payments the order produces and
+        // both bound which methods the subscription may carry.
+        list($min_payment, $max_payment) = $this->payment_amount_range((float) $txn->total, (float) $sub->total);
+
+        // Checkout and the webhook can both POST /v1/subscriptions before WP
+        // stores sub_. Same key → Stripe returns one object. The first cycle
+        // is a trial, so the subscription's first invoice charges nothing.
+        $subscription = $this->create_subscription(
+            $txn,
+            $sub,
+            $txn->product(),
+            $customer_id,
+            $payment_method->id,
+            false,
+            $trial_days,
+            $min_payment,
+            $max_payment,
+            'mepr-cart-sub-' . (int) $sub->id,
+            false
+        );
+
+        $sub->subscr_id = $subscription->id;
+
+        if (isset($payment_method->card) && is_array($payment_method->card)) {
+            $sub->cc_last4     = $payment_method->card['last4'];
+            $sub->cc_exp_month = $payment_method->card['exp_month'];
+            $sub->cc_exp_year  = $payment_method->card['exp_year'];
+        }
+
+        $sub->store();
+    }
+
+    /**
+     * Set the customer's default payment method when they don't already have one.
+     *
+     * @param object $customer       The expanded Stripe customer.
+     * @param object $payment_method The expanded Stripe payment method.
+     */
+    private function maybe_set_cart_customer_default_payment_method($customer, $payment_method)
+    {
+        if (!$payment_method || !isset($customer->invoice_settings) || !is_array($customer->invoice_settings)) {
+            return;
+        }
+
+        $default_pm = isset($customer->invoice_settings['default_payment_method']) ? $customer->invoice_settings['default_payment_method'] : null;
+        if (empty($default_pm)) {
+            $this->set_customer_default_payment_method($customer->id, $payment_method->id);
+        }
+    }
+
+    /**
+     * Find a cart MeprOrder by its PaymentIntent ID stored in order meta.
+     *
+     * Queries the mepr_order_meta table for a row where
+     * meta_key = '_mepr_cart_payment_intent_id' and meta_value = $pi_id,
+     * then loads and returns the corresponding MeprOrder (or null).
+     *
+     * @param  string $pi_id The Stripe PaymentIntent ID.
+     * @return MeprOrder|null The cart order, or null if not found.
+     */
+    protected function find_cart_order_by_payment_intent($pi_id)
+    {
+        if (empty($pi_id)) {
+            return null;
+        }
+
+        global $wpdb;
+        MeprDb::define_tables();
+
+        $order_meta_table = $wpdb->prefix . 'mepr_order_meta';
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $row = $wpdb->get_row(
+            $wpdb->prepare(
+                "SELECT order_id FROM %i WHERE meta_key = '_mepr_cart_payment_intent_id' AND meta_value = %s LIMIT 1",
+                $order_meta_table,
+                $pi_id
+            )
+        );
+
+        if (empty($row) || empty($row->order_id)) {
+            return null;
+        }
+
+        $order = new MeprOrder((int) $row->order_id);
+        if (empty($order->id)) {
+            return null;
+        }
+
+        return $order;
+    }
+
+    /**
      * Handle the setup_intent.succeeded webhook
      *
      * Processes a successful SetupIntent, creating subscriptions if necessary.
@@ -1423,6 +3134,19 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             return;
         }
 
+        // Cart order branch (mirror of the PaymentIntent webhook); legacy orders fall through below.
+        // A lookup failure must never abort the legacy path, so swallow it and fall through.
+        try {
+            $cart_order = $this->find_cart_order_by_setup_intent($setup_intent->id);
+        } catch (Exception $e) {
+            MeprUtils::debug_log('Cart order SI lookup failed, falling back to legacy: ' . $e->getMessage());
+            $cart_order = null;
+        }
+        if ($cart_order instanceof MeprOrder && $cart_order->order_type === MeprOrder::$cart_type_str) {
+            $this->handle_cart_order_setup_intent_succeeded($cart_order, $setup_intent);
+            return;
+        }
+        // --- End cart order branch ---
         $txn_res = MeprTransaction::get_one_by_trans_num($setup_intent->id);
 
         if (empty($txn_res) || !isset($txn_res->id)) {
@@ -1459,11 +3183,11 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $customer                = (object) $setup_intent->customer;
             $payment_method          = (object) $setup_intent->payment_method;
             $order                   = $txn->order();
-            $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id_and_gateway($order->id, $this->id, $txn->id) : [];
+            $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id($order->id, $txn->id) : [];
 
             if ($order instanceof MeprOrder && count($order_bump_transactions)) {
                 if (!$order->is_complete() && !$order->is_processing()) {
-                    $order->update_meta('processing', true);
+                    $order->start_processing();
 
                     foreach (array_merge([$txn], $order_bump_transactions) as $transaction) {
                         $trans_num = sprintf('mi_%d_%s', $order->id, uniqid());
@@ -1506,13 +3230,86 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
-     * Used to record a declined payment.
+     * Look up a cart order by the SetupIntent ID stored in order meta (mirror of find_cart_order_by_payment_intent).
+     *
+     * @param  string $si_id The SetupIntent ID.
+     * @return MeprOrder|null
      */
-    public function record_payment_failure()
+    protected function find_cart_order_by_setup_intent($si_id)
     {
-        if (isset($_REQUEST['data'])) {
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized,WordPress.Security.ValidatedSanitizedInput.MissingUnslash
-            $charge  = (object) $_REQUEST['data'];
+        if (empty($si_id)) {
+            return null;
+        }
+
+        global $wpdb;
+
+        $order_meta_table = $wpdb->prefix . 'mepr_order_meta';
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $row = $wpdb->get_row(
+            $wpdb->prepare(
+                "SELECT order_id FROM %i WHERE meta_key = '_mepr_cart_setup_intent_id' AND meta_value = %s LIMIT 1",
+                $order_meta_table,
+                $si_id
+            )
+        );
+
+        if (empty($row) || empty($row->order_id)) {
+            return null;
+        }
+
+        $order = new MeprOrder((int) $row->order_id);
+
+        return empty($order->id) ? null : $order;
+    }
+
+    /**
+     * Handle a succeeded SetupIntent for a cart order (mirror of the PaymentIntent version).
+     *
+     * @param  MeprOrder $cart_order   The cart order.
+     * @param  object    $setup_intent The Stripe SetupIntent object.
+     * @return void
+     */
+    private function handle_cart_order_setup_intent_succeeded(MeprOrder $cart_order, $setup_intent)
+    {
+        // Same race as PaymentIntent: 500 so Stripe retries after place_order releases the lock.
+        if ($cart_order->is_processing()) {
+            http_response_code(500);
+            wp_die(esc_html__('Cart order is still processing.', 'memberpress'));
+        }
+
+        try {
+            // Expand the SetupIntent for the customer + payment method needed to create Stripe subscriptions.
+            $si_expanded = (object) $this->send_stripe_request("setup_intents/{$setup_intent->id}", [
+                'expand' => ['payment_method', 'customer'],
+            ], 'get');
+
+            $customer       = (object) $si_expanded->customer;
+            $payment_method = (object) $si_expanded->payment_method;
+
+            if ($cart_order->is_complete()) {
+                // The place_order() method beat us — only backfill any missing Stripe subscriptions.
+                $this->create_missing_cart_subscriptions($cart_order, $customer, $payment_method);
+            } else {
+                $this->complete_cart_order_from_webhook($cart_order, $setup_intent->id, $customer, $payment_method);
+            }
+
+            $this->maybe_set_cart_customer_default_payment_method($customer, $payment_method);
+        } catch (Exception $e) {
+            // Log for diagnosis, then 500 so Stripe retries the event (cart guards keep retries safe).
+            MeprUtils::debug_log('Cart order setup-intent webhook error for order ' . $cart_order->id . ': ' . $e->getMessage());
+            http_response_code(500);
+            wp_die(esc_html($e->getMessage()));
+        }
+    }
+
+    /**
+     * Used to record a declined payment.
+     *
+     * @param object|null $charge The Stripe charge object.
+     */
+    public function record_payment_failure(?object $charge = null)
+    {
+        if ($charge !== null) {
             $txn_res = MeprTransaction::get_one_by_trans_num($charge->id);
 
             if (is_object($txn_res) and isset($txn_res->id)) {
@@ -1559,7 +3356,10 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                     $txn->trans_num       = $charge->id;
                     $txn->gateway         = $this->id;
 
-                    if (self::is_zero_decimal_currency()) {
+                    // The charge is the authority: the store currency picks the wrong decimals when they differ.
+                    $txn->currency = strtoupper($charge->currency ?? '') ?: MeprCurrencyService::get_primary_currency();
+
+                    if (self::is_zero_decimal_currency($txn->currency)) {
                         $txn->set_gross((float)$charge->amount);
                     } else {
                         $txn->set_gross((float)$charge->amount / 100);
@@ -1614,30 +3414,39 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $args   = MeprHooks::apply_filters('mepr_stripe_refund_args', [], $txn);
         $refund = (object)$this->send_stripe_request("charges/{$txn->trans_num}/refund", $args);
         $this->email_status('Stripe Refund: ' . MeprUtils::object_to_string($refund), $this->settings->debug);
-        $_REQUEST['data'] = $refund;
-        return $this->record_refund();
+        return $this->record_refund($refund);
     }
 
     /**
      * This method should be used by the class to record a successful refund from
      * the gateway. This method should also be used by any IPN requests or Silent Posts.
      *
-     * @return integer|void The transaction id
+     * @param object|null $charge The Stripe charge object.
+     *
+     * @return integer|false The transaction ID or false if not found.
+     * @throws MeprHttpException   If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
      */
-    public function record_refund()
+    public function record_refund(?object $charge = null)
     {
-        if (isset($_REQUEST['data'])) {
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized,WordPress.Security.ValidatedSanitizedInput.MissingUnslash
-            $charge = (object)$_REQUEST['data'];
-            $obj    = MeprTransaction::get_one_by_trans_num($charge->id);
+        if ($charge !== null) {
+            $obj = MeprTransaction::get_one_by_trans_num($charge->id);
 
             if (!is_null($obj) && (int)$obj->id > 0) {
                 $txn = new MeprTransaction($obj->id);
+
+                if ($txn->gateway !== $this->id) {
+                    return false;
+                }
 
                 // Seriously ... if txn was already refunded what are we doing here?
                 if ($txn->status === MeprTransaction::$refunded_str) {
                     return $txn->id;
                 }
+
+                // The refund data is not always included with the charge data depending
+                // on the API version. Re-fetch with refunds expanded for the hook below.
+                $charge = (object) $this->send_stripe_request("charges/$charge->id", ['expand' => ['refunds']], 'get');
 
                 $txn->status      = MeprTransaction::$refunded_str;
                 $txn->refunded_at = MeprUtils::db_now();
@@ -1708,11 +3517,14 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $checkout_session = (object) $this->send_stripe_request("checkout/sessions/$checkout_session->id", [
                 'expand' => [
                     'customer',
+                    'line_items.data.taxes',
                     'payment_intent.payment_method',
                     'setup_intent.payment_method',
                     'subscription.default_payment_method',
                     'subscription.latest_invoice.charge',
                     'subscription.latest_invoice.payment_intent.payment_method',
+                    'subscription.latest_invoice.total_tax_amounts.tax_rate',
+                    'total_details.breakdown',
                 ],
             ], 'get');
 
@@ -1763,16 +3575,32 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             }
 
             $order                   = $txn->order();
-            $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id_and_gateway($order->id, $this->id, $txn->id) : [];
+            $order_bump_transactions = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id($order->id, $txn->id) : [];
 
             if ($order instanceof MeprOrder && count($order_bump_transactions)) {
                 if (!$order->is_complete() && !$order->is_processing()) {
-                    $order->update_meta('processing', true);
+                    $order->start_processing();
                     $trans_num = sprintf('mi_%d_%s', $order->id, uniqid());
+
+                    $line_breakdowns = $this->session_line_amount_breakdowns($checkout_session, array_merge([$txn], $order_bump_transactions));
+
+                    // Correct every row's tax fields before completing any
+                    // row, so a render or the return-time sync never
+                    // observes a half-corrected order (a completed main
+                    // beside a bump still holding its stamped figures).
+                    foreach (array_merge([$txn], $order_bump_transactions) as $transaction) {
+                        if (isset($line_breakdowns[$transaction->id]) && $this->verify_amount_breakdown($transaction, $line_breakdowns[$transaction->id])) {
+                            $this->store_pending_tax_fields($transaction);
+                        }
+                    }
 
                     if (!$txn->is_payment_required()) {
                         MeprTransaction::create_free_transaction($txn, false, $trans_num);
                     } elseif ($txn->is_one_time_payment()) {
+                        if (isset($line_breakdowns[$txn->id])) {
+                            $this->verify_amount_breakdown($txn, $line_breakdowns[$txn->id]);
+                        }
+
                         $this->record_one_time_payment($txn, $trans_num);
                     } else {
                         $sub = $txn->subscription();
@@ -1782,6 +3610,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                                 $sub->subscr_id = $checkout_session->subscription['id'];
                             }
 
+                            $this->remember_billing_cycle($sub, (array) ($checkout_session->subscription ?? []));
                             $this->record_cc_vars($sub, $payment_method);
                             $this->record_create_sub($sub);
 
@@ -1793,8 +3622,18 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                                 $txn_expires_at_override = null;
                             }
 
+                            $latest_invoice = $checkout_session->subscription['latest_invoice'] ?? null;
+
+                            if (is_array($latest_invoice)) {
+                                $txn_expires_at_override = $this->invoice_period_expires_at(
+                                    $sub,
+                                    (object) $latest_invoice,
+                                    $txn_expires_at_override
+                                );
+                            }
+
                             if ($amount > 0) {
-                                $this->record_sub_payment($sub, $amount, sprintf('mi_%d_%s', $order->id, uniqid()), $this->get_card($payment_method), $txn_expires_at_override, $order->id);
+                                $this->record_sub_payment($sub, $amount, sprintf('mi_%d_%s', $order->id, uniqid()), $this->get_card($payment_method), $txn_expires_at_override, $order->id, $line_breakdowns[$txn->id] ?? null);
                             }
                         }
                     }
@@ -1808,12 +3647,17 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                         }
 
                         if ($transaction->is_one_time_payment()) {
+                            if (isset($line_breakdowns[$transaction->id])) {
+                                $this->verify_amount_breakdown($transaction, $line_breakdowns[$transaction->id]);
+                            }
+
                             $this->record_one_time_payment($transaction, $trans_num);
                         } else {
                             if ($customer && $payment_method) {
                                 try {
-                                    $this->create_sub($transaction, $customer->id, $payment_method, $trans_num, $order->id);
+                                    $this->create_sub($transaction, $customer->id, $payment_method, $trans_num, $order->id, $line_breakdowns[$transaction->id] ?? null);
                                 } catch (Exception $e) {
+                                    MeprUtils::debug_log(sprintf('stripe-order-bump-create-sub-failed: txn %d: %s', $transaction->id, $e->getMessage()));
                                     continue;
                                 }
                             }
@@ -1830,7 +3674,13 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 }
             } else {
                 if ($txn->is_one_time_payment()) {
-                    $trans_num = $charge_id ? $charge_id : $txn->trans_num;
+                    $trans_num = $charge_id ?: $txn->trans_num;
+
+                    $breakdown = $this->session_amount_breakdown($checkout_session);
+
+                    if (is_array($breakdown)) {
+                        $this->verify_amount_breakdown($txn, $breakdown);
+                    }
 
                     $this->record_one_time_payment($txn, $trans_num);
                 } else {
@@ -1841,6 +3691,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                             $sub->subscr_id = $checkout_session->subscription['id'];
                         }
 
+                        $this->remember_billing_cycle($sub, (array) ($checkout_session->subscription ?? []));
                         $this->record_cc_vars($sub, $payment_method);
                         $this->record_create_sub($sub);
 
@@ -1849,7 +3700,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                             $amount                  = (float) $charge->amount;
                             $txn_expires_at_override = null;
 
-                            if (!self::is_zero_decimal_currency()) {
+                            if (!self::is_zero_decimal_currency(MeprOptions::fetch()->currency_code)) {
                                 $amount = $amount / 100;
                             }
 
@@ -1857,7 +3708,22 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                                 $txn_expires_at_override = MeprUtils::ts_to_mysql_date(time() + MeprUtils::days($sub->trial_days), 'Y-m-d 23:59:59');
                             }
 
-                            $this->record_sub_payment($sub, $amount, $charge->id, $this->get_card($payment_method), $txn_expires_at_override);
+                            $latest_invoice          = (object) $checkout_session->subscription['latest_invoice'];
+                            $txn_expires_at_override = $this->invoice_period_expires_at(
+                                $sub,
+                                $latest_invoice,
+                                $txn_expires_at_override
+                            );
+
+                            $this->record_sub_payment(
+                                $sub,
+                                $amount,
+                                $charge->id,
+                                $this->get_card($payment_method),
+                                $txn_expires_at_override,
+                                0,
+                                $this->invoice_amount_breakdown($latest_invoice)
+                            );
                         }
                     }
                 }
@@ -1917,9 +3783,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                       $txn->trans_num = $charge_id;
                       $txn->store();
 
-                      $_REQUEST['data'] = (object) ['id' => $charge_id];
-
-                      $this->record_payment_failure();
+                      $this->record_payment_failure((object) ['id' => $charge_id]);
                 }
             }
         } catch (Exception $e) {
@@ -1956,16 +3820,18 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     /**
      * Create a new Stripe subscription and records the first payment as complete.
      *
-     * @param  MeprTransaction $txn            The MemberPress transaction.
-     * @param  string          $customer_id    The Stripe Customer ID.
-     * @param  stdClass        $payment_method The Stripe PaymentMethod data.
-     * @param  string          $trans_num      The transaction number for the payment.
-     * @param  integer         $order_id       The order ID for the payment transaction.
-     * @throws DateMalformedStringException    If there was an error during date calculations.
+     * @param  MeprTransaction $txn              The MemberPress transaction.
+     * @param  string          $customer_id      The Stripe Customer ID.
+     * @param  stdClass        $payment_method   The Stripe PaymentMethod data.
+     * @param  string          $trans_num        The transaction number for the payment.
+     * @param  integer         $order_id         The order ID for the payment transaction.
+     * @param  array|null      $amount_breakdown Optional pre-resolved amount/tax fields for the
+     *                                           recorded payment, from the charging invoice's own
+     *                                           records.
      * @throws MeprHttpException               If there was an HTTP error connecting to Stripe.
      * @throws MeprRemoteException             If there was an invalid or error response from Stripe.
      */
-    public function create_sub(MeprTransaction $txn, $customer_id, $payment_method, $trans_num, $order_id = 0)
+    public function create_sub(MeprTransaction $txn, $customer_id, $payment_method, $trans_num, $order_id = 0, ?array $amount_breakdown = null)
     {
         $sub = $txn->subscription();
 
@@ -1987,12 +3853,24 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
             // If the sub doesn't have a trial, we want to create a subscription with the trial days set to cover one period
             // since the initial period was already paid for.
-            $now        = new DateTimeImmutable('now');
-            $end        = $now->modify(sprintf('+%d %s', $sub->period, $sub->period_type));
-            $trial_days = $end->diff($now)->format('%a');
+            $trial_days = MeprUtils::days_in_period((int) $sub->period, (string) $sub->period_type, Time::now());
         }
 
-        $subscription = $this->create_subscription($txn, $sub, $txn->product(), $customer_id, $payment_method->id, false, $trial_days);
+        // The first cycle is a trial, so the subscription's first invoice charges nothing.
+        list($min_payment, $max_payment) = $this->payment_amount_range((float) $txn->total, (float) $sub->total);
+        $subscription                    = $this->create_subscription(
+            $txn,
+            $sub,
+            $txn->product(),
+            $customer_id,
+            $payment_method->id,
+            false,
+            $trial_days,
+            $min_payment,
+            $max_payment,
+            false,
+            false
+        );
 
         $sub->subscr_id = $subscription->id;
 
@@ -2007,7 +3885,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $this->record_create_sub($sub);
 
         if ($amount > 0) {
-            $this->record_sub_payment($sub, $amount, $trans_num, $this->get_card($payment_method), $txn_expires_at_override, $order_id);
+            $this->record_sub_payment($sub, $amount, $trans_num, $this->get_card($payment_method), $txn_expires_at_override, $order_id, $amount_breakdown);
         }
     }
 
@@ -2070,15 +3948,18 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * @param  string          $customer_id The Stripe Customer ID.
      * @param  MeprTransaction $txn         The MemberPress transaction.
      * @param  MeprProduct     $prd         The MemberPress product.
+     * @param  float|null      $min_payment The smallest payment the order requires.
+     * @param  float|null      $max_payment The largest payment the order requires.
+     * @param  string|null     $currency    Charge currency (null = primary).
      * @return stdClass                         The Stripe SetupIntent object
      * @throws MeprHttpException                If there was an HTTP error connecting to Stripe.
      * @throws MeprRemoteException              If there was an invalid or error response from Stripe.
      */
-    public function create_setup_intent($customer_id, MeprTransaction $txn, MeprProduct $prd)
+    public function create_setup_intent($customer_id, MeprTransaction $txn, MeprProduct $prd, ?float $min_payment = null, ?float $max_payment = null, ?string $currency = null)
     {
         $args = MeprHooks::apply_filters('mepr_stripe_setup_intent_args', [
             'customer'             => $customer_id,
-            'payment_method_types' => $this->get_setup_intent_payment_method_types(),
+            'payment_method_types' => $this->get_setup_intent_payment_method_types($min_payment, $max_payment, $currency),
             'description'          => $prd->post_title,
             'metadata'             => [
                 'platform'              => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
@@ -2098,16 +3979,19 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     /**
      * Create a SetupIntent for updating a subscription's payment method
      *
-     * @param  string $customer_id The Stripe Customer ID.
+     * @param  string      $customer_id The Stripe Customer ID.
+     * @param  float|null  $min_payment The smallest payment the subscription requires.
+     * @param  float|null  $max_payment The largest payment the subscription requires.
+     * @param  string|null $currency    The subscription's billing currency (null = primary).
      * @return stdClass                         The Stripe SetupIntent object
      * @throws MeprHttpException                If there was an HTTP error connecting to Stripe.
      * @throws MeprRemoteException              If there was an invalid or error response from Stripe.
      */
-    public function create_update_setup_intent($customer_id)
+    public function create_update_setup_intent($customer_id, ?float $min_payment = null, ?float $max_payment = null, ?string $currency = null)
     {
         $args = MeprHooks::apply_filters('mepr_stripe_update_setup_intent_args', [
             'customer'             => $customer_id,
-            'payment_method_types' => $this->get_update_setup_intent_payment_method_types(),
+            'payment_method_types' => $this->get_update_setup_intent_payment_method_types($min_payment, $max_payment, $currency),
             'metadata'             => [
                 'platform'   => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
                 'site_url'   => get_site_url(),
@@ -2232,17 +4116,75 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
+     * Run a change to a subscription while holding its lock, so overlapping
+     * requests cannot change the same subscription at the same time.
+     *
+     * @param  integer|string $sub_id   The subscription ID.
+     * @param  callable       $callback The change to run, called with the subscription ID as an integer.
+     * @param  integer        $wait     The number of seconds to wait for another request's change to finish.
+     * @return mixed The callback's return value.
+     * @throws MeprGatewayException When another request is changing the subscription.
+     */
+    private function with_subscription_lock($sub_id, callable $callback, int $wait = 0)
+    {
+        $sub_id = (int) $sub_id;
+        $lock   = "subscription_$sub_id";
+
+        // A change made while this request already holds the lock runs straight
+        // through, e.g. a resume payment that reaches the cycle limit and cancels.
+        if (MeprLock::holds($lock)) {
+            return $callback($sub_id);
+        }
+
+        $token = MeprLock::acquire($lock, self::SUBSCRIPTION_LOCK_TTL, $wait);
+
+        if ($token === null) {
+            throw new MeprGatewayException(
+                wp_kses(
+                    __('This subscription is already being updated. Please check back in a moment.', 'memberpress'),
+                    []
+                )
+            );
+        }
+
+        try {
+            return $callback($sub_id);
+        } finally {
+            MeprLock::release($lock, $token);
+        }
+    }
+
+    /**
      * Used to suspend a subscription by the given gateway.
      *
-     * @param string $sub_id The subscription ID.
+     * @param integer|string $sub_id The subscription ID.
      *
      * @return MeprSubscription|false
-     * @throws MeprGatewayException When the subscription has already been paused or is in a free trial.
+     * @throws MeprGatewayException When the subscription has already been paused, is in a free trial, or is being changed by another request.
+     * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
      */
     public function process_suspend_subscription($sub_id)
     {
-        $mepr_options = MeprOptions::fetch();
-        $sub          = new MeprSubscription($sub_id);
+        return $this->with_subscription_lock($sub_id, fn(int $id) => $this->suspend_subscription($id));
+    }
+
+    /**
+     * Suspend the subscription at Stripe and record the suspension, while
+     * holding the subscription's lock.
+     *
+     * @param integer $sub_id The subscription ID.
+     *
+     * @return MeprSubscription|false
+     * @throws MeprGatewayException When the subscription has already been paused or is in a free trial.
+     * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
+     *
+     * phpcs:ignore Squiz.Commenting.FunctionCommentThrowTag.WrongNumber -- send_stripe_request() propagates the HTTP and remote exceptions.
+     */
+    private function suspend_subscription(int $sub_id)
+    {
+        $sub = new MeprSubscription($sub_id);
 
         if ($sub->status === MeprSubscription::$suspended_str) {
             throw new MeprGatewayException(esc_html__('This subscription has already been paused.', 'memberpress'));
@@ -2268,23 +4210,20 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $res = $this->send_stripe_request("customers/{$customer->id}/subscription", $args, 'delete');
         }
 
-        $_REQUEST['data'] = $res;
-
-        return $this->record_suspend_subscription();
+        return $this->record_suspend_subscription((object) $res);
     }
 
     /**
      * This method should be used by the class to record a successful suspension
      * from the gateway.
      *
+     * @param object|null $subscription The Stripe subscription object.
+     *
      * @return MeprSubscription|false The subscription object or false if the subscription was not found
      */
-    public function record_suspend_subscription()
+    public function record_suspend_subscription(?object $subscription = null)
     {
-        if (isset($_REQUEST['data'])) {
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized,WordPress.Security.ValidatedSanitizedInput.MissingUnslash
-            $subscription = (object) $_REQUEST['data'];
-
+        if ($subscription !== null) {
             $sub = MeprSubscription::get_one_by_subscr_id($subscription->id);
 
             if (!($sub instanceof MeprSubscription)) {
@@ -2302,6 +4241,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 $sub->store();
 
                 MeprUtils::send_suspended_sub_notices($sub);
+
+                return $sub;
             }
         }
 
@@ -2309,15 +4250,39 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
-     * Used to suspend a subscription by the given gateway.
+     * Used to resume a subscription by the given gateway.
      *
-     * @param string $sub_id The subscription ID.
+     * @param integer|string $sub_id The subscription ID.
+     *
+     * @return void
+     * @throws MeprGatewayException When the subscription has already been resumed, currency is different, or it is being changed by another request.
+     * @throws MeprGatewayRequiresActionException When manual payment action is required.
+     * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
+     */
+    public function process_resume_subscription($sub_id)
+    {
+        $this->with_subscription_lock($sub_id, fn(int $id) => $this->resume_subscription($id));
+    }
+
+    /**
+     * Create the Stripe subscription that resumes a paused subscription, while
+     * holding the subscription's lock.
+     *
+     * The subscription is loaded after the lock is taken, so the status guard
+     * sees the result of any change that held the lock before.
+     *
+     * @param integer $sub_id The subscription ID.
      *
      * @return void
      * @throws MeprGatewayException When the subscription has already been resumed or currency is different.
      * @throws MeprGatewayRequiresActionException When manual payment action is required.
+     * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
+     *
+     * phpcs:ignore Squiz.Commenting.FunctionCommentThrowTag.WrongNumber -- send_stripe_request() propagates the HTTP and remote exceptions.
      */
-    public function process_resume_subscription($sub_id)
+    private function resume_subscription(int $sub_id): void
     {
         $mepr_options = MeprOptions::fetch();
         MeprHooks::do_action('mepr_pre_stripe_resume_subscription', $sub_id); // Allow users to change the subscription programatically before resuming it.
@@ -2351,7 +4316,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             }
         } else {
             $sub->trial                     = true;
-            $sub->trial_days                = MeprUtils::tsdays(strtotime($sub->expires_at) - time());
+            $sub->trial_days                = MeprUtils::tsdays(strtotime($sub->expires_at) - Time::now());
             $sub->trial_amount              = 0.00;
             $sub->trial_tax_amount          = 0.00;
             $sub->trial_total               = 0.00;
@@ -2388,7 +4353,14 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         if ($customer_id_valid) {
             $customer = $this->retrieve_customer($customer_id);
 
-            if ($customer->currency && strtolower($customer->currency) !== strtolower($mepr_options->currency_code)) {
+            // Compare against the subscription's own currency, not the site primary,
+            // or a non-primary-currency subscription could never resume.
+            $sub_first_txn     = $sub->first_txn();
+            $sub_currency      = ($sub_first_txn instanceof MeprTransaction && !empty($sub_first_txn->currency))
+                ? strtolower($sub_first_txn->currency)
+                : strtolower($mepr_options->currency_code);
+
+            if ($customer->currency && strtolower($customer->currency) !== $sub_currency) {
                 throw new MeprGatewayException(esc_html__('The subscription is locked to a different currency. Please contact us to resume your subscription.', 'memberpress'));
             }
         } else {
@@ -2406,15 +4378,14 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $payment_method_id = $this->set_customer_default_payment_method($customer->id);
         }
 
-        if ($tax_inclusive) {
-            $plan_id     = $this->get_stripe_plan_id($sub, $prd, $sub->total);
-            $tax_rate_id = $sub->tax_rate > 0 && $sub->tax_amount > 0 ? $this->get_stripe_tax_rate_id($sub->tax_desc, $sub->tax_rate, $prd, true) : null;
-        } else {
-            $plan_id     = $this->get_stripe_plan_id($sub, $prd, $sub->price);
-            $tax_rate_id = $sub->tax_rate > 0 && $sub->tax_amount > 0 ? $this->get_stripe_tax_rate_id($sub->tax_desc, $sub->tax_rate, $prd, false) : null;
+        $price_id    = $this->get_stripe_price_id($tax_inclusive ? (float) $sub->total : (float) $sub->price, $prd, $sub);
+        $tax_rate_id = null;
+
+        if (!self::use_automatic_tax() && $sub->tax_rate > 0 && $sub->tax_amount > 0) {
+            $tax_rate_id = $this->get_stripe_tax_rate_id($sub->tax_desc, $sub->tax_rate, $prd, $tax_inclusive);
         }
 
-        $item = ['plan' => $plan_id];
+        $item = ['price' => $price_id];
 
         if ($tax_rate_id) {
             $item['tax_rates'] = [$tax_rate_id];
@@ -2428,11 +4399,13 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 'latest_invoice.charge',
                 'latest_invoice.payment_intent',
                 'latest_invoice.payment_intent.payment_method',
+                'latest_invoice.total_tax_amounts.tax_rate',
             ],
             'metadata'    => [
-                'platform'   => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
-                'site_url'   => get_site_url(),
-                'ip_address' => MeprAntiCardTestingCtrl::get_ip(),
+                'platform'                              => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
+                'site_url'                              => get_site_url(),
+                'ip_address'                            => MeprAntiCardTestingCtrl::get_ip(),
+                self::RESUMED_SUBSCRIPTION_METADATA_KEY => (string) $sub->id,
             ],
             'off_session' => 'true',
         ], $sub);
@@ -2444,14 +4417,34 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         $event_args = '';
 
-        if ($sub->trial) {
+        if ($sub->trial && $sub->trial_days > 0) {
             $args       = array_merge(['trial_period_days' => $sub->trial_days], $args);
             $event_args = ['days_until_renewal' => $sub->trial_days];
+        } else {
+            // Site D — resume path. application_fee_percent drives the cycle-1 fee on the
+            // invoice generated immediately when the subscription is created. A "trial" at
+            // resume is remaining paid time during which Stripe generates no invoice, so
+            // there is no fee opportunity to stamp; cycle-2+ is set fresh by the webhook.
+            $fee         = $this->fee_service()->fetch_fee($this->id);
+            $fee_percent = $fee['percent'];
+            if ($fee_percent > 0) {
+                $args['application_fee_percent'] = $fee_percent;
+                $args                            = self::merge_fee_metadata($args, $fee['metadata']);
+            }
         }
 
-        $args = $this->add_application_fee_percentage($args);
+        if (self::use_automatic_tax()) {
+            $args['automatic_tax'] = ['enabled' => 'true'];
+        }
 
-        $subscription = (object) $this->send_stripe_request('subscriptions', $args);
+        $subscription = (object) $this->send_stripe_request(
+            'subscriptions',
+            $args,
+            'post',
+            'https://api.stripe.com/v1/',
+            true,
+            $this->resume_idempotency_key($sub, $args)
+        );
 
         $sub->subscr_id    = $subscription->id;
         $sub->trial        = $orig_trial;
@@ -2459,7 +4452,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $sub->trial_amount = $orig_trial_amount;
         $sub->store();
 
-        $this->maybe_record_sub_application_fee_meta($args, $sub);
+        $this->remember_billing_cycle($sub, (array) $subscription);
 
         $this->email_status("process_resume_subscription: \n" . MeprUtils::object_to_string($sub) . "\n", $this->settings->debug);
 
@@ -2468,7 +4461,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         if ($invoice->status === 'open') {
             throw new MeprGatewayRequiresActionException(
                 sprintf(
-                // Translators: %1$s: open link tag, %2$s: close link tag.
+                    // Translators: %1$s: open link tag, %2$s: close link tag.
                     esc_html__('The subscription could not be resumed automatically, %1$sclick here%2$s to complete the payment.', 'memberpress'),
                     sprintf('<a href="%s" target="_blank">', esc_url($invoice->hosted_invoice_url)),
                     '</a>'
@@ -2479,19 +4472,52 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $sub->status = MeprSubscription::$active_str;
         $sub->store();
 
+        MeprUtils::record_resumed_sub_event($sub, $event_args);
+
         if (isset($invoice->charge)) {
             $amount = (float) $invoice->charge['amount'];
 
-            if (!self::is_zero_decimal_currency()) {
+            if (!self::is_zero_decimal_currency(MeprOptions::fetch()->currency_code)) {
                 $amount = $amount / 100;
             }
 
             $payment_method = isset($invoice->payment_intent['payment_method']) ? (object) $invoice->payment_intent['payment_method'] : null;
 
-            $this->record_sub_payment($sub, $amount, $invoice->charge['id'], $this->get_card($payment_method));
+            $this->record_sub_payment(
+                $sub,
+                $amount,
+                $invoice->charge['id'],
+                $this->get_card($payment_method),
+                $this->invoice_period_expires_at($sub, $invoice),
+                0,
+                $this->invoice_amount_breakdown($invoice)
+            );
         }
 
-        MeprUtils::send_resumed_sub_notices($sub, $event_args);
+        MeprUtils::send_resumed_sub_emails($sub);
+    }
+
+    /**
+     * The idempotency key for the Stripe subscription a resume creates.
+     *
+     * The key covers the subscription, the paused Stripe subscription it
+     * replaces, the current UTC hour, and the request payload. Repeating the
+     * same resume within the hour sends the same key, so Stripe returns the
+     * subscription it already created instead of creating a second one. A
+     * resume after a later pause replaces a different Stripe subscription, so
+     * it sends a new key. The hour bounds how long Stripe replays a stored
+     * error for an unchanged resume.
+     *
+     * @param  MeprSubscription $sub  The subscription being resumed.
+     * @param  array            $args The subscription create payload.
+     * @return string
+     */
+    private function resume_idempotency_key(MeprSubscription $sub, array $args): string
+    {
+        return "mepr-resume-$sub->id-" . hash(
+            'sha256',
+            $sub->subscr_id . '|' . gmdate('YmdH', Time::now()) . '|' . wp_json_encode($args)
+        );
     }
 
     /**
@@ -2547,12 +4573,36 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * by the class to record a successful cancellation from the gateway. This method
      * should also be used by any IPN requests or Silent Posts.
      *
-     * @param string $sub_id The subscription ID.
+     * @param integer|string $sub_id The subscription ID.
+     *
+     * @return boolean|MeprSubscription The subscription object or false if the subscription was not found
+     * @throws MeprGatewayException When the subscription has already been cancelled or is being changed by another request.
+     * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
+     */
+    public function process_cancel_subscription($sub_id)
+    {
+        return $this->with_subscription_lock(
+            $sub_id,
+            fn(int $id) => $this->cancel_subscription($id),
+            self::SUBSCRIPTION_LOCK_WAIT
+        );
+    }
+
+    /**
+     * Cancel the subscription at Stripe and record the cancellation, while
+     * holding the subscription's lock.
+     *
+     * @param integer $sub_id The subscription ID.
      *
      * @return boolean|MeprSubscription The subscription object or false if the subscription was not found
      * @throws MeprGatewayException When the subscription has already been cancelled.
+     * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
+     *
+     * phpcs:ignore Squiz.Commenting.FunctionCommentThrowTag.WrongNumber -- send_stripe_request() propagates the HTTP and remote exceptions.
      */
-    public function process_cancel_subscription($sub_id)
+    private function cancel_subscription(int $sub_id)
     {
         $sub = new MeprSubscription($sub_id);
 
@@ -2566,7 +4616,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             try {
                 $customer = $this->retrieve_customer($sub->subscr_id);
             } catch (MeprRemoteException $e) {
-                throw new MeprGatewayException(esc_html__('The Subscription could not be cancelled here. Please login to your gateway\'s virtual terminal to cancel it.', 'memberpress'));
+                // Tags are stripped without encoding the apostrophe, which is shown as raw text.
+                throw new MeprGatewayException(wp_kses(__('The Subscription could not be cancelled here. Please login to your gateway\'s virtual terminal to cancel it.', 'memberpress'), []));
             } catch (Exception $e) {
                 // If there's not already a customer then we're done here.
                 return false;
@@ -2579,22 +4630,20 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         $subscription = $this->send_stripe_request($endpoint, $args, 'delete');
 
-        $_REQUEST['data'] = $subscription;
-
-        return $this->record_cancel_subscription();
+        return $this->record_cancel_subscription((object) $subscription);
     }
 
     /**
      * This method should be used by the class to record a successful cancellation
      * from the gateway. This method should also be used by any IPN requests or
      * Silent Posts.
+     *
+     * @param object|null $subscription The Stripe subscription object.
      */
-    public function record_cancel_subscription()
+    public function record_cancel_subscription(?object $subscription = null)
     {
-        if (isset($_REQUEST['data'])) {
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized,WordPress.Security.ValidatedSanitizedInput.MissingUnslash
-            $subscription = (object) $_REQUEST['data'];
-            $sub          = MeprSubscription::get_one_by_subscr_id($subscription->id);
+        if ($subscription !== null) {
+            $sub = MeprSubscription::get_one_by_subscr_id($subscription->id);
 
             if (!($sub instanceof MeprSubscription)) {
                 // Look for an old cus_xxx subscription.
@@ -2612,11 +4661,11 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 $sub->status = MeprSubscription::$cancelled_str;
                 $sub->store();
 
-                if (isset($_REQUEST['expire'])) {
+                if (isset($_REQUEST['expire'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway webhook and cancellation flows set these in-process, there is no form submission.
                     $sub->limit_reached_actions();
                 }
 
-                if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) {
+                if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway webhook and cancellation flows set these in-process, there is no form submission.
                     MeprUtils::send_cancelled_sub_notices($sub);
                 }
             }
@@ -2648,7 +4697,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     public function display_payment_page($txn)
     {
         if ($this->settings->stripe_checkout_enabled === 'on') {
-            $order_bump_product_ids = isset($_GET['obs']) && is_array($_GET['obs']) ? array_map('intval', $_GET['obs']) : [];
+            $order_bump_product_ids = isset($_GET['obs']) && is_array($_GET['obs']) ? array_map('intval', $_GET['obs']) : []; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only order bump selection carried on the payment page URL.
             $this->checkout_redirect($txn, $order_bump_product_ids);
         }
     }
@@ -2666,19 +4715,20 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $mepr_options = MeprOptions::fetch();
 
         wp_enqueue_script('stripe-js', 'https://js.stripe.com/v3/', [], MEPR_VERSION);
-        wp_enqueue_script('mepr-stripe-form', MEPR_GATEWAYS_URL . '/stripe/form.js', ['stripe-js', 'mepr-checkout-js', 'jquery.payment'], MEPR_VERSION);
+        wp_enqueue_script('mepr-safe-message', MEPR_JS_URL . '/safe-message.js', [], MEPR_VERSION, false);
+        wp_enqueue_script('mepr-stripe-form', MEPR_GATEWAYS_URL . '/stripe/form.js', ['stripe-js', 'mepr-checkout-js', 'mepr-safe-message', 'jquery.payment'], MEPR_VERSION);
 
         $l10n = [
-            'api_version'                    => self::STRIPE_API_VERSION,
-            'currency'                       => strtolower($mepr_options->currency_code),
-            'payment_information_incomplete' => __('Please complete payment information', 'memberpress'),
-            'elements_appearance'            => $this->get_elements_appearance(),
-            'payment_element_terms'          => $this->get_payment_element_terms(),
-            'ajax_url'                       => admin_url('admin-ajax.php'),
-            'ajax_error'                     => __('An error occurred, please DO NOT submit the form again as you may be double charged. Please contact us for further assistance instead.', 'memberpress'),
-            'invalid_response_error'         => __('The response from the server was invalid', 'memberpress'),
-            'error_please_try_again'         => __('An error occurred, please try again', 'memberpress'),
-            'top_error'                      => sprintf(
+            'api_version'            => self::STRIPE_API_VERSION,
+            'currency'               => strtolower($mepr_options->currency_code),
+            'elements_appearance'    => $this->get_elements_appearance(),
+            'payment_element_terms'  => $this->get_payment_element_terms(),
+            'ajax_url'               => admin_url('admin-ajax.php'),
+            'ajax_error'             => __('An error occurred, please DO NOT submit the form again as you may be double charged. Please contact us for further assistance instead.', 'memberpress'),
+            'invalid_response_error' => __('The response from the server was invalid', 'memberpress'),
+            'error_please_try_again' => __('An error occurred, please try again', 'memberpress'),
+            'checkout_state_changed' => __('Your order details have changed. Please review the updated total and try again.', 'memberpress'),
+            'top_error'              => sprintf(
             // Translators: %1$s: open strong tag, %2$s: close strong tag, %3$s: error message.
                 esc_html__('%1$sERROR%2$s: %3$s', 'memberpress'),
                 '<strong>',
@@ -2713,11 +4763,15 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
-     * Get the terms options for the payment element
+     * Get the terms options for the payment element.
+     *
+     * Suppresses Stripe's own mandate/terms text for every method type, because the checkout
+     * renders its own consent copy. Static and public so the cart checkout can localize the
+     * same value without building a gateway; it reads no instance state.
      *
      * @return array|stdClass
      */
-    private function get_payment_element_terms()
+    public static function get_payment_element_terms()
     {
         $terms = [
             'applePay'      => 'never',
@@ -2758,8 +4812,10 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         if ($product instanceof MeprProduct && $this->settings->stripe_checkout_enabled !== 'on') {
             try {
                 $coupon_code = $product->get_applicable_coupon_code();
-                $cpn         = MeprCoupon::get_one_from_code($coupon_code);
-                $coupon_code = $cpn instanceof MeprCoupon ? $cpn->post_title : '';
+                $cpn         = $coupon_code !== ''
+                    ? MeprHooks::apply_filters('mepr_coupon_from_code', false, $coupon_code)
+                    : false;
+                $coupon_code = $cpn !== false ? $cpn->post_title : '';
 
                 list($txn, $sub) = MeprCheckoutCtrl::prepare_transaction(
                     $product,
@@ -2770,7 +4826,13 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                     false
                 );
 
-                $elements_options = $this->get_elements_options($product, $txn, $sub, $coupon_code);
+                $elements_options = $this->get_elements_options(
+                    $product,
+                    $txn,
+                    $sub,
+                    $coupon_code,
+                    MeprCheckoutCtrl::get_required_order_bump_products($product, $coupon_code)
+                );
             } catch (Exception $e) {
                 $txn = new MeprTransaction();
             }
@@ -2798,9 +4860,12 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $order_bumps = $this->get_order_bumps((int) $txn->product_id);
 
         if (count($order_bumps)) {
-            echo MeprTransactionsHelper::get_invoice_order_bumps($txn, '', $order_bumps); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            echo wp_kses(
+                MeprTransactionsHelper::get_invoice_order_bumps($txn, '', $order_bumps),
+                MeprAppHelper::kses_form_tags()
+            );
         } else {
-            echo MeprTransactionsHelper::get_invoice($txn); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            echo wp_kses(MeprTransactionsHelper::get_invoice($txn), MeprAppHelper::kses_form_tags());
         }
         ?>
         <div class="mp_wrapper mp_payment_form_wrapper">
@@ -2829,7 +4894,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         try {
             $cpn                    = $txn->coupon();
             $coupon_code            = $cpn instanceof MeprCoupon ? $cpn->post_title : '';
-            $order_bump_product_ids = isset($_GET['obs']) && is_array($_GET['obs']) ? array_map('intval', $_GET['obs']) : [];
+            $order_bump_product_ids = isset($_GET['obs']) && is_array($_GET['obs']) ? array_map('intval', $_GET['obs']) : []; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only order bump selection carried on the payment page URL.
             $order_bump_products    = MeprCheckoutCtrl::get_order_bump_products($prd->ID, $order_bump_product_ids);
 
             $elements_options = $this->get_elements_options(
@@ -2846,6 +4911,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
       <form action="" method="post" id="mepr-stripe-payment-form">
         <input type="hidden" name="mepr_process_payment_form" value="Y" />
         <input type="hidden" name="mepr_transaction_id" value="<?php echo esc_attr($txn->id); ?>" />
+        <?php MeprTransactionsHelper::checkout_token_field($txn); ?>
         <input type="hidden" name="address_required" value="<?php echo $mepr_options->show_address_fields && $mepr_options->require_address_fields ? 1 : 0 ?>" />
 
         <?php
@@ -2912,7 +4978,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $country                 = stripslashes(trim($this->settings->country));
         $churn_buster_enabled    = ($this->settings->churn_buster_enabled === 'on' or $this->settings->churn_buster_enabled === true);
         $stripe_checkout_enabled = $this->settings->stripe_checkout_enabled === 'on' || $this->settings->stripe_checkout_enabled === true;
-        $payment_methods         = $this->get_available_payment_methods();
+        $payment_methods         = $this->get_available_payment_methods($mepr_options->currency_code);
         $enabled_payment_methods = is_array($this->settings->payment_methods) ? $this->settings->payment_methods : [];
 
         $churn_buster_uuid = trim($this->settings->churn_buster_uuid);
@@ -2933,13 +4999,9 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $churn_buster_uuid_str       = "{$mepr_options->integrations_str}[{$this->id}][churn_buster_uuid]";
         $payment_methods_str         = "{$mepr_options->integrations_str}[{$this->id}][payment_methods]";
 
-        $account_email = get_option('mepr_authenticator_account_email');
-        $secret        = get_option('mepr_authenticator_secret_token');
-        $site_uuid     = get_option('mepr_authenticator_site_uuid');
-
         // $stripe_connect_url = 'https://connect.stripe.com/express/oauth/authorize?response_type=code&amp;client_id=ca_32D88BD1qLklliziD7gYQvctJIhWBSQ7&amp;scope=read_write';
         // If we're logged in then let's present a stripe url otherwise an authenticator url
-        if ($account_email && $secret && $site_uuid) {
+        if (MeprAuthenticatorCtrl::is_connected()) {
             $stripe_connect_url = self::get_stripe_connect_url($this->id);
         } else {
             $stripe_connect_url = MeprAuthenticatorCtrl::get_auth_connect_url(true, $this->id);
@@ -2961,6 +5023,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      */
     public function validate_options_form($errors)
     {
+        check_admin_referer('mepr_update_options', 'mepr_options_nonce');
+
         $mepr_options = MeprOptions::fetch();
 
         $testmode    = isset($_REQUEST[$mepr_options->integrations_str][$this->id]['test_mode']);
@@ -2990,9 +5054,9 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      */
     public function enqueue_user_account_scripts()
     {
-        $sub = (isset($_GET['action']) && $_GET['action'] === 'update' && isset($_GET['sub'])) ? new MeprSubscription((int)$_GET['sub']) : false;
+        $sub = (isset($_GET['action']) && $_GET['action'] === 'update' && isset($_GET['sub'])) ? new MeprSubscription((int)$_GET['sub']) : false; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only navigation parameter.
         if ($sub !== false && $sub->gateway === $this->id) {
-            $mepr_options = MeprOptions::fetch();
+            $sub_currency = $this->subscription_currency($sub);
 
             wp_enqueue_script('stripe-js', 'https://js.stripe.com/v3/', [], MEPR_VERSION . time());
             wp_enqueue_script('stripe-account-create-token', MEPR_GATEWAYS_URL . '/stripe/account_create_token.js', ['jquery', 'stripe-js'], MEPR_VERSION);
@@ -3006,8 +5070,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             wp_localize_script('stripe-account-create-token', 'MeprStripeAccountForm', [
                 'api_version'           => self::STRIPE_API_VERSION,
                 'public_key'            => $this->get_public_key(),
-                'currency'              => strtolower($mepr_options->currency_code),
-                'payment_method_types'  => $this->get_update_setup_intent_payment_method_types(),
+                'currency'              => strtolower($sub_currency),
+                'payment_method_types'  => $this->get_update_setup_intent_payment_method_types((float) $sub->total, (float) $sub->total, $sub_currency),
                 'elements_appearance'   => $this->get_elements_appearance(),
                 'payment_element_terms' => $this->get_payment_element_terms(),
                 'ajax_url'              => admin_url('admin-ajax.php'),
@@ -3032,8 +5096,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $user                 = $sub->user();
         $subscribed_with_link = false;
 
-        if (empty($message) && isset($_GET['message'])) {
-            $message = sanitize_text_field(wp_unslash($_GET['message']));
+        if (empty($message) && isset($_GET['message'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only navigation parameter.
+            $message = sanitize_text_field(wp_unslash($_GET['message'])); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only navigation parameter.
         }
 
         try {
@@ -3115,20 +5179,21 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
-     * Get available payment methods for the current currency
+     * Get available payment methods for a charge currency
      *
+     * @param  string|null $currency Charge currency (null = primary).
      * @return array List of available payment methods
      */
-    public function get_available_payment_methods()
+    public function get_available_payment_methods($currency = null)
     {
-        $mepr_options        = MeprOptions::fetch();
+        $currency            = $this->resolve_payment_method_currency($currency);
         $all_payment_methods = require MEPR_DATA_PATH . '/stripe_payment_methods.php';
         $payment_methods     = [];
 
         foreach ($all_payment_methods as $payment_method) {
             if (is_string($payment_method['currencies']) && $payment_method['currencies'] === 'all') {
                 $payment_methods[] = $payment_method;
-            } elseif (is_array($payment_method['currencies']) && in_array(strtoupper($mepr_options->currency_code), $payment_method['currencies'], true)) {
+            } elseif (is_array($payment_method['currencies']) && in_array($currency, $payment_method['currencies'], true)) {
                 $payment_methods[] = $payment_method;
             }
         }
@@ -3150,6 +5215,29 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         }
 
         return MeprHooks::apply_filters('mepr_stripe_is_test_mode', $test_mode, $this);
+    }
+
+    /**
+     * Build the Stripe dashboard URL for an object, routed by id type (SetupIntents live under
+     * /setup_intents, PaymentIntents/charges under /payments) and the gateway's test/live mode.
+     *
+     * @param  string $object_id The Stripe object id (e.g. pi_…, seti_…).
+     * @return string
+     */
+    public function dashboard_url($object_id)
+    {
+        $base = $this->is_test_mode() ? 'https://dashboard.stripe.com/test' : 'https://dashboard.stripe.com';
+        $id   = (string) $object_id;
+
+        if (strpos($id, 'seti_') === 0) {
+            $path = '/setup_intents/';
+        } elseif (strpos($id, 'sub_') === 0) {
+            $path = '/subscriptions/';
+        } else {
+            $path = '/payments/';
+        }
+
+        return $base . $path . $id;
     }
 
     /**
@@ -3192,7 +5280,10 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
     /**
      * Get the renewal base date for a given subscription. This is the date MemberPress will use to calculate expiration dates.
-     * Of course this method is meant to be overridden when a gateway requires it.
+     *
+     * It is Stripe's billing cycle anchor, remembered from the subscription when
+     * a payment or a resume is recorded. Without one, it is the latest resume, or
+     * the subscription's created date.
      *
      * @param MeprSubscription $sub The MemberPress subscription.
      *
@@ -3202,17 +5293,24 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     {
         global $wpdb;
 
+        $anchor = $this->billing_anchor($sub);
+
+        if ($anchor !== null) {
+            return gmdate('Y-m-d H:i:s', $anchor);
+        }
+
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $event = $wpdb->get_row(
             $wpdb->prepare(
                 "
                 SELECT e.created_at, e.args
-                FROM {$wpdb->mepr_events} AS e
+                FROM %i AS e
                 WHERE e.event = 'subscription-resumed'
                 AND e.evt_id_type = 'subscriptions'
                 AND e.evt_id = %d
                 ORDER BY e.created_at DESC LIMIT 1
                 ",
+                $wpdb->mepr_events,
                 $sub->id
             )
         );
@@ -3252,24 +5350,17 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $mepr_options = MeprOptions::fetch();
 
         // Retrieve the request's body and parse it as JSON.
-        $body = @file_get_contents('php://input');
+        $body = file_get_contents('php://input');
 
-        MeprUtils::debug_log('********* WEBHOOK CONTENTS: ' . $body);
-        $header_signature = MeprUtils::get_http_header('Signature');
-
-        if (empty($header_signature)) {
-            MeprUtils::debug_log('*** Exiting with no signature');
-            MeprUtils::exit_with_status(403, __('No Webhook Signature', 'memberpress'));
+        if (empty($body)) {
+            MeprUtils::exit_with_status(400, __('Bad request.', 'memberpress'));
         }
 
-        $secret    = get_option('mepr_authenticator_secret_token');
-        $signature = hash_hmac('sha256', $body, $secret);
-
-        MeprUtils::debug_log('********* WEBHOOK SECRETS -- SERVICE: [' . $header_signature . '] LOCAL: [' . $signature . ']');
-
-        if ($header_signature !== $signature) {
-            MeprUtils::debug_log('*** Exiting with incorrect signature');
-            MeprUtils::exit_with_status(403, __('Incorrect Webhook Signature', 'memberpress'));
+        try {
+            MeprAuthenticatorCtrl::verify_service_signature($body, (string) MeprUtils::get_http_header('Signature'));
+        } catch (MeprServiceSignatureException $e) {
+            MeprUtils::debug_log('*** Exiting: ' . $e->getMessage());
+            MeprUtils::exit_with_status(403, $e->getMessage());
         }
 
         $body = json_decode($body, true);
@@ -3283,23 +5374,22 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $auth_site_uuid = get_option('mepr_authenticator_site_uuid');
 
         if ($event === 'update-credentials') {
-            $site_uuid = sanitize_text_field($body['data']['site_uuid']);
-            if ($auth_site_uuid !== $site_uuid) {
+            $site_uuid = sanitize_text_field($body['data']['site_uuid'] ?? '');
+            if (empty($site_uuid) || (string) $auth_site_uuid !== $site_uuid) {
                 MeprUtils::exit_with_status(404, __('Request was sent to the wrong site?', 'memberpress'));
             }
 
-            $method_id = sanitize_text_field($body['data']['payment_method']);
+            $method_id = sanitize_text_field($body['data']['payment_method'] ?? '');
             $pm        = $mepr_options->payment_method($method_id);
-            if (empty($pm)) {
+            if (!$pm instanceof MeprStripeGateway) {
                 MeprUtils::exit_with_status(404, __('No payment method like that exists on this site', 'memberpress'));
             }
 
-            $pm->update_connect_credentials();
+            if (false === $pm->update_connect_credentials()) {
+                MeprUtils::exit_with_status(502, __('Could not fetch the Connect credentials', 'memberpress'));
+            }
 
-            MeprUtils::debug_log(
-                "MeprStripeGateway::service_listener stored payment methods [{$method_id}]: ",
-                [$mepr_options->integrations[$method_id]['api_keys']['test']['secret']]
-            );
+            MeprUtils::debug_log("MeprStripeGateway::service_listener stored the Connect credentials for [$method_id]");
 
             wp_send_json(['credentials' => 'saved']);
         }
@@ -3314,14 +5404,22 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     {
         // Retrieve the request's body and parse it as JSON.
         $body       = @file_get_contents('php://input');
-        $event_json = (object)json_decode($body, true);
+        $event_json = MeprUtils::decode_json_array((string) $body);
 
-        if (!isset($event_json->id)) {
+        // Stripe event IDs look like evt_XXXX. Anything else is never fetched from the API.
+        if (
+            $event_json === null
+            || !isset($event_json['id'])
+            || !is_string($event_json['id'])
+            || !preg_match('/^evt_\w+$/D', $event_json['id'])
+        ) {
             return;
         }
 
-        if (MeprHooks::apply_filters('mepr_stripe_webhook_livemode_detection', false) && isset($event_json->livemode) && is_bool($event_json->livemode)) {
-            if ($event_json->livemode) {
+        $livemode_detection = MeprHooks::apply_filters('mepr_stripe_webhook_livemode_detection', false);
+
+        if ($livemode_detection && isset($event_json['livemode']) && is_bool($event_json['livemode'])) {
+            if ($event_json['livemode']) {
                 add_filter('mepr_stripe_is_test_mode', '__return_false');
             } else {
                 add_filter('mepr_stripe_is_test_mode', '__return_true');
@@ -3330,21 +5428,21 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         // Use the id to pull the event directly from the API (purely a security measure).
         try {
-            $event = (object)$this->send_stripe_request("events/{$event_json->id}", [], 'get');
+            $event = (object)$this->send_stripe_request("events/{$event_json['id']}", [], 'get');
         } catch (Exception $e) {
             http_response_code(202); // Throw a 202 here so stripe doesn't send out a billion webhook broken emails.
             wp_die(esc_html($e->getMessage())); // Do nothing.
         }
 
         try {
-            $_REQUEST['data'] = $obj = (object) $event->data['object'];
+            $obj = (object) $event->data['object'];
 
             if ($event->type === 'charge.succeeded') {
                 // For one time payment with stripe checkout session.
             } elseif ($event->type === 'charge.failed') {
-                $this->record_payment_failure();
+                $this->record_payment_failure($obj);
             } elseif ($event->type === 'charge.refunded') {
-                $this->record_refund();
+                $this->record_refund($obj);
             } elseif ($event->type === 'charge.disputed') {
                 // Not worried about this right now.
             } elseif ($event->type === 'customer.subscription.created') {
@@ -3356,25 +5454,33 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             } elseif ($event->type === 'customer.subscription.updated') {
                 // $this->record_update_subscription(); // done on page
             } elseif ($event->type === 'customer.subscription.deleted') {
-                $this->record_cancel_subscription();
+                $this->record_cancel_subscription($obj);
             } elseif ($event->type === 'customer.subscription.trial_will_end') {
                 // We may want to implement this feature at some point.
             } elseif ($event->type === 'invoice.payment_succeeded') {
                 $this->handle_invoice_payment_succeeded_webhook($obj);
             } elseif ($event->type === 'invoice.payment_failed') {
                 $this->handle_invoice_payment_failed_webhook($obj);
+            } elseif ($event->type === 'invoice.finalization_failed') {
+                $this->handle_invoice_finalization_failed_webhook($obj);
             } elseif ($event->type === 'customer.deleted') {
                 MeprUser::delete_stripe_customer_id($this->get_meta_gateway_id(), $obj->id);
             } elseif ($event->type === 'product.deleted') {
-                MeprProduct::delete_stripe_product_id($this->get_meta_gateway_id(), $obj->id);
+                $this->delete_stored_product_id($obj->id);
             } elseif ($event->type === 'payment_intent.succeeded') {
                 $this->handle_payment_intent_succeeded_webhook($obj);
             } elseif ($event->type === 'setup_intent.succeeded') {
                 $this->handle_setup_intent_succeeded_webhook($obj);
-            } elseif ($event->type === 'plan.deleted') {
-                MeprProduct::delete_stripe_plan_id($this->get_meta_gateway_id(), $obj->id);
+            } elseif ($event->type === 'plan.deleted' || $event->type === 'price.deleted') {
+                $this->delete_stored_price_id($obj->id);
             } elseif ($event->type === 'coupon.deleted') {
-                MeprCoupon::delete_stripe_coupon_id($this->get_meta_gateway_id(), $obj->id);
+                // A deleted Stripe coupon can never be charged against again,
+                // so the stored reference is dropped in every build, with or
+                // without the coupons module. The module owns whatever else
+                // the feature needs, so it still gets the event.
+                $this->delete_stored_coupon_id($obj->id);
+
+                MeprHooks::do_action("mepr_stripe_event_{$event->type}", $obj, $this);
             } elseif ($event->type === 'payment_intent.payment_failed') {
                 $this->handle_payment_intent_payment_failed_webhook($obj);
             } elseif ($event->type === 'setup_intent.setup_failed') {
@@ -3386,6 +5492,17 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                         (object) $event->data['previous_attributes']
                     );
                 }
+            } else {
+                /**
+                 * Handles Stripe webhook events owned by modules (e.g. the
+                 * coupons module handles coupon.deleted). Fires for events the
+                 * gateway does not fully own; where the gateway clears its own
+                 * stored references first, it fires the action itself.
+                 *
+                 * @param object            $obj     The Stripe event object.
+                 * @param MeprStripeGateway $gateway The gateway instance.
+                 */
+                MeprHooks::do_action("mepr_stripe_event_{$event->type}", $obj, $this);
             }
         } catch (Exception $e) {
             http_response_code(500);
@@ -3420,13 +5537,15 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      */
     public function return_handler()
     {
-        $txn_id = isset($_GET['txn_id']) ? (int) sanitize_text_field(wp_unslash($_GET['txn_id'])) : 0;
+        $txn_id = isset($_GET['txn_id']) ? (int) sanitize_text_field(wp_unslash($_GET['txn_id'])) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Stripe redirects the customer back to this URL, so it cannot carry a nonce.
         $txn    = new MeprTransaction($txn_id);
 
         if ($txn->id > 0) {
             try {
+                $this->sync_pending_session_taxes($txn);
+
                 if ($txn->is_one_time_payment()) {
-                    $payment_intent_id = isset($_GET['payment_intent']) ? sanitize_text_field(wp_unslash($_GET['payment_intent'])) : '';
+                    $payment_intent_id = isset($_GET['payment_intent']) ? sanitize_text_field(wp_unslash($_GET['payment_intent'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Stripe redirects the customer back to this URL, so it cannot carry a nonce.
 
                     if (!empty($payment_intent_id)) {
                         $payment_intent = (object) $this->send_stripe_request('payment_intents/' . $payment_intent_id, [], 'get');
@@ -3436,23 +5555,33 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                             $product_url = MeprUtils::get_permalink($product->ID);
                             $product_url = !empty($product_url) ? $product_url : home_url();
 
-                            MeprUtils::wp_redirect(esc_url_raw(add_query_arg([
-                                'errors' => __('Payment was unsuccessful, please check your payment details and try again.', 'memberpress'),
-                            ], $product_url)));
+                            MeprUtils::wp_redirect(esc_url_raw(MeprRequestErrors::keep(
+                                'checkout',
+                                [__('Payment was unsuccessful, please check your payment details and try again.', 'memberpress')],
+                                $product_url
+                            )));
                         }
                     }
                 } else {
                     $sub = $txn->subscription();
 
                     if ($sub instanceof MeprSubscription && $sub->status !== MeprSubscription::$active_str && $sub->gateway === $this->id) {
-                        $payment_intent_id = isset($_GET['payment_intent']) ? sanitize_text_field(wp_unslash($_GET['payment_intent'])) : '';
+                        $payment_intent_id = isset($_GET['payment_intent']) ? sanitize_text_field(wp_unslash($_GET['payment_intent'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Stripe redirects the customer back to this URL, so it cannot carry a nonce.
 
                         if (!empty($payment_intent_id)) {
-                                $payment_intent = (object) $this->send_stripe_request('payment_intents/' . $payment_intent_id, ['expand' => ['invoice']], 'get');
+                                $payment_intent = (object) $this->send_stripe_request('payment_intents/' . $payment_intent_id, ['expand' => ['invoice.total_tax_amounts.tax_rate']], 'get');
 
                             if (isset($payment_intent->status) && in_array($payment_intent->status, ['succeeded', 'processing'], true)) {
                                 if (isset($payment_intent->created) && $payment_intent->created > (time() - MeprUtils::hours(24))) {
                                     if (isset($payment_intent->invoice['subscription']) && $sub->subscr_id === $payment_intent->invoice['subscription']) {
+                                        $order     = $txn->order();
+                                        $bump_txns = $order instanceof MeprOrder ? MeprTransaction::get_all_by_order_id($order->id, $txn->id) : [];
+
+                                        // Reconcile the pending rows to the charged invoice before
+                                        // activation, so the thank-you page shows the charged reality
+                                        // ahead of the webhook.
+                                        $this->reconcile_subscription_invoice_taxes($txn, $sub, $bump_txns, (object) $payment_intent->invoice);
+
                                         $this->activate_subscription($txn, $sub, false);
                                     }
                                 }
@@ -3473,8 +5602,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             }
         }
 
-        if (isset($_GET['redirect_to']) && !empty($_GET['redirect_to'])) {
-            $redirect_to = esc_url_raw(wp_unslash($_GET['redirect_to']));
+        if (isset($_GET['redirect_to']) && !empty($_GET['redirect_to'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Stripe redirects the customer back to this URL, so it cannot carry a nonce.
+            $redirect_to = esc_url_raw(wp_unslash($_GET['redirect_to'])); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Stripe redirects the customer back to this URL, so it cannot carry a nonce.
             $redirect_to = wp_validate_redirect($redirect_to, home_url());
         } else {
             $redirect_to = home_url();
@@ -3622,28 +5751,29 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         }
 
         if (is_wp_error($resp)) {
-            throw new MeprHttpException(sprintf(
+            throw new MeprHttpException(wp_kses(sprintf(
                 // Translators: %s: gateway name.
-                esc_html__('You had an HTTP error connecting to %s', 'memberpress'),
-                esc_html($this->name)
-            ));
+                __('You had an HTTP error connecting to %s', 'memberpress'),
+                $this->name
+            ), []));
         } else {
             $json_res = json_decode($resp['body'], true);
             if (null !== $json_res) {
                 // $this->email_status("###{$uid} Stripe Response from {$uri}\n" . MeprUtils::object_to_string($json_res, true) . "\n", $this->settings->debug);
                 if (isset($json_res['error'])) {
-                    throw new MeprRemoteException(
-                        sprintf(
-                            '%1$s (%2$s)',
-                            $json_res['error']['message'], // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-                            $json_res['error']['type'] // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-                        )
+                    $error_message = sprintf(
+                        '%1$s (%2$s)',
+                        (string) ($json_res['error']['message'] ?? ''),
+                        (string) ($json_res['error']['type'] ?? '')
                     );
+                    $error_code    = (string) ($json_res['error']['code'] ?? '');
+
+                    throw new MeprRemoteException($error_message, $error_code); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- remote API text, escaped where it is output.
                 } else {
                     return $json_res;
                 }
             } else { // Un-decipherable message.
-                throw new MeprRemoteException(sprintf(esc_html__('There was an issue with the credit card processor. Try again later.', 'memberpress'), esc_html($this->name)));
+                throw new MeprRemoteException(wp_kses(__('There was an issue with the credit card processor. Try again later.', 'memberpress'), []));
             }
         }
 
@@ -3722,6 +5852,42 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      */
     public static function get_stripe_connect_url($method_id, $onboarding = false)
     {
+        $site_uuid = get_option('mepr_authenticator_site_uuid');
+
+        if (empty($site_uuid) || empty(get_option('mepr_authenticator_secret_token'))) {
+            return false;
+        }
+
+        // Carries no JWT: the launcher mints it and posts it to the service in the
+        // request body, so the token never lands in a URL or the service log.
+        $args = [
+            'action'    => 'mepr_stripe_connect_launch',
+            'method_id' => $method_id,
+            '_wpnonce'  => wp_create_nonce('mepr-stripe-connect-launch'),
+        ];
+
+        if ($onboarding) {
+            $args['onboarding'] = 'true';
+        }
+
+        return add_query_arg($args, admin_url('admin-ajax.php'));
+    }
+
+    /**
+     * Builds the JWT payload for a Stripe Connect handshake.
+     *
+     * @param string  $method_id  The payment method id.
+     * @param boolean $onboarding Whether this is an onboarding connect.
+     *
+     * @return array|false The payload, or false when the site is not connected.
+     */
+    public static function get_stripe_connect_payload($method_id, $onboarding = false)
+    {
+        $site_uuid = get_option('mepr_authenticator_site_uuid');
+
+        if (empty($site_uuid) || empty(get_option('mepr_authenticator_secret_token'))) {
+            return false;
+        }
 
         $args = [
             'action'   => 'mepr_stripe_connect_update_creds',
@@ -3733,24 +5899,15 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         }
 
         $base_return_url = add_query_arg($args, admin_url('admin-ajax.php'));
+        $error_url       = add_query_arg(['mepr-action' => 'error'], $base_return_url);
 
-        $error_url = add_query_arg([
-            'mepr-action' => 'error',
-        ], $base_return_url);
-
-        $site_uuid = get_option('mepr_authenticator_site_uuid');
-
-        if (empty($site_uuid)) {
-            return false;
-        }
-
-        $mepr_options = MeprOptions::fetch();
-        $pm           = new MeprStripeGateway();
+        $pm = new MeprStripeGateway();
         $pm->load(['id' => $method_id]);
 
-        $payload = [
+        return [
             'method_id'           => $pm->id,
             'site_uuid'           => $site_uuid,
+            'edition'             => MEPR_EDITION,
             'user_uuid'           => get_option('mepr_authenticator_user_uuid'),
             'return_url'          => $base_return_url,
             'error_url'           => $error_url,
@@ -3758,9 +5915,6 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             'service_webhook_url' => $pm->notify_url('stripe-service-whk'),
             'mp_version'          => MEPR_VERSION,
         ];
-
-        $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
-        return MEPR_STRIPE_SERVICE_URL  . "/connect/{$site_uuid}/{$method_id}/{$jwt}";
     }
 
     /**
@@ -3771,7 +5925,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      */
     public static function get_stripe_connect_button_url($method_id)
     {
-        MeprAuthenticatorCtrl::get_auth_connect_url(true, $id);
+        MeprAuthenticatorCtrl::get_auth_connect_url(true, $method_id);
     }
 
     /**
@@ -3856,6 +6010,10 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
     /**
      * Fetches the credentials from the Stripe Connect service and updates them in the payment method.
+     *
+     * Leaves the stored keys untouched when the service response is unusable.
+     *
+     * @return null|false False when the site holds no secret token or the response was rejected, null once stored.
      */
     public function update_connect_credentials()
     {
@@ -3867,14 +6025,29 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             'site_uuid' => $site_uuid,
         ];
 
-        $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
+        try {
+            $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
+        } catch (MeprMissingSecretTokenException $e) {
+            MeprUtils::debug_log("*** update_connect_credentials: {$e->getMessage()} for [$this->id]");
+
+            return false;
+        }
 
         // Make sure the request came from the Connect service.
         $response = wp_remote_get(MEPR_STRIPE_SERVICE_URL . "/api/credentials/{$this->id}", [
             'headers' => MeprUtils::jwt_header($jwt, MEPR_STRIPE_SERVICE_DOMAIN),
         ]);
 
-        $creds = json_decode(wp_remote_retrieve_body($response), true);
+        $creds = self::parse_connect_credentials($response);
+
+        if (null === $creds) {
+            MeprUtils::debug_log(
+                "*** MeprStripeGateway::update_connect_credentials rejected the response for method_id = [{$this->id}]",
+                [wp_remote_retrieve_response_code($response)]
+            );
+
+            return false;
+        }
 
         MeprUtils::debug_log("*** MeprStripeGateway::update_connect_credentials updating creds for method_id = [{$this->id}]");
 
@@ -3915,6 +6088,46 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
+     * Extracts the credentials from a Stripe Connect service response.
+     *
+     * @param  array|WP_Error $response The `/api/credentials` response.
+     * @return array|null The credentials, or null unless the response is a 200 carrying every key.
+     */
+    public static function parse_connect_credentials($response)
+    {
+        if (200 !== (int) wp_remote_retrieve_response_code($response)) {
+            return null;
+        }
+
+        $creds = json_decode(wp_remote_retrieve_body($response), true);
+
+        if (!is_array($creds)) {
+            return null;
+        }
+
+        $required = [
+            'test_publishable_key',
+            'test_secret_key',
+            'live_publishable_key',
+            'live_secret_key',
+            'service_account_id',
+        ];
+
+        foreach ($required as $key) {
+            if (empty($creds[$key]) || !is_string($creds[$key])) {
+                return null;
+            }
+        }
+
+        // Stripe accounts may have no display name, so only the key is required.
+        if (!array_key_exists('service_account_name', $creds)) {
+            return null;
+        }
+
+        return $creds;
+    }
+
+    /**
      * Is this payment method connected to Stripe?
      *
      * @return boolean
@@ -3945,11 +6158,12 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      */
     public function get_customer_id(MeprUser $usr)
     {
-        $customer_id = $usr->get_stripe_customer_id($this->get_meta_gateway_id());
+        $active_currency = MeprCurrencyService::get_active_currency();
+        $customer_id     = $usr->get_stripe_customer_id($this->get_meta_gateway_id(), $active_currency);
 
         if (!is_string($customer_id) || strpos($customer_id, 'cus_') !== 0) {
             $customer = $this->create_customer($usr);
-            $usr->set_stripe_customer_id($this->get_meta_gateway_id(), $customer->id);
+            $usr->set_stripe_customer_id($this->get_meta_gateway_id(), $customer->id, $active_currency);
             $customer_id = $customer->id;
         }
 
@@ -3966,9 +6180,21 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      */
     public function create_customer(MeprUser $usr)
     {
-        $args = MeprHooks::apply_filters('mepr_stripe_create_customer_args', $this->get_customer_args($usr), $usr);
+        $args = $this->get_customer_args($usr);
 
-        $customer = (object) $this->send_stripe_request('customers', $args, 'post');
+        // A tax ID can be set inline only at creation, via tax_id_data.
+        $tax_id = $this->get_customer_tax_id_data($usr);
+        if ($tax_id !== null) {
+            $args['tax_id_data'] = [$tax_id];
+        }
+
+        $args = MeprHooks::apply_filters('mepr_stripe_create_customer_args', $args, $usr);
+
+        try {
+            $customer = (object) $this->send_stripe_request('customers', $args, 'post');
+        } catch (MeprRemoteException $e) {
+            throw $this->member_facing_customer_write_exception($e); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+        }
 
         return $customer;
     }
@@ -3985,7 +6211,39 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     {
         $args = MeprHooks::apply_filters('mepr_stripe_update_customer_args', $this->get_customer_args($usr), $usr);
 
-        $this->send_stripe_request("customers/$customer_id", $args, 'post');
+        try {
+            $this->send_stripe_request("customers/$customer_id", $args, 'post');
+        } catch (MeprRemoteException $e) {
+            throw $this->member_facing_customer_write_exception($e); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+        }
+
+        // A customer's tax IDs cannot be set on the update call; reconcile them
+        // through the dedicated sub-resource. Customer tax IDs are managed only
+        // under automatic tax; when it is off they are left exactly as Stripe
+        // holds them.
+        if (self::use_automatic_tax()) {
+            $this->reconcile_customer_tax_ids($customer_id, $this->get_customer_tax_id_data($usr));
+        }
+    }
+
+    /**
+     * Translate an unpriceable-tax-location rejection on a customer write
+     * into the member-facing error, preserving the machine code. Any other
+     * exception is returned unchanged.
+     *
+     * @param  MeprRemoteException $e The Stripe request exception.
+     * @return MeprRemoteException The exception for the caller to throw.
+     */
+    private function member_facing_customer_write_exception(MeprRemoteException $e): MeprRemoteException
+    {
+        if ($e->get_error_code() !== 'customer_tax_location_invalid') {
+            return $e;
+        }
+
+        return new MeprRemoteException(
+            __('We could not verify your billing address for tax calculation. Please check your billing address and try again.', 'memberpress'),
+            $e->get_error_code()
+        );
     }
 
     /**
@@ -4007,7 +6265,12 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $args['name'] = $full_name;
         }
 
-        if (MeprHooks::apply_filters('mepr_stripe_populate_customer_address', $mepr_options->show_address_fields)) {
+        if (
+            MeprHooks::apply_filters(
+                'mepr_stripe_populate_customer_address',
+                $mepr_options->show_address_fields || $mepr_options->show_address_on_account
+            )
+        ) {
             $address = [
                 'line1'       => get_user_meta($usr->ID, 'mepr-address-one', true),
                 'line2'       => get_user_meta($usr->ID, 'mepr-address-two', true),
@@ -4023,7 +6286,9 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 }
             }
 
-            if (!empty($address) && !empty($address['line1'])) {
+            // Stripe replaces a customer's address as a whole, so a partial
+            // address would blank a complete one already on the customer.
+            if (!empty($address['line1']) && !empty($address['city']) && !empty($address['country'])) {
                 $args['address'] = $address;
 
                 if (MeprHooks::apply_filters('mepr_stripe_populate_customer_shipping_address', false) && !empty($full_name)) {
@@ -4035,7 +6300,117 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             }
         }
 
+        if (self::use_automatic_tax()) {
+            $args['tax'] = ['validate_location' => 'immediately'];
+        }
+
         return $args;
+    }
+
+    /**
+     * Resolve the member's VAT tax ID for Stripe, or null when none applies.
+     *
+     * Returns a Stripe tax-ID descriptor (type + value) only when Stripe
+     * automatic tax is on, VAT is enabled, businesses are not being taxed, the
+     * member is a business, and a VAT number is present. GB numbers use gb_vat;
+     * all others eu_vat. Handled separately from get_customer_args() because
+     * Stripe accepts a tax ID under tax_id_data on customer creation and only
+     * through the customers/{id}/tax_ids sub-resource on an existing customer.
+     *
+     * A merchant who taxes businesses charges them like consumers, so no tax
+     * ID is resolved for them — otherwise a preview or calculation would
+     * reverse-charge to 0% while the invoice collects VAT. Public so
+     * MeprStripeTaxIntegration builds previews and recorded calculations from
+     * the same VAT gating the charge uses.
+     *
+     * @param  MeprUser $usr The member.
+     * @return array{type:string,value:string}|null
+     */
+    public function get_customer_tax_id_data(MeprUser $usr): ?array
+    {
+        if (!self::use_automatic_tax()) {
+            return null;
+        }
+
+        if (
+            !MeprCartTaxService::vat_active() ||
+            get_option('mepr_vat_tax_businesses') ||
+            MeprVatTaxCtrl::get_customer_type($usr) !== 'business'
+        ) {
+            return null;
+        }
+
+        // The stored value is normalized the way core validation reads it
+        // (separators stripped, case-insensitive), so the descriptor sends
+        // the canonical form of what validation accepted.
+        $vat_number = strtoupper(trim(preg_replace('/[-.●]/', '', MeprVatTaxCtrl::get_vat_number($usr))));
+
+        if ($vat_number === '') {
+            return null;
+        }
+
+        // Core validation accepts a prefix-less number, but Stripe cannot
+        // label one (eu_vat requires the country prefix), and a mislabeled
+        // tax ID rejects the whole write that carries it, so the member is
+        // treated as having no usable VAT ID. A wrong two-letter prefix
+        // goes out verbatim; Stripe's own validation owns that rejection.
+        if (!preg_match('/^[A-Z][A-Z]/', $vat_number)) {
+            return null;
+        }
+
+        return [
+            'type'  => substr($vat_number, 0, 2) === 'GB' ? 'gb_vat' : 'eu_vat',
+            'value' => $vat_number,
+        ];
+    }
+
+    /**
+     * Reconcile a Stripe Customer's tax IDs to the single desired VAT ID.
+     *
+     * Stripe's customer update endpoint cannot set tax IDs inline, so tax IDs on
+     * an existing customer are managed through the customers/{id}/tax_ids
+     * sub-resource. Only the types this integration writes (eu_vat, gb_vat) are
+     * managed: a merchant-attached tax ID of any other type is invisible to the
+     * reconcile. This removes any managed tax ID that does not match $desired
+     * and adds $desired when it is absent. A null $desired removes every managed
+     * tax ID (e.g. the member is no longer a taxable business).
+     *
+     * @param  string                               $customer_id The Stripe Customer ID.
+     * @param  array{type:string,value:string}|null $desired     The VAT ID to keep, or null.
+     * @return void
+     * @throws MeprHttpException   If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
+     */
+    private function reconcile_customer_tax_ids(string $customer_id, ?array $desired): void
+    {
+        $response = (object) $this->send_stripe_request("customers/$customer_id/tax_ids", [], 'get');
+        $rows     = isset($response->data) && is_array($response->data) ? $response->data : [];
+
+        $already_present = false;
+
+        foreach ($rows as $row) {
+            $row       = (object) $row;
+            $row_id    = $row->id ?? '';
+            $row_type  = $row->type ?? '';
+            $row_value = $row->value ?? '';
+
+            if (!in_array($row_type, ['eu_vat', 'gb_vat'], true)) {
+                continue;
+            }
+
+            if ($desired !== null && $row_type === $desired['type'] && $row_value === $desired['value']) {
+                $already_present = true;
+                continue;
+            }
+
+            if ($row_id !== '') {
+                $this->send_stripe_request("customers/$customer_id/tax_ids/$row_id", [], 'delete');
+            }
+        }
+
+        if ($desired !== null && !$already_present) {
+            $this->send_stripe_request("customers/$customer_id/tax_ids", $desired);
+        }
     }
 
     /**
@@ -4046,77 +6421,40 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * @param MeprProduct $prd             The MemberPress product.
      * @param boolean     $initial_payment Whether the product is for an initial payment.
      *
-     * @return string                   The Stripe Product ID
-     * @throws MeprHttpException        If there was an HTTP error connecting to Stripe.
-     * @throws MeprRemoteException      If there was an invalid or error response from Stripe.
+     * @return string The Stripe Product ID
+     * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
      */
     public function get_product_id(MeprProduct $prd, $initial_payment = false)
     {
-        $product_id = $prd->get_stripe_product_id($this->get_meta_gateway_id());
+        // (1) Try the per-post-id meta key.
+        $product_id = $this->get_stored_product_id($prd, $initial_payment);
 
-        if ($initial_payment) {
-            $product_id = $prd->get_stripe_initial_payment_product_id($this->get_meta_gateway_id());
+        if (is_string($product_id) && strpos($product_id, 'prod_') === 0) {
+            return $product_id;
         }
 
-        if (!is_string($product_id) || strpos($product_id, 'prod_') !== 0) {
-            $product = $this->create_product($prd, $initial_payment);
+        // (2) With automatic tax off, migrate a row written under the pre-post-id
+        // key shape. With automatic tax on, the key encodes tax_behavior and
+        // tax_code, so a missing key must create a fresh Product rather than
+        // reuse one whose tax inputs are unknown.
+        if (!self::use_automatic_tax()) {
+            $legacy_key = $this->legacy_product_meta_key($initial_payment);
+            $product_id = get_post_meta($prd->ID, $legacy_key, true);
 
-            if ($initial_payment) {
-                $prd->set_stripe_initial_payment_product_id($this->get_meta_gateway_id(), $product->id);
-            } else {
-                $prd->set_stripe_product_id($this->get_meta_gateway_id(), $product->id);
+            if (is_string($product_id) && strpos($product_id, 'prod_') === 0) {
+                // Write the new key FIRST (transactional safety), then remove the legacy row.
+                $this->set_stored_product_id($prd, $product_id, $initial_payment);
+                delete_post_meta($prd->ID, $legacy_key);
+                return $product_id;
             }
-
-            $product_id = $product->id;
         }
 
-        return $product_id;
-    }
+        // (3) Neither key exists — create a fresh Stripe Product.
+        $product = $this->create_product($prd, $initial_payment);
+        $this->set_stored_product_id($prd, $product->id, $initial_payment);
 
-    /**
-     * Create a Stripe Plan
-     *
-     * @param  string           $product_id The Stripe Product ID.
-     * @param  MeprSubscription $sub        The MemberPress subscription.
-     * @param  string           $amount     The payment amount (excluding tax).
-     * @return stdClass                        The Stripe Plan data
-     * @throws MeprHttpException               If there was an HTTP error connecting to Stripe.
-     * @throws MeprRemoteException             If there was an invalid or error response from Stripe.
-     */
-    public function create_plan($product_id, MeprSubscription $sub, $amount)
-    {
-        $mepr_options = MeprOptions::fetch();
-
-        if ($sub->period_type === 'months') {
-            $interval = 'month';
-        } elseif ($sub->period_type === 'years') {
-            $interval = 'year';
-        } elseif ($sub->period_type === 'weeks') {
-            $interval = 'week';
-        }
-
-        $args = MeprHooks::apply_filters('mepr_stripe_create_plan_args', [
-            'amount'         => $amount,
-            'interval'       => $interval,
-            'interval_count' => $sub->period,
-            'currency'       => $mepr_options->currency_code,
-            'product'        => $product_id,
-        ], $sub);
-
-        // Prevent a Stripe error if the user is using the pre-1.6.0 method of setting the statement_descriptor.
-        if (array_key_exists('statement_descriptor', $args)) {
-            unset($args['statement_descriptor']);
-        }
-
-        // Prevent a Stripe error if the 'product' value is modified by hook.
-        if (!isset($args['product']) || is_array($args['product'])) {
-            $args['product'] = $product_id;
-        }
-
-        // Don't enclose this in try/catch ... we want any errors to bubble up.
-        $plan = (object) $this->send_stripe_request('plans', $args, 'post');
-
-        return $plan;
+        return $product->id;
     }
 
     /**
@@ -4131,24 +6469,31 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      */
     public function create_product(MeprProduct $prd, $initial_payment = false)
     {
+        $product_name = $prd->display_name();
+
         if ($initial_payment) {
-            $product_name = $prd->post_title . ' - Initial Payment';
-        } else {
-            $product_name = $prd->post_title;
+            // Translators: %s: the product name.
+            $product_name = sprintf(__('%s - Initial Payment', 'memberpress'), $product_name);
         }
 
-        $args = MeprHooks::apply_filters('mepr_stripe_create_product_args', [
+        $base_args = [
             'name' => $product_name,
             'type' => 'service',
-        ], $prd);
+        ];
 
-        // Prevent a Stripe error in the rare case that a membership has an empty title.
+        if (self::use_automatic_tax()) {
+            $tax_code = MeprStripeTaxIntegration::get_product_tax_code($prd->ID);
+            if ($tax_code !== '') {
+                $base_args['tax_code'] = $tax_code;
+            }
+        }
+
+        $args = MeprHooks::apply_filters('mepr_stripe_create_product_args', $base_args, $prd);
+
+        // Stripe requires a Product name, so a filter that empties or
+        // unsets it would abort the creation and the checkout riding it.
         if (empty($args['name'])) {
-            $args['name'] = sprintf(
-                // Translators: %d: product ID.
-                __('Product %d', 'memberpress'),
-                $prd->ID
-            );
+            $args['name'] = $product_name;
         }
 
         if (!array_key_exists('statement_descriptor', $args)) {
@@ -4165,173 +6510,262 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
-     * Get stripe price id
-     * If there is a plan id attached to product then use it, if not use price id instead
-     * If a price id doesn't exist, create one
+     * Get the Stripe Price ID for a product's current payment terms.
      *
-     * @param MeprSubscription $sub   The MemberPress subscription.
-     * @param MeprProduct      $prd   The MemberPress product.
-     * @param float            $price The price to get the Stripe price ID for.
+     * The single resolver for recurring and one-time products. Resolution
+     * is lazy on use: the current price key is read first; with automatic
+     * tax off, the released legacy keys (the recurring plan key and the
+     * one-time price key) are fixed up in place — the value is re-indexed
+     * under the current key and the legacy row deleted. Under automatic
+     * tax the legacy fix-up is skipped: the terms hash carries
+     * tax_behavior, so that namespace regenerates prices with explicit
+     * behavior instead of riding grandfathered objects, and legacy rows
+     * stay untouched for a return to legacy mode. When nothing resolves, a
+     * modern Price is created and stored under the current key.
      *
-     * @return string The Stripe price ID
+     * @param  float                 $amount         The payment amount (excluding tax).
+     * @param  MeprProduct           $prd            The MemberPress product.
+     * @param  MeprSubscription|null $sub            The subscription (null for one-time payments).
+     * @param  boolean               $force_one_time Force a one-time price for the amount even on a
+     *                                               recurring product (an order bump's first period).
+     * @return string The Stripe Price ID (grandfathered plan_ IDs included).
+     * @throws MeprGatewayException When the billing period type is unsupported.
      * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
      * @throws MeprRemoteException If there was an invalid or error response from Stripe.
      */
-    public function get_stripe_price_id($sub, MeprProduct $prd, $price)
+    public function get_stripe_price_id(float $amount, MeprProduct $prd, ?MeprSubscription $sub = null, bool $force_one_time = false): string
     {
-        $mepr_options = MeprOptions::fetch();
+        // Bill and key the price in the subscription's own currency; no subscription, or one
+        // without a currency, resolves to the site primary and keys exactly as released.
+        $primary_currency = strtoupper(MeprOptions::fetch()->currency_code);
+        $currency  = $sub instanceof MeprSubscription && !empty($sub->currency)
+            ? strtoupper($sub->currency)
+            : $primary_currency;
+        $converted = $this->to_zero_decimal_amount($amount, $currency);
+        $price_id  = $this->get_stored_price_id($prd, $converted, $force_one_time, $currency);
 
-        if ($prd->is_one_time_payment()) {
-            $meta_key = '_mepr_stripe_onetime_price_id_' .
-                  md5(serialize([
-                      'currency'       => $mepr_options->currency_code,
-                      'amount'         => $price,
-                      'payment_method' => $this->get_meta_gateway_id(),
-                  ]));
-            $price_id = get_post_meta(
-                $prd->ID,
-                $meta_key,
-                true
-            );
+        if ($price_id !== null) {
+            return $price_id;
+        }
 
-            if (!empty($price_id)) {
-                  return $price_id;
-            }
-        } else {
-            $plan_id = $this->get_stripe_plan_id($sub, $prd, $price);
+        if (!self::use_automatic_tax()) {
+            $legacy = $this->find_legacy_price_id($amount, $prd, $force_one_time, $currency);
 
-            if (! empty($plan_id)) {
-                return $plan_id;
-            }
+            if ($legacy !== null) {
+                list($legacy_key, $price_id) = $legacy;
 
-            $meta_key = '_mepr_stripe_subscription_price_id_' .
-                  md5(serialize([
-                      'currency'       => $mepr_options->currency_code,
-                      'amount'         => $price,
-                      'payment_method' => $this->get_meta_gateway_id(),
-                  ]));
-            $price_id = get_post_meta(
-                $prd->ID,
-                $meta_key,
-                true
-            );
+                // Write the current key first — never lose the id.
+                $this->set_stored_price_id($prd, $converted, $price_id, $force_one_time, $currency);
+                delete_post_meta($prd->ID, $legacy_key);
 
-            if (! empty($price_id)) {
                 return $price_id;
             }
         }
 
-        // Handle zero decimal currencies in Stripe.
-        $amount     = $this->to_zero_decimal_amount($price);
-        $product_id = $prd->ID;
+        $price = $this->create_price($amount, $prd, $sub, $force_one_time);
+        $this->set_stored_price_id($prd, $converted, $price->id, $force_one_time, $currency);
 
-        if ($prd->is_one_time_payment()) {
-            $args = MeprHooks::apply_filters('mepr_stripe_create_price_args', [
-                'product'     => $this->get_product_id($prd),
-                'unit_amount' => $amount,
-                'currency'    => $mepr_options->currency_code,
-            ], $sub);
+        return $price->id;
+    }
 
-            $price = (object) $this->send_stripe_request('prices', $args, 'post');
-            update_post_meta($product_id, $meta_key, $price->id);
+    /**
+     * Find a released legacy meta row holding a usable Stripe id for the
+     * given terms.
+     *
+     * Legacy hashes are byte-sensitive, so each key is checked with the
+     * exact data types its released writer hashed: the recurring plan key
+     * always hashed the zero-decimal amount string, while the one-time key
+     * hashed the raw amount as passed — a float at the casting call sites,
+     * the format_float STRING the base-price filter chain emitted for
+     * adjusted amounts (coupon-discounted, VAT-removed), or the product's
+     * raw price value on the session main-product path.
+     *
+     * @param  float       $amount         The payment amount (excluding tax).
+     * @param  MeprProduct $prd            The MemberPress product.
+     * @param  boolean     $force_one_time Whether to resolve the one-time legacy key
+     *                                     regardless of the product's own terms.
+     * @param  string|null $currency       ISO 4217 currency for the price (null = site primary).
+     * @return array|null The matched meta key and id pair, or null.
+     */
+    private function find_legacy_price_id(
+        float $amount,
+        MeprProduct $prd,
+        bool $force_one_time = false,
+        ?string $currency = null
+    ): ?array {
+        $keys = [];
 
-            return $price->id;
+        if ($force_one_time || $prd->is_one_time_payment()) {
+            $forms   = [$amount];
+            $forms[] = MeprUtils::format_float($amount);
+
+            if (is_numeric($prd->price) && (float) $prd->price === $amount && !in_array($prd->price, $forms, true)) {
+                $forms[] = $prd->price;
+            }
+
+            foreach ($forms as $form) {
+                $keys[] = '_mepr_stripe_onetime_price_id_' . md5(serialize([
+                    'currency'       => $this->hashed_currency($currency),
+                    'amount'         => $form,
+                    'payment_method' => $this->get_meta_gateway_id(),
+                ]));
+            }
+        } else {
+            $keys[] = $this->legacy_plan_id_meta_key($prd, (string) $this->to_zero_decimal_amount($amount, $currency), $currency);
         }
 
-        $interval = '';
+        foreach ($keys as $key) {
+            $value = get_post_meta($prd->ID, $key, true);
 
-        if ($sub->period_type === 'months') {
-            $interval = 'month';
-        } elseif ($sub->period_type === 'years') {
-            $interval = 'year';
-        } elseif ($sub->period_type === 'weeks') {
-            $interval = 'week';
+            if ($this->is_stripe_price_id($value)) {
+                return [$key, $value];
+            }
         }
 
-        $args = MeprHooks::apply_filters('mepr_stripe_create_price_args', [
-            'product'     => $this->get_product_id($prd),
-            'unit_amount' => $amount,
-            'currency'    => $mepr_options->currency_code,
-            'recurring'   => [
-                'interval' => $interval,
-            ],
-        ], $sub);
+        return null;
+    }
+
+    /**
+     * Create a Stripe Price for a product's payment terms.
+     *
+     * Recurring terms carry the full recurring block (interval and
+     * interval_count). Under automatic tax the price is created with an
+     * explicit tax_behavior matching the mepr calc type — applied after
+     * the filters, which never see it. Recurring creations first pass the
+     * deprecated mepr_stripe_create_plan_args filter through a
+     * plans-shaped projection so legacy listeners keep their exact
+     * semantics.
+     *
+     * @param  float                 $amount         The payment amount (excluding tax).
+     * @param  MeprProduct           $prd            The MemberPress product.
+     * @param  MeprSubscription|null $sub            The subscription (null for one-time payments).
+     * @param  boolean               $force_one_time Force a one-time price (no recurring block) even
+     *                                               on a recurring product.
+     * @return stdClass The Stripe Price data.
+     * @throws MeprGatewayException When the billing period type is unsupported.
+     * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
+     *
+     * phpcs:ignore Squiz.Commenting.FunctionCommentThrowTag.WrongNumber -- send_stripe_request() propagates the HTTP and remote exceptions.
+     */
+    private function create_price(float $amount, MeprProduct $prd, ?MeprSubscription $sub, bool $force_one_time = false): stdClass
+    {
+        $mepr_options = MeprOptions::fetch();
+        $product_id   = $this->get_product_id($prd);
+
+        $currency = $sub instanceof MeprSubscription && !empty($sub->currency)
+            ? strtolower($sub->currency)
+            : strtolower($mepr_options->currency_code);
+
+        $args = [
+            'product'     => $product_id,
+            'unit_amount' => $this->to_zero_decimal_amount($amount, $currency),
+            'currency'    => $currency,
+        ];
+
+        if (!$force_one_time && !$prd->is_one_time_payment()) {
+            $terms = $sub instanceof MeprSubscription ? $sub : $prd;
+
+            if ($terms->period_type === 'months') {
+                $interval = 'month';
+            } elseif ($terms->period_type === 'years') {
+                $interval = 'year';
+            } elseif ($terms->period_type === 'weeks') {
+                $interval = 'week';
+            } else {
+                // Translators: %s: the product's billing period type.
+                throw new MeprGatewayException(wp_kses(sprintf(__('Unsupported billing period type: %s', 'memberpress'), $terms->period_type), []));
+            }
+
+            $args['recurring'] = [
+                'interval'       => $interval,
+                'interval_count' => (int) $terms->period,
+            ];
+
+            $args = $this->apply_deprecated_create_plan_args($args, $sub);
+        }
+
+        $args = MeprHooks::apply_filters('mepr_stripe_create_price_args', $args, $prd, $amount, $sub);
 
         // Prevent a Stripe error if the 'product' value is modified by hook.
         if (!isset($args['product']) || is_array($args['product'])) {
             $args['product'] = $product_id;
         }
 
-        $price = (object) $this->send_stripe_request('prices', $args, 'post');
-        update_post_meta($product_id, $meta_key, $price->id);
+        if (self::use_automatic_tax()) {
+            $args['tax_behavior'] = $mepr_options->attr('tax_calc_type') === 'inclusive' ? 'inclusive' : 'exclusive';
+        }
 
-        return $price->id;
+        return (object) $this->send_stripe_request('prices', $args, 'post');
     }
 
     /**
-     * Get the Stripe Price ID for a one-time payment for the given product and amount
+     * Pass a price-creation request through the deprecated
+     * mepr_stripe_create_plan_args filter.
      *
-     * If the Stripe Price does not exist for the given product and amount, one will be created.
+     * Legacy listeners receive the plans-shaped projection they always did
+     * (amount, interval, interval_count) and their edits are translated
+     * back onto the prices shape; unknown keys pass through unchanged.
+     * The exceptions: statement_descriptor, which the plans path always
+     * stripped, and the plans-only parameters with no prices equivalent
+     * (a custom id, trial_period_days), which /prices would reject as
+     * unknown. Trials live on the subscription, never the price.
      *
-     * @param  MeprProduct $prd    The MemberPress product.
-     * @param  float       $amount The amount to charge.
-     * @return string                      The Stripe Price ID
-     * @throws MeprHttpException           If there was an HTTP error connecting to Stripe.
-     * @throws MeprRemoteException         If there was an invalid or error response from Stripe.
+     * @param  array                 $args The prices-shaped creation args.
+     * @param  MeprSubscription|null $sub  The subscription.
+     * @return array
      */
-    public function get_one_time_price_id(MeprProduct $prd, $amount)
+    private function apply_deprecated_create_plan_args(array $args, ?MeprSubscription $sub): array
     {
-        $mepr_options = MeprOptions::fetch();
+        if (!has_filter('mepr_stripe_create_plan_args')) {
+            return $args;
+        }
 
-        $terms = [
-            'currency'       => $mepr_options->currency_code,
-            'amount'         => $amount,
-            'payment_method' => $this->get_meta_gateway_id(),
+        $plans_args = [
+            'amount'         => $args['unit_amount'],
+            'interval'       => $args['recurring']['interval'],
+            'interval_count' => $args['recurring']['interval_count'],
+            'currency'       => $args['currency'],
+            'product'        => $args['product'],
         ];
 
-        $meta_key = sprintf('_mepr_stripe_onetime_price_id_%s', md5(serialize($terms)));
-        $price_id = get_post_meta($prd->ID, $meta_key, true);
+        $plans_args = apply_filters_deprecated(
+            'mepr_stripe_create_plan_args',
+            [$plans_args, $sub],
+            '1.12.18',
+            'mepr_stripe_create_price_args'
+        );
 
-        if (!is_string($price_id) || strpos($price_id, 'price_') !== 0) {
-            $args = MeprHooks::apply_filters('mepr_stripe_create_price_args', [
-                'product'     => $this->get_product_id($prd),
-                'unit_amount' => $this->to_zero_decimal_amount($amount),
-                'currency'    => $mepr_options->currency_code,
-            ], $prd, $amount);
-
-            $price = (object) $this->send_stripe_request('prices', $args, 'post');
-
-            update_post_meta($prd->ID, $meta_key, $price->id);
-            $price_id = $price->id;
+        if (!is_array($plans_args)) {
+            return $args;
         }
 
-        return $price_id;
+        unset($plans_args['statement_descriptor'], $plans_args['id'], $plans_args['trial_period_days']);
+
+        $args['unit_amount']                 = $plans_args['amount'] ?? $args['unit_amount'];
+        $args['currency']                    = $plans_args['currency'] ?? $args['currency'];
+        $args['product']                     = $plans_args['product'] ?? $args['product'];
+        $args['recurring']['interval']       = $plans_args['interval'] ?? $args['recurring']['interval'];
+        $args['recurring']['interval_count'] = $plans_args['interval_count'] ?? $args['recurring']['interval_count'];
+
+        unset($plans_args['amount'], $plans_args['interval'], $plans_args['interval_count'], $plans_args['currency'], $plans_args['product']);
+
+        return array_merge($args, $plans_args);
     }
 
     /**
-     * Get the Stripe Plan ID
+     * Whether a stored value is a usable Stripe price identifier.
      *
-     * If the Stripe Plan does not exist for the given subscription, one will be created.
+     * Both id families are accepted — plans and prices are one Stripe
+     * object exposed under two prefixes. Anything else is treated as
+     * missing, so malformed rows never reach Stripe.
      *
-     * @param  MeprSubscription $sub    The MemberPress subscription.
-     * @param  MeprProduct      $prd    The MemberPress product.
-     * @param  float            $amount The plan amount.
-     * @return string                      The Stripe Plan ID
-     * @throws MeprHttpException           If there was an HTTP error connecting to Stripe.
-     * @throws MeprRemoteException         If there was an invalid or error response from Stripe.
+     * @param  mixed $value The stored value.
+     * @return boolean
      */
-    public function get_stripe_plan_id(MeprSubscription $sub, MeprProduct $prd, $amount)
+    private function is_stripe_price_id($value): bool
     {
-        $amount  = $this->to_zero_decimal_amount($amount);
-        $plan_id = $prd->get_stripe_plan_id($this->get_meta_gateway_id(), $amount);
-
-        if (!is_string($plan_id) || strpos($plan_id, 'plan_') !== 0) {
-            $plan = $this->create_plan($this->get_product_id($prd), $sub, $amount);
-            $prd->set_stripe_plan_id($this->get_meta_gateway_id(), $amount, $plan->id);
-            $plan_id = $plan->id;
-        }
-
-        return $plan_id;
+        return is_string($value) && (strpos($value, 'price_') === 0 || strpos($value, 'plan_') === 0);
     }
 
     /**
@@ -4341,11 +6775,12 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * @param  string           $discount_amount The coupon discount amount.
      * @param  boolean          $onetime         Whether the coupon is for a one-time payment.
      * @param  MeprProduct|null $product         The product the coupon is for.
+     * @param  string|null      $currency        ISO 4217 currency for amount_off (null = primary / legacy).
      * @return stdClass The Stripe Coupon data
      * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
      * @throws MeprRemoteException If there was an invalid or error response from Stripe.
      */
-    public function create_coupon(MeprCoupon $cpn, $discount_amount, $onetime, $product = null)
+    public function create_coupon(MeprCoupon $cpn, $discount_amount, $onetime, $product = null, $currency = null)
     {
         $args = MeprHooks::apply_filters('mepr_stripe_create_coupon_args', [
             'name'     => substr($cpn->post_title, 0, 40),
@@ -4353,6 +6788,10 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         ], $cpn);
 
         $mepr_options = MeprOptions::fetch();
+        // The amount_off value must match the plan currency (lowercase ISO); percent_off is currency-agnostic.
+        $coupon_currency = !empty($currency)
+            ? strtolower($currency)
+            : strtolower($mepr_options->currency_code ?: 'usd');
 
         if ($onetime) {
             $args['duration'] = 'once';
@@ -4364,7 +6803,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             } else {
                 $args = array_merge([
                     'amount_off' => $discount_amount,
-                    'currency'   => $mepr_options->currency_code,
+                    'currency'   => $coupon_currency,
                 ], $args);
             }
         } else {
@@ -4375,7 +6814,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             } else {
                 $args = array_merge([
                     'amount_off' => $discount_amount,
-                    'currency'   => $mepr_options->currency_code,
+                    'currency'   => $coupon_currency,
                 ], $args);
             }
         }
@@ -4392,17 +6831,18 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * @param  string           $discount_amount The coupon discount amount.
      * @param  boolean          $onetime         Whether the coupon is for a one-time payment.
      * @param  MeprProduct|null $product         The product the coupon is for.
+     * @param  string|null      $currency        ISO 4217 currency for amount_off (null = primary / legacy).
      * @return string The Stripe Coupon ID
      * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
      * @throws MeprRemoteException If there was an invalid or error response from Stripe.
      */
-    public function get_coupon_id(MeprCoupon $cpn, $discount_amount, $onetime = false, $product = null)
+    public function get_coupon_id(MeprCoupon $cpn, $discount_amount, $onetime = false, $product = null, $currency = null)
     {
-        $coupon_id = $cpn->get_stripe_coupon_id($this->get_meta_gateway_id(), $discount_amount, $onetime, $product);
+        $coupon_id = $cpn->get_stripe_coupon_id($this->get_meta_gateway_id(), $discount_amount, $onetime, $product, $currency);
 
         if (!is_string($coupon_id) || $coupon_id === '') {
-            $coupon = $this->create_coupon($cpn, $discount_amount, $onetime, $product);
-            $cpn->set_stripe_coupon_id($this->get_meta_gateway_id(), $discount_amount, $coupon->id, $onetime, $product);
+            $coupon = $this->create_coupon($cpn, $discount_amount, $onetime, $product, $currency);
+            $cpn->set_stripe_coupon_id($this->get_meta_gateway_id(), $discount_amount, $coupon->id, $onetime, $product, $currency);
             $coupon_id = $coupon->id;
         }
 
@@ -4429,32 +6869,71 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
-     * Create a Stripe Subscription
+     * Create a Stripe Subscription.
      *
-     * @param MeprTransaction  $txn                The MemberPress transaction.
-     * @param MeprSubscription $sub                The MemberPress subscription.
-     * @param MeprProduct      $prd                The MemberPress product.
-     * @param string           $customer_id        The Stripe Customer ID.
-     * @param string           $payment_method_id  The Stripe PaymentMethod ID to use for payment or setup.
-     * @param boolean          $default_incomplete Whether the subscription should default to incomplete status.
-     * @param integer          $trial_days         The number of trial days to set on the subscription.
+     * @param MeprTransaction  $txn                   The MemberPress transaction.
+     * @param MeprSubscription $sub                   The MemberPress subscription.
+     * @param MeprProduct      $prd                   The MemberPress product.
+     * @param string           $customer_id           The Stripe Customer ID.
+     * @param string           $payment_method_id     The Stripe PaymentMethod ID to use for payment or setup.
+     * @param boolean          $default_incomplete    Whether the subscription should default to incomplete status.
+     * @param integer          $trial_days            The number of trial days to set on the subscription.
+     * @param float|null       $min_payment           The smallest payment the order requires, order bumps included.
+     * @param float|null       $max_payment           The largest payment the order requires, order bumps included.
+     * @param string|false     $idempotency_key       Stripe Idempotency-Key for the subscriptions POST, or false to omit.
+     * @param boolean          $first_invoice_charges Whether the subscription's first invoice charges money, true by
+     *                                                default. The fee percent and the fee metadata are stamped only
+     *                                                when it does.
      *
-     * @return stdClass                                The Stripe Subscription data
-     * @throws MeprHttpException                       If there was an HTTP error connecting to Stripe.
-     * @throws MeprRemoteException                     If there was an invalid or error response from Stripe.
+     * @return stdClass The Stripe Subscription data.
+     * @throws MeprGatewayException When the billing period type is unsupported.
+     * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
+     * @throws MeprRemoteException If there was an invalid or error response from Stripe.
      */
-    public function create_subscription(MeprTransaction $txn, MeprSubscription $sub, MeprProduct $prd, $customer_id, $payment_method_id = null, $default_incomplete = true, $trial_days = 0)
-    {
+    public function create_subscription(
+        MeprTransaction $txn,
+        MeprSubscription $sub,
+        MeprProduct $prd,
+        $customer_id,
+        $payment_method_id = null,
+        $default_incomplete = true,
+        $trial_days = 0,
+        ?float $min_payment = null,
+        ?float $max_payment = null,
+        $idempotency_key = false,
+        bool $first_invoice_charges = true
+    ) {
         $mepr_options = MeprOptions::fetch();
 
-        $price = MeprHooks::apply_filters('mepr_stripe_product_base_price', $prd->price, $prd, $txn->user(), $sub);
+        // Bill the plan in the subscription's own currency (the cart records it; empty = primary, so
+        // legacy subscriptions are unchanged). Per-currency price = the configured override or an
+        // auto-conversion of the base price, via the same resolver the cart uses everywhere.
+        $primary_currency = strtoupper($mepr_options->currency_code ?: 'USD');
+        $sub_currency     = !empty($sub->currency) ? strtoupper($sub->currency) : $primary_currency;
+        $base_price       = $sub_currency !== $primary_currency
+            ? MeprCurrencyService::get_product_price($prd->ID, $sub_currency)
+            : $prd->price;
+
+        $price = MeprHooks::apply_filters('mepr_stripe_product_base_price', $base_price, $prd, $txn->user(), $sub);
         $price = MeprUtils::maybe_round_to_minimum_amount($price);
 
         $coupon = $sub->coupon();
 
         if ($coupon instanceof MeprCoupon) {
-            $discounted_amount = $coupon->apply_discount($price, false, $prd);
-            $minimum_amount    = MeprUtils::get_minimum_amount();
+            // Fixed-amount coupons are stored in primary; apply in primary then convert back so we
+            // don't subtract USD dollars from an AED price (same idea as compute_line_discount).
+            if ($coupon->get_discount_type($prd) !== 'percent' && $sub_currency !== $primary_currency) {
+                $primary_price     = MeprExchangeRateService::convert($price, $sub_currency, $primary_currency);
+                $discounted_amount = MeprExchangeRateService::convert(
+                    (float) $coupon->apply_discount($primary_price, false, $prd),
+                    $primary_currency,
+                    $sub_currency
+                );
+            } else {
+                $discounted_amount = $coupon->apply_discount($price, false, $prd);
+            }
+
+            $minimum_amount = MeprUtils::get_minimum_amount();
 
             // If the coupon brings the subscription amount below the minimum charge amount, set the subscription amount to
             // the minimum charge amount and don't use a Stripe coupon.
@@ -4464,9 +6943,9 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             }
         }
 
-        $item = ['plan' => $this->get_stripe_plan_id($sub, $prd, $price)];
+        $item = ['price' => $this->get_stripe_price_id((float) $price, $prd, $sub)];
 
-        if (get_option('mepr_calculate_taxes') && $txn->tax_rate > 0 && $txn->tax_amount > 0) {
+        if (!self::use_automatic_tax() && get_option('mepr_calculate_taxes') && $txn->tax_rate > 0 && $txn->tax_amount > 0) {
             $item = array_merge($item, [
                 'tax_rates' => [$this->get_stripe_tax_rate_id($txn->tax_desc, $txn->tax_rate, $prd, $mepr_options->attr('tax_calc_type') === 'inclusive')],
             ]);
@@ -4476,7 +6955,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             'customer'         => $customer_id,
             'items'            => [$item],
             'payment_settings' => [
-                'payment_method_types'        => $this->get_subscription_payment_method_types(),
+                'payment_method_types'        => $this->get_subscription_payment_method_types($min_payment, $max_payment, $sub_currency),
                 'save_default_payment_method' => 'on_subscription',
             ],
             'expand'           => [
@@ -4511,22 +6990,51 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         }
 
         if ($coupon instanceof MeprCoupon) {
-            $discount_amount = $this->get_coupon_discount_amount($coupon, $prd);
+            // Pass plan currency only when the sub recorded one (cart); legacy empty → primary cache keys.
+            $coupon_currency = !empty($sub->currency) ? $sub_currency : null;
+            $discount_amount = $this->get_coupon_discount_amount($coupon, $prd, $coupon_currency);
 
             if ($discount_amount > 0) {
-                $args = array_merge(['coupon' => $this->get_coupon_id($coupon, $discount_amount, false, $prd)], $args);
+                $args = array_merge(['coupon' => $this->get_coupon_id($coupon, $discount_amount, false, $prd, $coupon_currency)], $args);
             }
+        }
+
+        if (self::use_automatic_tax()) {
+            $args['automatic_tax'] = ['enabled' => 'true'];
         }
 
         $args = MeprHooks::apply_filters('mepr_stripe_subscription_args', $args, $txn, $sub);
 
-        $args = $this->add_application_fee_percentage($args);
+        // Site E — on-site subscription path. application_fee_percent drives the
+        // cycle-1 fee; cycle-2+ is set fresh by the invoice.created webhook
+        // regardless. The caller states whether cycle 1 charges: the Elements
+        // registration page queues pending invoice_items (paid-trial
+        // trial_total, order-bump charges, or the first period when bumps
+        // exist) that fold into the first invoice and make it positive even
+        // on a "free trial." The cart and create_sub() run the first cycle as
+        // a Stripe trial: the membership's own trial (a pure free trial
+        // among them, which the SetupIntent webhook hands to create_sub())
+        // or a first period already paid separately. Their first invoice is
+        // $0, so fetching and stamping a fee there would be wasted.
+        if ($first_invoice_charges) {
+            $fee         = $this->fee_service()->fetch_fee($this->id);
+            $fee_percent = $fee['percent'];
+            if ($fee_percent > 0) {
+                $args['application_fee_percent'] = $fee_percent;
+                $args                            = self::merge_fee_metadata($args, $fee['metadata']);
+            }
+        }
 
         $this->email_status("create_subscription: \n" . MeprUtils::object_to_string($txn) . "\n", $this->settings->debug);
 
-        $subscription = (object) $this->send_stripe_request('subscriptions', $args, 'post');
-
-        $this->maybe_record_sub_application_fee_meta($args, $sub);
+        $subscription = (object) $this->send_stripe_request(
+            'subscriptions',
+            $args,
+            'post',
+            'https://api.stripe.com/v1/',
+            true,
+            $idempotency_key
+        );
 
         return $subscription;
     }
@@ -4534,19 +7042,33 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     /**
      * Get the discount amount for the given coupon
      *
-     * @param  MeprCoupon  $coupon  The coupon being used.
-     * @param  MeprProduct $product The membership being purchased.
+     * @param  MeprCoupon  $coupon   The coupon being used.
+     * @param  MeprProduct $product  The membership being purchased.
+     * @param  string|null $currency ISO 4217 plan currency for fixed amount_off (null = primary / legacy).
      * @return string|integer           The formatted discount amount or 0 if no discount
      */
-    public function get_coupon_discount_amount(MeprCoupon $coupon, MeprProduct $product)
+    public function get_coupon_discount_amount(MeprCoupon $coupon, MeprProduct $product, $currency = null)
     {
-        $discount_amount = $coupon->get_discount_amount($product);
+        $mepr_options     = MeprOptions::fetch();
+        $primary_currency = strtoupper($mepr_options->currency_code ?: 'USD');
+        $plan_currency    = !empty($currency) ? strtoupper($currency) : $primary_currency;
+        $discount_amount  = $coupon->get_discount_amount($product);
 
         if ($discount_amount > 0) {
             if ($coupon->get_discount_type($product) === 'percent') {
                 $discount_amount = MeprUtils::format_float($discount_amount);
             } else {
-                $discount_amount = $this->to_zero_decimal_amount($discount_amount);
+                // Fixed amounts are stored in primary; convert before zero-decimal for the plan currency.
+                if ($plan_currency !== $primary_currency) {
+                    $discount_amount = MeprExchangeRateService::convert(
+                        (float) $discount_amount,
+                        $primary_currency,
+                        $plan_currency
+                    );
+                }
+
+                // The coupon meta-key hash is byte-sensitive to the historical string form.
+                $discount_amount = (string) $this->to_zero_decimal_amount($discount_amount, $plan_currency);
             }
 
             if ($discount_amount > 0) {
@@ -4650,19 +7172,25 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     /**
      * Is the currency a zero-decimal currency?
      *
-     * 'HUF' is a special case for Stripe - it's a zero-decimal currency that must be multiplied by 100.
+     * Delegates to MeprCurrencyService::is_zero_decimal() which has the authoritative
+     * Stripe-aligned list (HUF excluded -- treated as 2-decimal since 2024).
      *
+     * @param  string|null $currency ISO 4217 currency code. Null assumes the site primary.
      * @return boolean
      */
-    public static function is_zero_decimal_currency()
+    public static function is_zero_decimal_currency(?string $currency = null): bool
     {
-        $mepr_options = MeprOptions::fetch();
+        if ($currency === null) {
+            _doing_it_wrong(
+                __METHOD__,
+                'Pass the currency being tested; omitting it assumes the site primary currency.',
+                '1.12.18'
+            );
 
-        if ($mepr_options->currency_code === 'HUF') {
-            return false;
+            $currency = MeprOptions::fetch()->currency_code;
         }
 
-        return MeprUtils::is_zero_decimal_currency();
+        return MeprCurrencyService::is_zero_decimal($currency);
     }
 
     /**
@@ -4734,113 +7262,90 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
-     * Add application fee percentage to the arguments
+     * Returns the lazily-instantiated MeprStripeFeeService.
      *
-     * @param  array $args The arguments to add the application fee percentage to.
-     * @return array The arguments with the application fee percentage added
+     * The service is the single source of truth for the per-signup application
+     * fee percent. It holds no per-call state and the underlying transient
+     * cache is shared across instances, so a single static instance is fine.
+     *
+     * @return MeprStripeFeeService
      */
-    private function add_application_fee_percentage($args)
+    protected function fee_service(): MeprStripeFeeService
     {
-        $percentage = $this->get_application_fee_percentage();
+        static $service = null;
 
-        if ($percentage > 0) {
-            $args['application_fee_percent'] = $percentage;
+        if (null === $service) {
+            $service = new MeprStripeFeeService();
+        }
+
+        return $service;
+    }
+
+    /**
+     * Merges the fee metadata relayed from /fee into a Stripe request's metadata.
+     *
+     * The set is written on the object the fee is taken from: the top-level
+     * metadata of a PaymentIntent or Subscription request, or the named
+     * subscription_data / payment_intent_data branch of a Checkout Session.
+     * It only extends a metadata array that already exists and never creates
+     * one. A key the gateway already wrote keeps its value, and entries are
+     * added only while the object stays within Stripe's 50-key limit.
+     *
+     * @param array                 $args         The Stripe request body.
+     * @param array<string, string> $fee_metadata The relayed fee metadata.
+     * @param string|null           $branch       The nested branch holding the metadata, or null for the top level.
+     *
+     * @return array
+     */
+    private static function merge_fee_metadata(array $args, array $fee_metadata, ?string $branch = null): array
+    {
+        if (empty($fee_metadata)) {
+            return $args;
+        }
+
+        if (null === $branch) {
+            if (is_array($args['metadata'] ?? null)) {
+                $args['metadata'] = self::add_fee_metadata($args['metadata'], $fee_metadata);
+            }
+        } elseif (is_array($args[$branch]['metadata'] ?? null)) {
+            $args[$branch]['metadata'] = self::add_fee_metadata($args[$branch]['metadata'], $fee_metadata);
         }
 
         return $args;
     }
 
     /**
-     * Add application fee amount to the arguments
+     * Adds relayed fee metadata to a Stripe metadata array.
      *
-     * @param  array $args The arguments to add the application fee amount to.
-     * @return array The arguments with the application fee amount added
+     * Keys already present keep their values, and entries are added in the
+     * server's order until the array holds STRIPE_METADATA_MAX_KEYS keys.
+     *
+     * @param array                 $metadata     The existing Stripe metadata.
+     * @param array<string, string> $fee_metadata The relayed fee metadata.
+     *
+     * @return array
      */
-    private function add_application_fee_amount($args)
+    private static function add_fee_metadata(array $metadata, array $fee_metadata): array
     {
-        $percentage = $this->get_application_fee_percentage();
+        foreach ($fee_metadata as $key => $value) {
+            if (count($metadata) >= self::STRIPE_METADATA_MAX_KEYS) {
+                break;
+            }
 
-        if ($percentage > 0) {
-            $amount          = $args['amount'];
-            $application_fee = $amount * ( $percentage / 100 );
-            $application_fee = floor($application_fee);
-            if (! empty($application_fee)) {
-                $args['application_fee_amount'] = intval($application_fee);
+            if (!array_key_exists($key, $metadata)) {
+                $metadata[$key] = $value;
             }
         }
 
-        return $args;
-    }
-
-    /**
-     * Get the application fee percentage (DRM + edition from config); country check may zero it.
-     *
-     * @return float The application fee percentage
-     */
-    private function get_application_fee_percentage()
-    {
-        $application_fee_percentage = MeprDrmHelper::get_total_application_fee_percentage();
-
-        // Check if current gateway's account country disallows fees.
-        if ($application_fee_percentage > 0) {
-            $account_country = self::get_account_country($this->id);
-            if ($account_country !== false && !MeprDrmHelper::is_country_unlockable_by_fee($account_country)) {
-                $application_fee_percentage = 0.0;
-            }
-        }
-
-        return round($application_fee_percentage, 2);
-    }
-
-    /**
-     * Maybe record subscription application fee meta
-     *
-     * @param  array            $args The arguments to record the application fee meta for.
-     * @param  MeprSubscription $sub  The subscription to record the application fee meta for.
-     * @return void
-     */
-    public function maybe_record_sub_application_fee_meta($args, $sub)
-    {
-        if (!$sub instanceof MeprSubscription) {
-            return;
-        }
-
-        if (isset($args['application_fee_percent'])) {
-            if (isset($args['application_fee_version'])) {
-                $application_fee_version = $args['application_fee_version'];
-            } elseif (class_exists('MeprDrmHelper')) {
-                $application_fee_version = MeprDrmHelper::get_drm_app_fee_version();
-            } else {
-                $application_fee_version = 0;
-            }
-
-            $sub->update_meta('application_fee_percent', $args['application_fee_percent']);
-            $sub->update_meta('application_fee_version', $application_fee_version);
-        }
-    }
-
-    /**
-     * Maybe record transaction application fee meta
-     *
-     * @param  array           $args The arguments to record the application fee meta for.
-     * @param  MeprTransaction $txn  The transaction to record the application fee meta for.
-     * @return void
-     */
-    private function maybe_record_txn_application_fee_meta($args, $txn)
-    {
-        if (!$txn instanceof MeprTransaction) {
-            return;
-        }
-
-        if (isset($args['application_fee_amount'])) {
-            $txn->update_meta('application_fee_amount', $args['application_fee_amount']);
-            $txn->update_meta('application_fee_percent', $this->get_application_fee_percentage());
-            $txn->update_meta('application_fee_version', class_exists('MeprDrmHelper') ? MeprDrmHelper::get_drm_app_fee_version() : 0);
-        }
+        return $metadata;
     }
 
     /**
      * Build an invoice item
+     *
+     * The transaction ID in the metadata keys the resulting invoice line back
+     * to its component transaction when the webhook records the payment from
+     * the invoice's own per-line amounts.
      *
      * @param  float           $amount      The amount to build the invoice item for.
      * @param  MeprTransaction $txn         The transaction object.
@@ -4856,24 +7361,34 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         $args = [
             'customer'     => $customer_id,
-            'amount'       => $this->to_zero_decimal_amount($amount),
-            'currency'     => $mepr_options->currency_code,
-            'description'  => $prd->post_title,
+            'description'  => $prd->display_name(),
             'metadata'     => [
-                'platform'   => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
-                'site_url'   => get_site_url(),
-                'ip_address' => MeprAntiCardTestingCtrl::get_ip(),
+                'platform'       => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
+                'site_url'       => get_site_url(),
+                'ip_address'     => MeprAntiCardTestingCtrl::get_ip(),
+                'transaction_id' => $txn->id,
             ],
             'discountable' => 'false',
         ];
 
-        if (get_option('mepr_calculate_taxes') && $txn->tax_rate > 0 && $txn->tax_amount > 0) {
-            $args['tax_rates'] = [$this->get_stripe_tax_rate_id($txn->tax_desc, $txn->tax_rate, $prd, $mepr_options->attr('tax_calc_type') === 'inclusive')];
-        }
+        if (self::use_automatic_tax()) {
+            // The line bills through the tax-coded Stripe Product with an
+            // explicit behavior, so the charged line shares the tax inputs
+            // the invoice-preview quote priced with; a bare amount would
+            // tax under the account's dashboard defaults instead.
+            $args['price_data'] = [
+                'currency'     => $mepr_options->currency_code,
+                'product'      => $this->get_product_id($prd),
+                'unit_amount'  => $this->to_zero_decimal_amount($amount, $mepr_options->currency_code),
+                'tax_behavior' => $mepr_options->attr('tax_calc_type') === 'inclusive' ? 'inclusive' : 'exclusive',
+            ];
+        } else {
+            $args['amount']   = $this->to_zero_decimal_amount($amount, $mepr_options->currency_code);
+            $args['currency'] = $mepr_options->currency_code;
 
-        if (empty($args['description'])) {
-            // Translators: %d: product ID.
-            $args['description'] = sprintf(__('Product %d', 'memberpress'), $prd->ID);
+            if (get_option('mepr_calculate_taxes') && $txn->tax_rate > 0 && $txn->tax_amount > 0) {
+                $args['tax_rates'] = [$this->get_stripe_tax_rate_id($txn->tax_desc, $txn->tax_rate, $prd, $mepr_options->attr('tax_calc_type') === 'inclusive')];
+            }
         }
 
         return $args;
@@ -4896,12 +7411,16 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $calculate_taxes = (bool) get_option('mepr_calculate_taxes');
         $tax_inclusive   = $mepr_options->attr('tax_calc_type') === 'inclusive';
 
+        // The per-line tax recording maps each session line back to its
+        // transaction by this id; without it the line can't be attributed and
+        // copying falls back to a local derivation.
         $line_item = [
             'price'    => $price,
             'quantity' => 1,
+            'metadata' => ['transaction_id' => (string) $txn->id],
         ];
 
-        if ($calculate_taxes && $txn->tax_rate > 0 && $txn->tax_amount > 0) {
+        if (!self::use_automatic_tax() && $calculate_taxes && $txn->tax_rate > 0 && $txn->tax_amount > 0) {
             $line_item = array_merge($line_item, [
                 'tax_rates' => [$this->get_stripe_tax_rate_id($txn->tax_desc, $txn->tax_rate, $prd, $tax_inclusive)],
             ]);
@@ -4968,6 +7487,383 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
+     * Derive a subscription payment's transaction tax fields from the
+     * invoice that charged it.
+     *
+     * The invoice records what Stripe actually charged, so the transaction
+     * copies it instead of re-deriving the split from a fresh rate lookup —
+     * which costs a webhook-time API call and can disagree with the invoice
+     * after an address or rate change, a lookup failure, or a deactivated
+     * integration. A reverse-charged invoice carries the would-be rate on
+     * its zero-amount tax lines (tax_rate expanded), so the B2B
+     * reverse-charge bookkeeping derives from the same lines the pricing
+     * preview reads.
+     *
+     * Returns null when automatic tax is off — legacy tax rates are pinned
+     * by MemberPress itself, so the derived fields already match the invoice;
+     * only automatic tax charges amounts MemberPress didn't compute — or when
+     * a taxed invoice lacks the expanded rate data needed for full fidelity,
+     * leaving set_gross() to derive the fields instead.
+     *
+     * @param  stdClass $invoice The invoice with total_tax_amounts.tax_rate expanded.
+     * @return array|null
+     */
+    private function invoice_amount_breakdown(stdClass $invoice): ?array
+    {
+        if (!self::use_automatic_tax() || !isset($invoice->total)) {
+            return null;
+        }
+
+        $divisor = self::is_zero_decimal_currency(MeprOptions::fetch()->currency_code) ? 1 : 100;
+
+        return $this->charged_amount_breakdown(
+            (float) $invoice->total / $divisor,
+            (float) ($invoice->tax ?? 0) / $divisor,
+            is_array($invoice->total_tax_amounts ?? null) ? $invoice->total_tax_amounts : []
+        );
+    }
+
+    /**
+     * Derive a transaction's tax fields from a charged total, its tax, and
+     * the tax lines that produced it.
+     *
+     * The shared derivation behind invoice- and Checkout-session-backed
+     * recording: a taxed charge splits into net + tax with the rate and
+     * labels from the parsed lines; a reverse-charged one books the would-be
+     * rate, with the stripped VAT in the tax_reversal_amount fields only
+     * under net-price removal; an untaxed one zeroes the tax fields.
+     * Returns null when a taxed charge has no parseable rate, leaving
+     * set_gross() to derive the fields instead.
+     *
+     * @param  float $total     The charged total.
+     * @param  float $tax       The charged tax.
+     * @param  array $tax_lines The tax lines in invoice `total_tax_amounts` shape.
+     * @return array|null
+     */
+    private function charged_amount_breakdown(float $total, float $tax, array $tax_lines): ?array
+    {
+        $fields = MeprStripeTaxIntegration::line_tax_fields(
+            MeprStripeTaxIntegration::reshape_invoice_tax_rows($tax_lines),
+            $total
+        );
+
+        if ($tax > 0 && (float) $fields['rate'] === 0.0) {
+            return null;
+        }
+
+        return [
+            'amount'              => round($total - $tax, 2),
+            'total'               => $total,
+            'tax_amount'          => $tax,
+            'tax_rate'            => $fields['rate'],
+            'tax_desc'            => $fields['desc'],
+            'tax_class'           => $fields['class'],
+            'tax_reversal_amount' => $fields['removal'],
+        ];
+    }
+
+    /**
+     * Derive a transaction's tax fields from the Checkout session that
+     * charged it.
+     *
+     * Under automatic tax the hosted page computes tax from the billing
+     * address the customer enters THERE, so the charged totals can differ
+     * from the preview-time fields on the transaction — the session is the
+     * record of what was actually charged. Returns null when automatic tax
+     * is off or the session lacks the totals.
+     *
+     * @param  stdClass $checkout_session The session with total_details.breakdown expanded.
+     * @return array|null
+     */
+    private function session_amount_breakdown(stdClass $checkout_session): ?array
+    {
+        if (!self::use_automatic_tax() || !isset($checkout_session->amount_total)) {
+            return null;
+        }
+
+        $divisor   = self::is_zero_decimal_currency(MeprOptions::fetch()->currency_code) ? 1 : 100;
+        $tax_lines = [];
+
+        foreach ((array) ($checkout_session->total_details['breakdown']['taxes'] ?? []) as $row) {
+            $tax_lines[] = [
+                'amount'            => $row['amount'] ?? 0,
+                'taxability_reason' => $row['taxability_reason'] ?? '',
+                'tax_rate'          => $row['rate'] ?? [],
+            ];
+        }
+
+        return $this->charged_amount_breakdown(
+            (float) $checkout_session->amount_total / $divisor,
+            (float) ($checkout_session->total_details['amount_tax'] ?? 0) / $divisor,
+            $tax_lines
+        );
+    }
+
+    /**
+     * Derive per-transaction tax fields from a Checkout session's line items.
+     *
+     * Each line carries the component transaction's ID in its metadata (see
+     * build_line_item()). A line's charged totals map back to its
+     * transaction by that ID, for every line type (recurring main, recurring
+     * bump, one-time, free) and both payment and subscription mode.
+     *
+     * Each line's own per-line tax detail (line_items.data.taxes) labels its
+     * rate, so an exempt or reverse-charged line reads its own rate, not the
+     * order's blend. A line without expanded per-line taxes falls back to the
+     * session's order-level breakdown.
+     *
+     * Returns an empty map (no copying) when automatic tax is off, when a
+     * line can't be attributed to one of the order's transactions, or when
+     * any line can't be derived at full fidelity, leaving set_gross() to
+     * derive the fields.
+     *
+     * @param  stdClass          $checkout_session The session with line_items and total_details.breakdown expanded.
+     * @param  MeprTransaction[] $transactions     The order's transactions.
+     * @return array<int,array> Breakdowns keyed by transaction ID.
+     */
+    private function session_line_amount_breakdowns(stdClass $checkout_session, array $transactions): array
+    {
+        if (!self::use_automatic_tax()) {
+            return [];
+        }
+
+        $lines = $checkout_session->line_items['data'] ?? null;
+
+        if (!is_array($lines)) {
+            return [];
+        }
+
+        $tax_lines = [];
+
+        foreach ((array) ($checkout_session->total_details['breakdown']['taxes'] ?? []) as $row) {
+            $tax_lines[] = [
+                'amount'            => $row['amount'] ?? 0,
+                'taxability_reason' => $row['taxability_reason'] ?? '',
+                'tax_rate'          => $row['rate'] ?? [],
+            ];
+        }
+
+        $txn_ids = array_map(static fn($transaction) => (int) $transaction->id, $transactions);
+        $divisor = self::is_zero_decimal_currency(MeprOptions::fetch()->currency_code) ? 1 : 100;
+        $groups  = [];
+
+        // Group by transaction: one transaction can span several lines (a
+        // trialing product's first-period charge line plus its $0 recurring
+        // line), so sum them rather than letting one line overwrite another.
+        foreach ($lines as $line) {
+            $line   = (array) $line;
+            $txn_id = (int) ($line['metadata']['transaction_id'] ?? 0);
+
+            if (!in_array($txn_id, $txn_ids, true)) {
+                return [];
+            }
+
+            if (!isset($groups[$txn_id])) {
+                $groups[$txn_id] = [
+                    'total'     => 0,
+                    'tax'       => 0,
+                    'tax_lines' => [],
+                ];
+            }
+
+            $groups[$txn_id]['total'] += (int) ($line['amount_total'] ?? 0);
+            $groups[$txn_id]['tax']   += (int) ($line['amount_tax'] ?? 0);
+
+            // Label each line from its OWN per-line tax detail, so an exempt
+            // or reverse-charged line reads its own rate rather than the
+            // order's blended rate. A line without expanded taxes falls back
+            // to the order-level rows below.
+            foreach ((array) ($line['taxes'] ?? []) as $tax) {
+                $tax                            = (array) $tax;
+                $groups[$txn_id]['tax_lines'][] = [
+                    'amount'            => (int) ($tax['amount'] ?? 0),
+                    'taxability_reason' => (string) ($tax['taxability_reason'] ?? ''),
+                    'tax_rate'          => $tax['rate'] ?? [],
+                ];
+            }
+        }
+
+        $breakdowns = [];
+
+        foreach ($groups as $txn_id => $group) {
+            $breakdown = $this->charged_amount_breakdown(
+                (float) $group['total'] / $divisor,
+                (float) $group['tax'] / $divisor,
+                empty($group['tax_lines']) ? $tax_lines : $group['tax_lines']
+            );
+
+            if (!is_array($breakdown)) {
+                return [];
+            }
+
+            $breakdowns[$txn_id] = $breakdown;
+        }
+
+        // Copy is all-or-nothing: if any transaction that charges at
+        // purchase has no line to copy, disable copying for the whole
+        // order so no line is derived locally while the rest are copied.
+        // A free-trial subscription charges nothing at purchase, so its
+        // missing line is legitimate.
+        foreach ($transactions as $transaction) {
+            if ($this->charges_at_purchase($transaction) && !isset($breakdowns[(int) $transaction->id])) {
+                return [];
+            }
+        }
+
+        return $breakdowns;
+    }
+
+    /**
+     * Derive per-transaction tax fields from a subscription_create invoice's
+     * lines.
+     *
+     * Checkout bills a mixed order's paid components as invoice items on the
+     * subscription's first invoice, stamping each item with the component
+     * transaction's ID in metadata. Grouping the lines by that ID keys each
+     * line's charged amounts back to its transaction; a trialing
+     * subscription's zero-amount line contributes nothing to its group. Line
+     * tax rows reference their rates by ID, so the rate detail resolves from
+     * the invoice's expanded total_tax_amounts. The lines are fetched from the
+     * /lines endpoint when they are not already on the invoice, and a list
+     * beyond one full page disables copying. Returns an empty map (no copying)
+     * when automatic tax is off, any line lacks a known transaction ID, or any
+     * group cannot be derived at full fidelity.
+     *
+     * This assumes an invoice-items-only first invoice, where every charged
+     * line is an invoice item carrying its transaction_id. The Elements
+     * builder guarantees this for a multi-charge order: a paid bump forces the
+     * main into a trial and bills it as an invoice item too. A single-charge
+     * order (a lone sub, or a sub whose only bumps are free) is reconciled
+     * from the order-level split before this is reached, so a recurring line
+     * the invoice does not tag per transaction never arrives here.
+     *
+     * @param  stdClass          $invoice      The invoice with total_tax_amounts.tax_rate expanded.
+     * @param  MeprTransaction[] $transactions The order's transactions.
+     * @return array<int,array> Breakdowns keyed by transaction ID.
+     */
+    private function invoice_line_amount_breakdowns(stdClass $invoice, array $transactions): array
+    {
+        if (!self::use_automatic_tax()) {
+            return [];
+        }
+
+        $lines = $this->invoice_line_items($invoice);
+
+        if ($lines === null) {
+            return [];
+        }
+
+        // The expanded rate detail keyed by rate ID — the per-line tax rows
+        // reference the same rates by ID string.
+        $rates = [];
+
+        foreach ((array) ($invoice->total_tax_amounts ?? []) as $total_row) {
+            $rate = $total_row['tax_rate'] ?? null;
+
+            if (is_array($rate) && isset($rate['id'])) {
+                $rates[$rate['id']] = $rate;
+            }
+        }
+
+        $txn_ids = array_map(static fn($transaction) => (int) $transaction->id, $transactions);
+        $groups  = [];
+
+        foreach ($lines as $line) {
+            $line   = (array) $line;
+            $txn_id = (int) ($line['metadata']['transaction_id'] ?? 0);
+
+            if (!in_array($txn_id, $txn_ids, true)) {
+                return [];
+            }
+
+            if (!isset($groups[$txn_id])) {
+                $groups[$txn_id] = [
+                    'total'     => 0,
+                    'tax'       => 0,
+                    'tax_lines' => [],
+                ];
+            }
+
+            $total = (int) ($line['amount'] ?? 0);
+
+            foreach ((array) ($line['discount_amounts'] ?? []) as $discount) {
+                $total -= (int) ($discount['amount'] ?? 0);
+            }
+
+            foreach ((array) ($line['tax_amounts'] ?? []) as $row) {
+                $amount   = (int) ($row['amount'] ?? 0);
+                $rate_ref = is_array($row['tax_rate'] ?? null) ? ($row['tax_rate']['id'] ?? '') : (string) ($row['tax_rate'] ?? '');
+
+                if (empty($row['inclusive'])) {
+                    $total += $amount;
+                }
+
+                $groups[$txn_id]['tax']        += $amount;
+                $groups[$txn_id]['tax_lines'][] = [
+                    'amount'            => $amount,
+                    'taxability_reason' => $row['taxability_reason'] ?? '',
+                    'tax_rate'          => $rates[$rate_ref] ?? [],
+                ];
+            }
+
+            $groups[$txn_id]['total'] += $total;
+        }
+
+        $divisor    = self::is_zero_decimal_currency(MeprOptions::fetch()->currency_code) ? 1 : 100;
+        $breakdowns = [];
+
+        foreach ($groups as $txn_id => $group) {
+            $breakdown = $this->charged_amount_breakdown(
+                (float) $group['total'] / $divisor,
+                (float) $group['tax'] / $divisor,
+                $group['tax_lines']
+            );
+
+            if (!is_array($breakdown)) {
+                return [];
+            }
+
+            $breakdowns[$txn_id] = $breakdown;
+        }
+
+        return $breakdowns;
+    }
+
+    /**
+     * Whether a transaction charges anything at purchase time.
+     *
+     * The all-or-nothing copy guards use this to decide which
+     * transactions must have a charged line to copy. A paid product
+     * whose subscription free-trials is payment-required (its renewals
+     * charge), yet it charges nothing at purchase, so the first
+     * invoice, session, or calculation legitimately carries no line
+     * for it, and its absence must not disable copying for the rest of
+     * the order.
+     *
+     * @param  MeprTransaction $transaction The order transaction.
+     * @return boolean
+     */
+    private function charges_at_purchase(MeprTransaction $transaction): bool
+    {
+        if (!$transaction->is_payment_required()) {
+            return false;
+        }
+
+        if ($transaction->is_one_time_payment()) {
+            return true;
+        }
+
+        $subscription = $transaction->subscription();
+
+        return !(
+            $subscription instanceof MeprSubscription
+            && $subscription->trial
+            && $subscription->trial_days > 0
+            && (float) $subscription->trial_total <= 0.00
+        );
+    }
+
+    /**
      * Get the underlying charge ID from a PaymentIntent
      *
      * Since Stripe API version 2022-11-15 the property moved from 'charges' to 'latest_charge'.
@@ -5001,46 +7897,41 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      */
     public function get_elements_options(MeprProduct $prd, MeprTransaction $txn, ?MeprSubscription $sub = null, $coupon_code = '', array $order_bump_products = [])
     {
+        $currency      = MeprOptions::fetch()->currency_code;
+        $quote_builder = new MeprOrderQuoteBuilder();
+
         if ($prd->is_one_time_payment() || !$prd->is_payment_required($coupon_code)) {
-            $amount           = $prd->is_payment_required($coupon_code) ? (float) $txn->total : 0.00;
-            $has_subscription = false;
+            $order_bumps        = MeprCheckoutCtrl::prepare_order_bumps($order_bump_products, $this->id, (int) $txn->user_id);
+            $bump_subscriptions = array_filter(array_column($order_bumps, 1));
+            $has_subscription   = !empty($bump_subscriptions);
 
-            foreach ($order_bump_products as $product) {
-                list($transaction, $subscription) = MeprCheckoutCtrl::prepare_transaction(
-                    $product,
-                    0,
-                    get_current_user_id(),
-                    $this->id,
-                    false,
-                    false
-                );
+            // A pricing filter can zero the adjusted price while a recurring
+            // subscription exists, so any main subscription passed in has its
+            // renewals counted here too.
+            $renewals = $this->get_renewal_amounts($sub, $bump_subscriptions);
 
-                if ($product->is_one_time_payment()) {
-                      $amount += (float) $transaction->total;
-                } else {
-                    if (!($subscription instanceof MeprSubscription)) {
-                        throw new Exception(esc_html__('Subscription not found', 'memberpress'));
-                    }
-
-                    $amount          += (float) ($subscription->trial && $subscription->trial_days > 0 ? $subscription->trial_total : $subscription->total);
-                    $has_subscription = true;
-                }
-            }
+            // The Payment Element mounts with the quote's total: the
+            // number the invoice renders and the PaymentIntent charges.
+            $quote  = $quote_builder->build_preview_quote($txn, null, $order_bumps);
+            $amount = $quote instanceof MeprOrderQuote ? (float) $quote->totals['total'] : 0.00;
 
             if ($amount > 0.00) {
-                $store_payment_method = MeprHooks::apply_filters('mepr_stripe_payment_intent_store_payment_method', $has_subscription, $txn, $prd);
-                $setup_future_usage   = $store_payment_method ? 'off_session' : null;
+                $store_payment_method            = MeprHooks::apply_filters('mepr_stripe_payment_intent_store_payment_method', $has_subscription, $txn, $prd);
+                $setup_future_usage              = $store_payment_method ? 'off_session' : null;
+                list($min_payment, $max_payment) = $this->payment_amount_range($amount, ...$renewals);
 
                 $options = [
                     'mode'               => 'payment',
-                    'amount'             => (int) $this->to_zero_decimal_amount($amount),
-                    'paymentMethodTypes' => $this->get_payment_intent_payment_method_types($setup_future_usage, $amount),
+                    'amount'             => $this->to_zero_decimal_amount($amount, $currency),
+                    'paymentMethodTypes' => $this->get_payment_intent_payment_method_types($setup_future_usage, $min_payment, $max_payment),
                     'setupFutureUsage'   => $setup_future_usage,
                 ];
             } else {
+                list($min_payment, $max_payment) = $this->payment_amount_range(...$renewals);
+
                 $options = [
                     'mode'               => 'setup',
-                    'paymentMethodTypes' => $this->get_setup_intent_payment_method_types(),
+                    'paymentMethodTypes' => $this->get_setup_intent_payment_method_types($min_payment, $max_payment),
                 ];
             }
         } else {
@@ -5048,49 +7939,38 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 throw new Exception(esc_html__('Subscription not found', 'memberpress'));
             }
 
-            $amount                     = (float) ($sub->trial && $sub->trial_days > 0 ? $sub->trial_total : $sub->total);
-            $has_subscription_order_bump = false;
+            $order_bumps                 = MeprCheckoutCtrl::prepare_order_bumps($order_bump_products, $this->id, (int) $txn->user_id);
+            $bump_subscriptions          = array_filter(array_column($order_bumps, 1));
+            $has_subscription_order_bump = !empty($bump_subscriptions);
 
-            foreach ($order_bump_products as $product) {
-                list($transaction, $subscription) = MeprCheckoutCtrl::prepare_transaction(
-                    $product,
-                    0,
-                    get_current_user_id(),
-                    $this->id,
-                    false,
-                    false
-                );
-
-                if ($product->is_one_time_payment()) {
-                    if ((float) $transaction->total > 0) {
-                        $amount += (float) $transaction->total;
-                    }
-                } else {
-                    if (!($subscription instanceof MeprSubscription)) {
-                        throw new Exception(esc_html__('Subscription not found', 'memberpress'));
-                    }
-
-                    $amount                     += (float) ($subscription->trial && $subscription->trial_days > 0 ? $subscription->trial_total : $subscription->total);
-                    $has_subscription_order_bump = true;
-                }
-            }
+            // The Payment Element mounts with the quote's total: the
+            // number the invoice renders and the order's first invoice
+            // charges.
+            $quote  = $quote_builder->build_preview_quote($txn, $sub, $order_bumps);
+            $amount = $quote instanceof MeprOrderQuote ? (float) $quote->totals['total'] : 0.00;
 
             // Only include the Apple Pay MPAN config when the order has a single subscription.
             // Multiple subscriptions can't be represented in a single recurringPaymentRequest.
             $apple_pay_config = !$has_subscription_order_bump
-                ? ['recurringPaymentRequest' => MeprApplePayHelper::get_recurring_payment_request($prd, $sub, (int) $this->to_zero_decimal_amount((float) $sub->total))]
+                ? ['recurringPaymentRequest' => MeprApplePayHelper::get_recurring_payment_request($prd, $sub, $this->to_zero_decimal_amount((float) $sub->total, $currency))]
                 : null;
 
-            if ($sub->trial && $sub->trial_days > 0 && (float) $sub->trial_amount <= 0.00 && $amount <= 0.00) {
+            $renewals = $this->get_renewal_amounts($sub, $bump_subscriptions);
+
+            if ($sub->trial && $sub->trial_days > 0 && (float) $sub->trial_total <= 0.00 && $amount <= 0.00) {
+                list($min_payment, $max_payment) = $this->payment_amount_range(...$renewals);
+
                 $options = [
                     'mode'               => 'setup',
-                    'paymentMethodTypes' => $this->get_setup_intent_payment_method_types(),
+                    'paymentMethodTypes' => $this->get_setup_intent_payment_method_types($min_payment, $max_payment),
                 ];
             } else {
+                list($min_payment, $max_payment) = $this->payment_amount_range($amount, ...$renewals);
+
                 $options = [
                     'mode'               => 'subscription',
-                    'amount'             => (int) $this->to_zero_decimal_amount($amount),
-                    'paymentMethodTypes' => $this->get_subscription_payment_method_types(),
+                    'amount'             => $this->to_zero_decimal_amount($amount, $currency),
+                    'paymentMethodTypes' => $this->get_subscription_payment_method_types($min_payment, $max_payment),
                 ];
             }
 
@@ -5100,6 +7980,148 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         }
 
         return $options;
+    }
+
+    /**
+     * Reject the checkout when the client's Payment Element state disagrees with the
+     * intent the server is about to create.
+     *
+     * The Payment Element is configured from the render-time checkout state, and the
+     * intent type is derived from the submit-time state. When they diverge (for example,
+     * a free trial that no longer applies to the member), Stripe rejects the
+     * confirmation with an obscure error, so instead reject the submission early;
+     * the form then refreshes its checkout state, and the member re-confirms the
+     * payment with the correct terms.
+     *
+     * The form reports the exact Elements options it last applied, and the whole
+     * shape is compared (mode, amount, payment method types, setup_future_usage).
+     * The `applePay` config is excluded: the client mutates it for the wallet sheet,
+     * and Stripe does not validate it against the intent.
+     *
+     * @param MeprProduct           $prd         The product.
+     * @param MeprTransaction       $txn         The transaction.
+     * @param MeprSubscription|null $sub         The subscription.
+     * @param string                $coupon_code The coupon code.
+     */
+    private function reject_stale_elements_context(MeprProduct $prd, MeprTransaction $txn, ?MeprSubscription $sub, string $coupon_code): void
+    {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing
+
+        /*
+         * The JSON text is sanitized before decoding, which keeps the ints and
+         * booleans typed. The context only holds a mode, an amount, payment
+         * method type slugs and a setup usage flag, so sanitizing changes
+         * nothing for a legitimate form. The decoded value is only compared,
+         * with ===, against a server-built array and is never stored or output.
+         */
+        $client_context = null;
+
+        if (isset($_POST['mepr_stripe_elements_context']) && is_string($_POST['mepr_stripe_elements_context'])) {
+            $client_context = MeprUtils::decode_json_array(
+                sanitize_text_field(wp_unslash($_POST['mepr_stripe_elements_context']))
+            );
+        }
+
+        if (!is_array($client_context)) {
+            // The form did not report its Elements configuration. Single page
+            // checkout forms always report one, so note the likely stale bundle.
+            if (isset($_POST['action']) && $_POST['action'] === 'mepr_process_signup_form') {
+                MeprUtils::debug_log('[Stripe] No Elements context reported with the signup; skipping the staleness check.');
+            }
+
+            return;
+        }
+
+        try {
+            $order_bump_product_ids = isset($_POST['mepr_order_bumps']) && is_array($_POST['mepr_order_bumps']) ? array_map('intval', $_POST['mepr_order_bumps']) : [];
+            $order_bump_products    = MeprCheckoutCtrl::get_order_bump_products($prd->ID, $order_bump_product_ids);
+            $server_context         = $this->get_elements_options($prd, $txn, $sub, $coupon_code, $order_bump_products);
+        } catch (Exception $e) {
+            // Invalid checkout state is reported by the payment processing itself.
+            return;
+        }
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+
+        unset($server_context['applePay']);
+
+        // Neutralize key order, which can differ after the client-side JSON round trip,
+        // and the payment method type order, which is display-only and can legitimately
+        // vary when filters run in different request contexts.
+        ksort($client_context);
+        ksort($server_context);
+
+        if (isset($client_context['paymentMethodTypes']) && is_array($client_context['paymentMethodTypes'])) {
+            sort($client_context['paymentMethodTypes']);
+        }
+
+        if (isset($server_context['paymentMethodTypes']) && is_array($server_context['paymentMethodTypes'])) {
+            sort($server_context['paymentMethodTypes']);
+        }
+
+        if ($client_context !== $server_context) {
+            MeprUtils::debug_log(sprintf(
+                '[Stripe] Rejected a stale Elements context. Client: %s. Server: %s.',
+                wp_json_encode($client_context),
+                wp_json_encode($server_context)
+            ));
+
+            wp_send_json_error(['checkout_state_changed' => true]);
+        }
+    }
+
+    /**
+     * Reject a submission whose mounted Elements amount no longer
+     * matches the submit quote's total.
+     *
+     * The Payment Element mounts with the render quote's total, and the
+     * submit quote prices the same state fresh. A mismatch therefore
+     * means the pricing changed inside the preview window: a price, tax,
+     * or product change the cached render quote cannot see. The
+     * submission is rejected so the form refreshes its checkout state,
+     * and the member re-confirms with the correct terms. The cached render
+     * quote is dropped on the way out, so that refresh prices fresh and
+     * mounts the total the next submission charges. An absent or
+     * unparseable context passes through.
+     *
+     * @param MeprOrderQuote $quote The submit quote.
+     */
+    private function reject_stale_mounted_amount(MeprOrderQuote $quote): void
+    {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing
+
+        /*
+         * The JSON text is sanitized before decoding, which keeps the ints and
+         * booleans typed. The context only holds a mode, an amount, payment
+         * method type slugs and a setup usage flag, so sanitizing changes
+         * nothing for a legitimate form. The decoded value is only compared,
+         * with ===, against a server-built array and is never stored or output.
+         */
+        $client_context = null;
+
+        if (isset($_POST['mepr_stripe_elements_context']) && is_string($_POST['mepr_stripe_elements_context'])) {
+            $client_context = MeprUtils::decode_json_array(
+                sanitize_text_field(wp_unslash($_POST['mepr_stripe_elements_context']))
+            );
+        }
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+
+        if (!is_array($client_context) || !isset($client_context['amount'])) {
+            return;
+        }
+
+        $total = $this->to_zero_decimal_amount((float) $quote->totals['total'], MeprOptions::fetch()->currency_code);
+
+        if ((int) $client_context['amount'] !== $total) {
+            MeprUtils::debug_log(sprintf(
+                '[Stripe] Rejected a stale mounted amount. Mounted: %d. Submit quote: %d.',
+                (int) $client_context['amount'],
+                $total
+            ));
+
+            (new MeprOrderQuoteBuilder())->forget_preview_quote($quote);
+
+            wp_send_json_error(['checkout_state_changed' => true]);
+        }
     }
 
     /**
@@ -5190,7 +8212,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $amount = MeprHooks::apply_filters('mepr_stripe_test_payment_amount', $amount, $payment_method_types, $this);
 
         $args = [
-            'amount'               => $this->to_zero_decimal_amount($amount),
+            'amount'               => $this->to_zero_decimal_amount($amount, $mepr_options->currency_code),
             'currency'             => $mepr_options->currency_code,
             'payment_method_types' => $payment_method_types,
             'description'          => __('MemberPress Test Payment', 'memberpress'),
@@ -5261,27 +8283,19 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
                 // For backwards compatibility, look for a cus_ subscription also.
                 $subscr_ids[] = $payment_method->customer;
-                $placeholders = array_fill(0, count($subscr_ids), '%s');
-                $values       = array_merge(
-                    $subscr_ids,
-                    [
-                        $this->id,
-                        $previous->card['last4'],
-                    ]
-                );
 
-                // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
-                $sub_ids = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+                $sub_ids = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+                    // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The IN list is built with array_fill() to match the bound ids.
                     $wpdb->prepare(
-                        "SELECT id FROM $wpdb->mepr_subscriptions WHERE subscr_id IN ("
-                        . join(', ', $placeholders)
+                        'SELECT id FROM %i WHERE subscr_id IN ('
+                        . implode(', ', array_fill(0, count($subscr_ids), '%s'))
                         . ')
                         AND gateway = %s
                         AND cc_last4 = %s',
-                        $values
+                        $wpdb->mepr_subscriptions,
+                        ...array_merge($subscr_ids, [$this->id, $previous->card['last4']])
                     )
                 );
-                // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
 
                 foreach ($sub_ids as $sub_id) {
                     $sub = new MeprSubscription($sub_id);
@@ -5321,7 +8335,13 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
             $mepr_options = MeprOptions::fetch();
             $coupon_code  = $cpn instanceof MeprCoupon ? $cpn->post_title : '';
-            list($ob_transactions, $ob_total, $has_subscription_order_bump) = $this->process_order_bumps($prd, $usr, $txn, $sub);
+
+            $this->reject_stale_elements_context($prd, $txn, $sub, $coupon_code);
+
+            list($ob_transactions, $bump_charges, $has_subscription_order_bump, $bump_subscriptions) = $this->process_order_bumps($prd, $usr, $txn, $sub);
+
+            // The charge taken now joins the renewals per branch below.
+            $renewals = $this->get_renewal_amounts($sub, $bump_subscriptions);
 
             $customer_id = $usr->get_stripe_customer_id($this->get_meta_gateway_id());
 
@@ -5339,21 +8359,35 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 'transaction_id' => $txn->id,
             ];
 
+            $quote_builder = new MeprOrderQuoteBuilder();
+
             if ($prd->is_one_time_payment() || !$prd->is_payment_required($coupon_code)) {
-                $total  = $prd->is_payment_required($coupon_code) ? (float) $txn->total : 0.00;
-                $total += $ob_total;
+                // One fresh submit-stage quote prices the whole order: its
+                // total is the charge, its calculation is the attachment
+                // and filing source, and its lines land on the stored rows.
+                // The builder prices through the transaction's own gateway,
+                // so the calculation id belongs to the charging account.
+                $quote = $quote_builder->price_order($txn, $sub, $ob_transactions);
+
+                if ($quote instanceof MeprOrderQuote) {
+                    $this->reject_stale_mounted_amount($quote);
+                }
+
+                $total = $quote instanceof MeprOrderQuote ? (float) $quote->totals['total'] : 0.00;
 
                 if ($total > 0.00) {
-                    $store_payment_method = MeprHooks::apply_filters('mepr_stripe_payment_intent_store_payment_method', $has_subscription_order_bump, $txn, $prd);
-                    $setup_future_usage   = $store_payment_method ? 'off_session' : null;
-                    $payment_intent       = $this->create_payment_intent($total, $customer_id, $txn, $prd, $setup_future_usage);
+                    $store_payment_method            = MeprHooks::apply_filters('mepr_stripe_payment_intent_store_payment_method', $has_subscription_order_bump, $txn, $prd);
+                    $setup_future_usage              = $store_payment_method ? 'off_session' : null;
+                    list($min_payment, $max_payment) = $this->payment_amount_range($total, ...$renewals);
+                    $payment_intent                  = $this->create_payment_intent($total, $customer_id, $txn, $prd, $setup_future_usage, $quote, $min_payment, $max_payment);
 
                     $client_secret = $payment_intent->client_secret;
 
                     $txn->trans_num = $payment_intent->id;
                     $txn->store();
                 } else {
-                    $setup_intent = $this->create_setup_intent($customer_id, $txn, $prd);
+                    list($min_payment, $max_payment) = $this->payment_amount_range(...$renewals);
+                    $setup_intent                    = $this->create_setup_intent($customer_id, $txn, $prd, $min_payment, $max_payment);
 
                     $client_secret = $setup_intent->client_secret;
 
@@ -5408,7 +8442,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
                 // Use a SetupIntent for free trials, and create the subscription via webhook later.
                 if ($sub->trial && $sub->trial_days > 0 && (float) $sub->trial_total <= 0.00 && empty($invoice_items)) {
-                    $setup_intent = $this->create_setup_intent($customer_id, $txn, $prd);
+                    list($min_payment, $max_payment) = $this->payment_amount_range(...$renewals);
+                    $setup_intent                    = $this->create_setup_intent($customer_id, $txn, $prd, $min_payment, $max_payment);
 
                     $client_secret = $setup_intent->client_secret;
 
@@ -5429,9 +8464,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                     } elseif (count($invoice_items)) {
                         // If there is no trial period and there is an order bump, set the trial days to cover one payment cycle and
                         // add the first subscription payment to the trial amount.
-                        $now        = new DateTimeImmutable('now');
-                        $end        = $now->modify(sprintf('+%d %s', $sub->period, $sub->period_type));
-                        $trial_days = $end->diff($now)->format('%a');
+                        $trial_days = MeprUtils::days_in_period((int) $sub->period, (string) $sub->period_type, Time::now());
 
                         $amount = $calculate_taxes && !$tax_inclusive && $txn->tax_rate > 0 ? (float) $sub->price : (float) $sub->total;
 
@@ -5446,7 +8479,12 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                     }
 
                     try {
-                        $subscription = $this->create_subscription($txn, $sub, $prd, $customer_id, null, true, $trial_days);
+                        // A free trial with nothing queued took the SetupIntent
+                        // branch above, so the first invoice charges either the
+                        // first period or the queued invoice items.
+                        $first_invoice                   = (float) $txn->total + $bump_charges;
+                        list($min_payment, $max_payment) = $this->payment_amount_range($first_invoice, ...$renewals);
+                        $subscription                    = $this->create_subscription($txn, $sub, $prd, $customer_id, null, true, $trial_days, $min_payment, $max_payment);
 
                         if (empty($subscription->latest_invoice['payment_intent']['client_secret'])) {
                             throw new MeprGatewayException(__('PaymentIntent not found', 'memberpress'));
@@ -5459,6 +8497,20 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
                         $txn->trans_num = $subscription->latest_invoice['id'];
                         $txn->store();
+
+                        // The submit quote's lines land on the stored rows,
+                        // so the first period's figures are booked from
+                        // birth and the recording reads them back from the
+                        // stamp. The subscription and its first invoice
+                        // already exist here, so a pricing failure logs and
+                        // leaves the prepared figures on the rows rather
+                        // than aborting the created subscription; recording
+                        // then books those prepared figures, uncorrected.
+                        try {
+                            $quote_builder->price_order($txn, $sub, $ob_transactions);
+                        } catch (Exception $quote_error) {
+                            MeprUtils::debug_log('stripe-tax-quote-failed: first-invoice rows keep their prepared figures: ' . $quote_error->getMessage());
+                        }
                     } catch (Exception $e) {
                         // Delete any created invoice items if the subscription failed to be created.
                         foreach ($invoice_item_ids as $invoice_item_id) {
@@ -5569,5 +8621,463 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         }
 
         return $account_country;
+    }
+
+    /**
+     * Create and confirm a Stripe PaymentIntent off-session using a stored payment method.
+     * Used for upsell/downsell charges after checkout.
+     *
+     * @param  integer             $amount_cents  Amount to charge in smallest currency unit.
+     * @param  string              $pm_token      Stripe payment_method ID (pm_xxx) from MeprSavedPaymentMethod.
+     * @param  string              $customer_id   Stripe customer ID (cus_xxx).
+     * @param  string              $description   Charge description (product name).
+     * @param  array               $metadata      Additional Stripe metadata key-value pairs.
+     * @param  string              $currency_code Currency code for the charge, or empty for the site default.
+     * @param  MeprOrderQuote|null $quote         Optional submit quote (tax calc attach + L2/L3).
+     * @return object  PaymentIntent object with at minimum: id, status, client_secret.
+     * @throws Exception On Stripe API error.
+     */
+    public function charge_off_session(
+        int $amount_cents,
+        string $pm_token,
+        string $customer_id,
+        string $description,
+        array $metadata = [],
+        string $currency_code = '',
+        $quote = null
+    ): object {
+        $options  = MeprOptions::fetch();
+        $currency = !empty($currency_code) ? strtolower($currency_code) : strtolower($options->currency_code ?? 'usd');
+
+        $args = [
+            'amount'                   => $amount_cents,
+            'currency'                 => $currency,
+            'customer'                 => $customer_id,
+            'payment_method'           => $pm_token,
+            'confirm'                  => 'true',
+            'off_session'              => 'true',
+            'description'              => $description,
+            'metadata'                 => $metadata,
+            'error_on_requires_action' => 'false', // Let requires_action status bubble up (not throw).
+        ];
+
+        if ($quote instanceof MeprOrderQuote) {
+            $args     = $this->add_payment_intent_tax_calculation($args, $quote);
+            $line_txn = new MeprTransaction();
+            $line_txn->user_id  = isset($metadata['user_id']) ? (int) $metadata['user_id'] : 0;
+            $line_txn->order_id = isset($metadata['order_id']) ? (int) $metadata['order_id'] : 0;
+            $args               = $this->add_payment_intent_line_items($args, $line_txn, $quote, strtoupper($currency));
+        }
+
+        $result = $this->send_stripe_request('payment_intents', $args, 'post');
+        return json_decode(wp_json_encode($result));
+    }
+
+    /**
+     * Get the meta key for a Stripe Price ID.
+     *
+     * @param  MeprProduct $prd            The MemberPress product.
+     * @param  integer     $amount         The zero-decimal payment amount (excluding tax).
+     * @param  boolean     $force_one_time Whether to key a one-time price for the amount.
+     * @param  string|null $currency       ISO 4217 currency for the price (null = site primary).
+     * @return string
+     */
+    private function price_id_meta_key(
+        MeprProduct $prd,
+        int $amount,
+        bool $force_one_time = false,
+        ?string $currency = null
+    ): string {
+        return '_mepr_stripe_price_id_' . $this->get_meta_gateway_id()
+            . '_' . $this->terms_hash($prd, $amount, $force_one_time, $currency);
+    }
+
+    /**
+     * Get the legacy meta key for a Stripe Plan ID.
+     *
+     * Reproduces the released key shape — terms_hash() without product_id
+     * or tax_behavior — so the lazy fix-up in get_stripe_price_id() can
+     * still locate post_meta rows written under it.
+     *
+     * @param  MeprProduct $prd      The MemberPress product.
+     * @param  string      $amount   The zero-decimal payment amount (excluding tax).
+     * @param  string|null $currency ISO 4217 currency for the price (null = site primary).
+     * @return string
+     */
+    private function legacy_plan_id_meta_key(MeprProduct $prd, string $amount, ?string $currency = null): string
+    {
+        return '_mepr_stripe_plan_id_' . $this->get_meta_gateway_id()
+            . '_' . $this->legacy_terms_hash($prd, $amount, $currency);
+    }
+
+    /**
+     * Get the meta key for a Stripe Product ID.
+     *
+     * Includes the post ID so that duplicating a membership post results in a
+     * distinct meta key, preventing two memberships from sharing a Stripe Product.
+     *
+     * When automatic tax is on the Stripe Product carries a tax_behavior and a
+     * tax_code, so both are folded into the key (`_{inclusive|exclusive}` and,
+     * when set, `_{tax_code}`). Changing either resolves a new key and therefore
+     * a new Stripe Product, leaving the Product that existing subscriptions
+     * depend on untouched. With automatic tax off the key is unchanged.
+     *
+     * @param  MeprProduct $prd             The MemberPress product.
+     * @param  boolean     $initial_payment Whether the product is for an initial payment.
+     * @return string
+     */
+    private function product_meta_key(MeprProduct $prd, bool $initial_payment): string
+    {
+        if ($initial_payment) {
+            $key = '_mepr_stripe_initial_payment_product_id_' . $this->get_meta_gateway_id() . '_' . $prd->ID;
+        } else {
+            $key = '_mepr_stripe_product_id_' . $this->get_meta_gateway_id() . '_' . $prd->ID;
+        }
+
+        if (self::use_automatic_tax()) {
+            $behavior = MeprOptions::fetch()->attr('tax_calc_type') === 'inclusive' ? 'inclusive' : 'exclusive';
+            $key     .= '_' . $behavior;
+
+            $tax_code = MeprStripeTaxIntegration::get_product_tax_code($prd->ID);
+            if ($tax_code !== '') {
+                $key .= '_' . $tax_code;
+            }
+        }
+
+        return $key;
+    }
+
+    /**
+     * Get the legacy meta key for a Stripe Product ID (without post-ID suffix).
+     *
+     * Used by the lazy-migration path in get_product_id() to locate and
+     * re-index post_meta rows written under the pre-post-id key shape.
+     *
+     * @param  boolean $initial_payment Whether the product is for an initial payment.
+     * @return string
+     */
+    private function legacy_product_meta_key(bool $initial_payment): string
+    {
+        if ($initial_payment) {
+            return '_mepr_stripe_initial_payment_product_id_' . $this->get_meta_gateway_id();
+        }
+
+        return '_mepr_stripe_product_id_' . $this->get_meta_gateway_id();
+    }
+
+    /**
+     * The currency a price key hashes under.
+     *
+     * A null or primary currency answers the primary code verbatim, so keys
+     * written before per-currency pricing stay byte-identical; anything else
+     * answers the upper-cased code and keys a price of its own.
+     *
+     * @param  string|null $currency ISO 4217 currency, or null for the site primary.
+     * @return string
+     */
+    private function hashed_currency(?string $currency): string
+    {
+        $primary_currency = MeprOptions::fetch()->currency_code;
+
+        return ($currency === null || strtoupper($currency) === strtoupper($primary_currency))
+            ? $primary_currency
+            : strtoupper($currency);
+    }
+
+    /**
+     * Get the hash of the payment terms for a product.
+     *
+     * Always includes `product_id` so hashes are scoped per-product and always
+     * differ from the legacy hash. When Stripe Automatic Tax is enabled,
+     * `tax_behavior` (normalized to 'inclusive' or 'exclusive' from the
+     * `mepr_tax_calc_type` option) and the product's resolved tax code are
+     * also folded in, mirroring {@see self::product_meta_key()}, so a
+     * tax-type flip or a tax-code change forces a new Stripe Price on the
+     * matching Stripe Product. A code-less product hashes without the key,
+     * keeping its existing stored Price valid.
+     *
+     * {@see self::legacy_terms_hash()} remains intact for the lazy fix-up
+     * path in `get_stripe_price_id()`.
+     *
+     * @param  MeprProduct $prd            The MemberPress product.
+     * @param  integer     $amount         The zero-decimal payment amount.
+     * @param  boolean     $force_one_time Whether to key a one-time price for the amount,
+     *                                     distinct from the product's recurring terms.
+     * @param  string|null $currency       ISO 4217 currency for the price (null = site primary).
+     * @return string
+     */
+    private function terms_hash(
+        MeprProduct $prd,
+        int $amount,
+        bool $force_one_time = false,
+        ?string $currency = null
+    ): string {
+        $mepr_options = MeprOptions::fetch();
+
+        $terms = [
+            'currency'    => $this->hashed_currency($currency),
+            'amount'      => $amount,
+            'period'      => $prd->period,
+            'period_type' => $prd->period_type,
+            'product_id'  => $prd->ID,
+        ];
+
+        // Only a recurring product needs the marker to carve a one-time key
+        // distinct from its recurring one; a genuine one-time product already
+        // keys the same with or without the force, so it stays shareable.
+        if ($force_one_time && !$prd->is_one_time_payment()) {
+            $terms['one_time'] = true;
+        }
+
+        if (self::use_automatic_tax()) {
+            $terms['tax_behavior'] = $mepr_options->attr('tax_calc_type') === 'inclusive' ? 'inclusive' : 'exclusive';
+
+            $tax_code = MeprStripeTaxIntegration::get_product_tax_code($prd->ID);
+            if ($tax_code !== '') {
+                $terms['tax_code'] = $tax_code;
+            }
+        }
+
+        return md5(serialize($terms));
+    }
+
+    /**
+     * Compute the legacy hash of the payment terms for a product.
+     *
+     * The serialize order (currency, amount, period, period_type) is locked.
+     * It must reproduce byte-for-byte the hash computed from currency, amount,
+     * period, and period_type alone — without product_id or tax_behavior — so
+     * the lazy-migration path can still locate post_meta rows written under the
+     * legacy meta-key shape.
+     *
+     * @param  MeprProduct $prd      The MemberPress product.
+     * @param  string      $amount   The zero-decimal payment amount.
+     * @param  string|null $currency ISO 4217 currency for the price (null = site primary).
+     * @return string
+     */
+    private function legacy_terms_hash(MeprProduct $prd, string $amount, ?string $currency = null): string
+    {
+        $terms = [
+            'currency'    => $this->hashed_currency($currency),
+            'amount'      => $amount,
+            'period'      => $prd->period,
+            'period_type' => $prd->period_type,
+        ];
+
+        return md5(serialize($terms));
+    }
+
+    /**
+     * Determine whether Stripe should compute tax automatically for this gateway.
+     *
+     * New Stripe subscriptions, checkouts, and invoices use Stripe's native
+     * automatic_tax whenever tax calculations and site-level Stripe Tax are
+     * both enabled. There is no per-gateway opt-out.
+     *
+     * This is also the one guard core code uses before calling
+     * MeprStripeTaxIntegration. Brand builds that strip the integration
+     * report false here whatever the stored options say. It checks the
+     * class rather than MeprFeatures::active(): the integration registers
+     * its hooks when its file loads, before a feature filter could turn
+     * them off, so a filter could only switch Stripe Tax off halfway.
+     *
+     * @return boolean
+     */
+    public static function use_automatic_tax(): bool
+    {
+        return get_option('mepr_calculate_taxes')
+            && get_option('mepr_tax_stripe_enabled')
+            && MeprFeatures::class_usable('MeprStripeTaxIntegration');
+    }
+
+    /**
+     * Get the stored Stripe Price ID for a product's current payment terms.
+     *
+     * The deprecated mepr_product_get_stripe_plan_id filter still runs over
+     * the stored value (no replacement hook exists). Values without a
+     * price_/plan_ prefix are treated as missing.
+     *
+     * @param  MeprProduct $prd            The MemberPress product.
+     * @param  integer     $amount         The zero-decimal payment amount (excluding tax).
+     * @param  boolean     $force_one_time Whether to read the one-time price key for the amount.
+     * @param  string|null $currency       ISO 4217 currency for the price (null = site primary).
+     * @return string|null
+     */
+    public function get_stored_price_id(
+        MeprProduct $prd,
+        int $amount,
+        bool $force_one_time = false,
+        ?string $currency = null
+    ): ?string {
+        $price_id = get_post_meta($prd->ID, $this->price_id_meta_key($prd, $amount, $force_one_time, $currency), true);
+        $price_id = apply_filters_deprecated(
+            'mepr_product_get_stripe_plan_id',
+            [$price_id, $prd, $this->get_meta_gateway_id(), (string) $amount],
+            '1.12.18'
+        );
+
+        return $this->is_stripe_price_id($price_id) ? $price_id : null;
+    }
+
+    /**
+     * Store the Stripe Price ID for a product's current payment terms.
+     *
+     * @param MeprProduct $prd            The MemberPress product.
+     * @param integer     $amount         The zero-decimal payment amount (excluding tax).
+     * @param string      $price_id       The Stripe Price ID.
+     * @param boolean     $force_one_time Whether to store under the one-time price key.
+     * @param string|null $currency       ISO 4217 currency for the price (null = site primary).
+     */
+    public function set_stored_price_id(
+        MeprProduct $prd,
+        int $amount,
+        string $price_id,
+        bool $force_one_time = false,
+        ?string $currency = null
+    ): void {
+        update_post_meta($prd->ID, $this->price_id_meta_key($prd, $amount, $force_one_time, $currency), $price_id);
+    }
+
+    /**
+     * Get the stored Stripe Product ID for a product.
+     *
+     * @param  MeprProduct $prd             The MemberPress product.
+     * @param  boolean     $initial_payment Whether the product is for an initial payment.
+     * @return string|false
+     */
+    public function get_stored_product_id(MeprProduct $prd, bool $initial_payment = false)
+    {
+        return get_post_meta($prd->ID, $this->product_meta_key($prd, $initial_payment), true);
+    }
+
+    /**
+     * Store the Stripe Product ID for a product.
+     *
+     * @param MeprProduct $prd             The MemberPress product.
+     * @param string      $product_id      The Stripe Product ID.
+     * @param boolean     $initial_payment Whether the product is for an initial payment.
+     */
+    public function set_stored_product_id(MeprProduct $prd, $product_id, bool $initial_payment = false): void
+    {
+        update_post_meta($prd->ID, $this->product_meta_key($prd, $initial_payment), $product_id);
+    }
+
+    /**
+     * Delete all stored Stripe Product ID entries matching the given product ID.
+     *
+     * @param string $product_id The Stripe Product ID.
+     */
+    public function delete_stored_product_id($product_id): void
+    {
+        if (!is_string($product_id) || $product_id === '') {
+            return;
+        }
+
+        global $wpdb;
+
+        // Product IDs are stored under per-post suffixed keys for both the regular
+        // and initial-payment products, so match the value across both prefixes.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $meta_ids = $wpdb->get_col($wpdb->prepare(
+            'SELECT meta_id FROM %i WHERE meta_value = %s AND (meta_key LIKE %s OR meta_key LIKE %s)',
+            $wpdb->postmeta,
+            $product_id,
+            $wpdb->esc_like('_mepr_stripe_product_id_' . $this->get_meta_gateway_id()) . '%',
+            $wpdb->esc_like('_mepr_stripe_initial_payment_product_id_' . $this->get_meta_gateway_id()) . '%'
+        ));
+
+        if (is_array($meta_ids) && count($meta_ids)) {
+            foreach ($meta_ids as $meta_id) {
+                delete_metadata_by_mid('post', $meta_id);
+            }
+        }
+    }
+
+    /**
+     * Delete every stored coupon reference pointing at the given Stripe ID.
+     *
+     * Covers both key shapes, the recurring coupon key and the one-time
+     * coupon key. Matching is by value, so only rows referencing the deleted
+     * Stripe object are removed.
+     *
+     * The gateway owns this cleanup because it must happen in every build. A
+     * deleted Stripe coupon can never be charged against again, so a stored
+     * reference to it makes the next checkout that resolves the coupon fail
+     * against Stripe; the coupons module's own webhook listener is part of
+     * the strip manifest, so in a stripped build nothing else clears it. This
+     * touches only post meta and never the coupon model, so it survives the
+     * aggressive strip tier as well.
+     *
+     * @param string $coupon_id The Stripe Coupon ID.
+     */
+    public function delete_stored_coupon_id($coupon_id): void
+    {
+        if (!is_string($coupon_id) || $coupon_id === '') {
+            return;
+        }
+
+        global $wpdb;
+
+        $prefixes = [
+            '_mepr_stripe_coupon_id_' . $this->get_meta_gateway_id(),
+            '_mepr_stripe_onetime_coupon_id_' . $this->get_meta_gateway_id(),
+        ];
+
+        foreach ($prefixes as $prefix) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+            $meta_ids = $wpdb->get_col($wpdb->prepare(
+                'SELECT meta_id FROM %i WHERE meta_key LIKE %s AND meta_value = %s',
+                $wpdb->postmeta,
+                $wpdb->esc_like($prefix) . '%',
+                $coupon_id
+            ));
+
+            if (is_array($meta_ids) && count($meta_ids)) {
+                foreach ($meta_ids as $meta_id) {
+                    delete_metadata_by_mid('post', $meta_id);
+                }
+            }
+        }
+    }
+
+    /**
+     * Delete every stored price reference pointing at the given Stripe ID.
+     *
+     * Covers the current price key plus both released legacy shapes (the
+     * recurring plan key and the one-time price key). Matching is by
+     * value, so only rows referencing the deleted Stripe object are
+     * removed.
+     *
+     * @param string $price_id The Stripe Price (or legacy Plan) ID.
+     */
+    public function delete_stored_price_id($price_id): void
+    {
+        if (!is_string($price_id) || $price_id === '') {
+            return;
+        }
+
+        global $wpdb;
+
+        $prefixes = [
+            '_mepr_stripe_price_id_' . $this->get_meta_gateway_id(),
+            '_mepr_stripe_plan_id_' . $this->get_meta_gateway_id(),
+            '_mepr_stripe_onetime_price_id_',
+        ];
+
+        foreach ($prefixes as $prefix) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+            $meta_ids = $wpdb->get_col($wpdb->prepare(
+                'SELECT meta_id FROM %i WHERE meta_key LIKE %s AND meta_value = %s',
+                $wpdb->postmeta,
+                $wpdb->esc_like($prefix) . '%',
+                $price_id
+            ));
+
+            if (is_array($meta_ids) && count($meta_ids)) {
+                foreach ($meta_ids as $meta_id) {
+                    delete_metadata_by_mid('post', $meta_id);
+                }
+            }
+        }
     }
 }

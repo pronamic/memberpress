@@ -18,14 +18,13 @@ if ($group !== false && $group instanceof MeprGroup && $group->is_upgrade_path) 
 ?>
 <div class="product-options-panel">
   <?php if (!$product_in_upgrade_path) { ?>
-  <div id="mepr-simultaneous-purchases">
+  <div id="mepr-simultaneous-purchases" data-show-for-types="membership" style="margin-bottom: 1.5em;">
     <input type="checkbox" name="<?php echo esc_attr(MeprProduct::$simultaneous_subscriptions_str); ?>" id="<?php echo esc_attr(MeprProduct::$simultaneous_subscriptions_str); ?>" <?php checked($product->simultaneous_subscriptions); ?> />
-    <label for="<?php echo esc_attr(MeprProduct::$simultaneous_subscriptions_str); ?>"><?php esc_html_e('Allow users to create multiple, active subscriptions to this membership', 'memberpress'); ?></label>
+    <label for="<?php echo esc_attr(MeprProduct::$simultaneous_subscriptions_str); ?>"><?php esc_html_e('Allow users to create multiple, active subscriptions to this membership product', 'memberpress'); ?></label>
   </div>
-  <br/>
   <?php } ?>
   <div id="mepr-who-can-purchase">
-    <label><?php esc_html_e('Who can purchase this Membership', 'memberpress'); ?></label>
+    <label><?php esc_html_e('Who can purchase this Product', 'memberpress'); ?></label>
     <ol id="who-can-purchase-list" class="mepr-sortable">
       <?php MeprProductsHelper::get_who_can_purchase_items($product); ?>
     </ol>

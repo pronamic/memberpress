@@ -22,7 +22,11 @@ defined('ABSPATH') || exit;
   <div id="page" class="site guest-layout">
     <header id="masthead" class="site-header">
       <div class="site-branding">
-        <a href="<?php echo esc_url(home_url()); ?>"><img class="site-logo" src="<?php echo esc_url($logo); ?>" /></a>
+        <?php if (! empty($logo)) : ?>
+          <a href="<?php echo esc_url(home_url()); ?>"><img class="site-logo" src="<?php echo esc_url($logo); ?>" alt="<?php echo esc_attr($logo_alt); ?>" /></a>
+        <?php else : ?>
+          <a class="site-title" href="<?php echo esc_url(home_url()); ?>"><?php echo esc_html(get_bloginfo('name', 'display')); ?></a>
+        <?php endif; ?>
       </div><!-- .site-branding -->
     </header><!-- #masthead -->
     <!-- ../assets/logo.svg -->
@@ -54,8 +58,9 @@ defined('ABSPATH') || exit;
         <?php } ?>
     </main>
 
+  </div><!-- #page -->
 
-    <?php wp_footer(); ?>
-  </body>
+<?php wp_footer(); ?>
+</body>
 
 </html>

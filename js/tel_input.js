@@ -1,25 +1,60 @@
-// Ensure meprTel.i18n exists with fallback translations
 if (typeof meprTel === 'undefined') {
   var meprTel = {};
 }
 if (typeof meprTel.i18n === 'undefined') {
   meprTel.i18n = {
-    selectCountryCode: 'Select country code',
-    countryCodeOptions: 'Country code options',
     countryChangedTo: 'Country changed to',
     countryCode: 'country code',
-    phoneNumberInput: 'Phone number input'
+    phoneNumberInput: 'Phone number input',
+    noSearchResults: 'No results found',
+    oneSearchResult: '1 result found',
+    searchResults: '%s results found'
   };
+}
+if (typeof meprTel.uiTranslations === 'undefined') {
+  meprTel.uiTranslations = {
+    selectedCountryAriaLabel: 'Change country for phone number, currently selected ${countryName} (${dialCode})',
+    noCountrySelected: 'Select country for phone number',
+    countryListAriaLabel: 'List of countries',
+    searchPlaceholder: 'Search',
+    clearSearchAriaLabel: 'Clear search',
+    searchEmptyState: 'No results found'
+  };
+}
+
+function meprGetTelephoneNumber(input) {
+  if (!input || !window.intlTelInput || typeof window.intlTelInput.getInstance !== 'function') {
+    return input ? input.value : '';
+  }
+
+  var iti = window.intlTelInput.getInstance(input);
+  var telephoneNumber = iti && typeof iti.getNumber === 'function' ? iti.getNumber() : '';
+
+  return telephoneNumber || input.value;
+}
+
+function meprGetSearchSummaryAria(resultCount) {
+  if (resultCount === 0) {
+    return meprTel.i18n.noSearchResults;
+  }
+
+  if (resultCount === 1) {
+    return meprTel.i18n.oneSearchResult;
+  }
+
+  return meprTel.i18n.searchResults.replace('%s', resultCount);
 }
 
 var telInputs = document.querySelectorAll(".mepr-tel-input");
 telInputs.forEach(input => {
   var iti = window.intlTelInput(input, {
     separateDialCode: true,
+    strictMode: false,
     initialCountry: meprTel.defaultCountry,
-    utilsScript: meprTel.utilsUrl,
     onlyCountries: meprTel.onlyCountries ? meprTel.onlyCountries : [],
-    i18n: 'fr',
+    uiTranslations: Object.assign({}, meprTel.uiTranslations, {
+      searchSummaryAria: meprGetSearchSummaryAria
+    })
   });
 
   adjustPadding(input); // On load
@@ -31,179 +66,15 @@ telInputs.forEach(input => {
 });
 
 function enhanceAccessibility(input, iti) {
-  // Add a delay to ensure intl-tel-input has finished initialization
+  // Add a delay to ensure intl-tel-input has finished initialization.
   setTimeout(function() {
     try {
-      // Get the container created by intl-tel-input
-      var itiContainer = input.parentElement;
-      if (!itiContainer || !itiContainer.classList.contains('iti')) {
-        return; // Not an intl-tel-input container
-      }
-
-      // Find the selected flag element that's causing accessibility issues
-      var selectedFlag = itiContainer.querySelector('.iti__selected-flag');
-
-      if (selectedFlag && selectedFlag.nodeType === Node.ELEMENT_NODE) {
-        // Only add attributes if they don't already exist (avoid conflicts)
-        if (!selectedFlag.getAttribute('role')) {
-          selectedFlag.setAttribute('role', 'button');
-        }
-        if (!selectedFlag.getAttribute('aria-haspopup')) {
-          selectedFlag.setAttribute('aria-haspopup', 'listbox');
-        }
-        if (!selectedFlag.getAttribute('aria-expanded')) {
-          selectedFlag.setAttribute('aria-expanded', 'false');
-        }
-        if (!selectedFlag.getAttribute('aria-label')) {
-          selectedFlag.setAttribute('aria-label', meprTel.i18n.selectCountryCode);
-        }
-        if (!selectedFlag.getAttribute('tabindex')) {
-          selectedFlag.setAttribute('tabindex', '0');
-        }
-
-        // Add unique IDs for ARIA relationships
-        var inputId = input.getAttribute('id') || 'phone-input-' + Math.random().toString(36).substring(2, 11);
-        var listboxId = inputId + '-listbox';
-
-        // Set aria-controls immediately to satisfy validation requirements
-        // The referenced element will be created when dropdown is opened
-        if (!selectedFlag.getAttribute('aria-controls')) {
-          selectedFlag.setAttribute('aria-controls', listboxId);
-
-          // Create a temporary placeholder element to satisfy ARIA validation
-          // This will be replaced when the actual dropdown is created
-          createPlaceholderDropdown(itiContainer, listboxId);
-        }
-
-        // Use a less intrusive approach - only observe existing elements
-        enhanceDropdownAccessibility(itiContainer, listboxId, selectedFlag);
-
-        // Use passive event listeners to avoid conflicts
-        setupAccessibilityObserver(itiContainer, selectedFlag);
-
-        // Add safe keyboard navigation
-        addKeyboardNavigation(selectedFlag);
-      }
-
-      // Enhance the phone input itself safely
       enhancePhoneInput(input);
-
-      // Add live region for announcements
       setupLiveRegion(input, iti);
-
     } catch (e) {
       console.warn('MemberPress phone accessibility: Error enhancing accessibility', e);
     }
-  }, 200); // Increased delay to avoid conflicts
-}
-
-function createPlaceholderDropdown(itiContainer, listboxId) {
-  // Check if placeholder already exists
-  var existingPlaceholder = document.getElementById(listboxId);
-  if (existingPlaceholder) {
-    return; // Already exists
-  }
-
-  // Create a hidden placeholder element to satisfy ARIA validation
-  var placeholder = document.createElement('div');
-  placeholder.id = listboxId;
-  placeholder.style.display = 'none';
-  placeholder.setAttribute('role', 'listbox');
-  placeholder.setAttribute('aria-label', meprTel.i18n.countryCodeOptions);
-  placeholder.setAttribute('data-placeholder', 'true');
-
-  // Append to container but keep hidden
-  itiContainer.appendChild(placeholder);
-}
-
-function enhanceDropdownAccessibility(itiContainer, listboxId, selectedFlag) {
-  // Look for dropdown when it's actually created (lazy approach)
-  var checkDropdown = function() {
-    var dropdown = itiContainer.querySelector('.iti__country-list');
-    if (dropdown && !dropdown.getAttribute('role')) {
-      // Remove placeholder element if it exists
-      var placeholder = itiContainer.querySelector('[data-placeholder="true"]');
-      if (placeholder) {
-        placeholder.remove();
-      }
-
-      dropdown.setAttribute('id', listboxId);
-      dropdown.setAttribute('role', 'listbox');
-      dropdown.setAttribute('aria-label', meprTel.i18n.countryCodeOptions);
-
-      // aria-controls is already set, just ensure the dropdown has the correct ID
-      // This ensures the ARIA relationship is valid
-
-      // Enhance country items when dropdown is opened
-      var countryItems = dropdown.querySelectorAll('.iti__country');
-      countryItems.forEach((item, index) => {
-        if (item && !item.getAttribute('role')) {
-          item.setAttribute('role', 'option');
-          item.setAttribute('id', listboxId + '-option-' + index);
-          item.setAttribute('aria-selected', 'false');
-        }
-      });
-    }
-  };
-
-  // Check immediately and also when container changes
-  checkDropdown();
-
-  // Set up observer for when dropdown gets created
-  var dropdownObserver = new MutationObserver(function(mutations) {
-    mutations.forEach(function(mutation) {
-      if (mutation.type === 'childList') {
-        checkDropdown();
-      }
-    });
-  });
-
-  dropdownObserver.observe(itiContainer, {
-    childList: true,
-    subtree: true
-  });
-}
-
-function setupAccessibilityObserver(itiContainer, selectedFlag) {
-  // Observe class changes for aria-expanded updates
-  var classObserver = new MutationObserver(function(mutations) {
-    mutations.forEach(function(mutation) {
-      if (mutation.type === 'attributes' && mutation.attributeName === 'class') {
-        try {
-          var isOpen = itiContainer.classList.contains('iti__country-list-open');
-          if (selectedFlag && selectedFlag.getAttribute && selectedFlag.setAttribute) {
-            selectedFlag.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-          }
-        } catch (e) {
-          // Silently handle errors to avoid breaking functionality
-        }
-      }
-    });
-  });
-
-  classObserver.observe(itiContainer, {
-    attributes: true,
-    attributeFilter: ['class']
-  });
-}
-
-function addKeyboardNavigation(selectedFlag) {
-  // Use passive event listener to avoid conflicts
-  selectedFlag.addEventListener('keydown', function(e) {
-    try {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        // Use a safer click simulation
-        setTimeout(function() {
-          if (selectedFlag.click) {
-            selectedFlag.click();
-          }
-        }, 10);
-      }
-    } catch (e) {
-      // Silently handle errors
-    }
-  }, { passive: false });
+  }, 200);
 }
 
 function enhancePhoneInput(input) {
@@ -218,6 +89,12 @@ function enhancePhoneInput(input) {
     }
   }
 }
+
+/*
+ * Tracks the countrychange handler bound to each input so setupLiveRegion() can remove the
+ * actual prior listener instead of a freshly-constructed reference that was never registered.
+ */
+var meprTelCountryChangeHandlers = new WeakMap();
 
 function setupLiveRegion(input, iti) {
   // Add live region for country code announcements
@@ -235,7 +112,15 @@ function setupLiveRegion(input, iti) {
     document.body.appendChild(liveRegion);
   }
 
-  // Use one-time event listener to avoid multiple bindings
+  /*
+   * Remove the listener actually bound by a prior call, if any, so re-running this
+   * function for the same input (e.g. a reopened modal) never accumulates listeners
+   */
+  var previousHandler = meprTelCountryChangeHandlers.get(input);
+  if (previousHandler) {
+    input.removeEventListener('countrychange', previousHandler);
+  }
+
   var countryChangeHandler = function() {
     try {
       var selectedCountryData = iti.getSelectedCountryData();
@@ -248,14 +133,18 @@ function setupLiveRegion(input, iti) {
     }
   };
 
-  // Remove any existing listener and add new one
-  input.removeEventListener('countrychange', countryChangeHandler);
   input.addEventListener('countrychange', countryChangeHandler);
+  meprTelCountryChangeHandlers.set(input, countryChangeHandler);
 }
 
 function adjustPadding(input) {
-  var flagContainer = input.parentElement.querySelector('.iti__flag-container'),
-      flagWidth = window.getComputedStyle(flagContainer).getPropertyValue('width'),
+  var flagContainer = input.parentElement.querySelector('.iti__country-container');
+
+  if (!flagContainer) {
+    return;
+  }
+
+  var flagWidth = window.getComputedStyle(flagContainer).getPropertyValue('width'),
       adjustedWidth = `${parseInt(flagWidth) + 10}px`;
 
   // Check if body has RTL class
@@ -274,7 +163,7 @@ document.querySelectorAll('.mepr-profile-details__button').forEach(button => {
       telInputs.forEach(input => {
         adjustPadding(input);
         // Re-apply accessibility enhancements for dynamically loaded forms
-        var iti = window.intlTelInputGlobals.getInstance(input);
+        var iti = window.intlTelInput.getInstance(input);
         if (iti) {
           enhanceAccessibility(input, iti);
         }

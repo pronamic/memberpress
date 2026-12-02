@@ -112,13 +112,13 @@
 
 <!-- HIDDEN STUFF FOR JS HERE -->
   <div id="mepr-reports-hidden-stuff">
-    <div id="mepr-reports-main-view" data-value="<?php echo (isset($_GET['main-view']) && !empty($_GET['main-view'])) ? esc_attr(sanitize_text_field(wp_unslash($_GET['main-view']))) : 'monthly'; ?>"></div>
+    <div id="mepr-reports-main-view" data-value="<?php echo esc_attr(MeprAppCtrl::get_param('main-view') ?: 'monthly'); ?>"></div>
     <div id="mepr-reports-current-data"
       data-current-product="<?php echo esc_attr($curr_product); ?>"
       data-current-month="<?php echo esc_attr($curr_month); ?>"
       data-current-year="<?php echo esc_attr($curr_year); ?>"
     ></div>
-    <div id="mepr-reports-pie-title" data-value="<?php esc_attr_e('Total Transactions By Membership', 'memberpress'); ?>"></div>
+    <div id="mepr-reports-pie-title" data-value="<?php esc_attr_e('Total Transactions By Product', 'memberpress'); ?>"></div>
     <div id="mepr-reports-monthly-areas-title" data-value="<?php esc_attr_e('Amounts By Day Of Month', 'memberpress'); ?>"></div>
     <div id="mepr-reports-monthly-transactions-title" data-value="<?php esc_attr_e('Transactions By Day Of Month', 'memberpress'); ?>"></div>
     <div id="mepr-reports-monthly-htitle" data-value="<?php esc_attr_e('Day Of Month', 'memberpress'); ?>"></div>

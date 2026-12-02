@@ -11,14 +11,14 @@ class MeprEvent extends MeprBaseModel
      *
      * @var string
      */
-    public static $users_str         = 'users';
+    public static $users_str = 'users';
 
     /**
      * Event type for transaction related events.
      *
      * @var string
      */
-    public static $transactions_str  = 'transactions';
+    public static $transactions_str = 'transactions';
 
     /**
      * Event type for subscription related events.
@@ -32,7 +32,7 @@ class MeprEvent extends MeprBaseModel
      *
      * @var string
      */
-    public static $drm_str           = 'drm';
+    public static $drm_str = 'drm';
 
     /**
      * Event name for login events.

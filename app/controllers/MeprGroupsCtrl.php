@@ -134,9 +134,9 @@ class MeprGroupsCtrl extends MeprCptCtrl
                 return $new_content[$current_post->ID];
             }
 
-            ob_start();
-            self::display_pricing_boxes($group);
-            $content .= ob_get_clean();
+            $content .= MeprView::capture(static function () use ($group) {
+                self::display_pricing_boxes($group);
+            });
         }
 
         // See notes above.
@@ -223,6 +223,7 @@ class MeprGroupsCtrl extends MeprCptCtrl
         if (
             MeprReadyLaunchCtrl::template_enabled('pricing')
             || MeprAppHelper::has_block('memberpress/pro-pricing-table')
+            || MeprHooks::apply_filters('mepr_pro_templates_has_pricing_block', false)
         ) {
             MeprView::render('/readylaunch/groups/front_groups_page', get_defined_vars());
         } elseif (!empty($group->modern_template)) {
@@ -247,7 +248,7 @@ class MeprGroupsCtrl extends MeprCptCtrl
             'ID'             => __('ID', 'memberpress'),
             'title'          => __('Group Title', 'memberpress'),
             'url'            => __('URL', 'memberpress'),
-            'group-products' => __('Memberships in Group', 'memberpress'),
+            'group-products' => __('Membership Products in Group', 'memberpress'),
         ];
         return $columns;
     }
@@ -371,10 +372,8 @@ class MeprGroupsCtrl extends MeprCptCtrl
             $group->disable_change_plan_popup = isset($_POST[MeprGroup::$disable_change_plan_popup_str]);
             $group->is_upgrade_path           = isset($_POST[MeprGroup::$is_upgrade_path_str]);
             $group->upgrade_path_reset_period = isset($_POST[MeprGroup::$upgrade_path_reset_period_str]);
-            $group->auto_apply_coupons        = isset($_POST[MeprGroup::$auto_apply_coupons_str]);
-            $group->coupon_discount_note      = isset($_POST[MeprGroup::$coupon_discount_note_str])
-                ? sanitize_text_field(wp_unslash($_POST[MeprGroup::$coupon_discount_note_str]))
-                : '';
+            // Coupon fields are owned by MeprCouponsCtrl::save_group_postdata
+            // (save_post priority 11), so stripped builds cannot wipe them.
             // $group->group_page_style_options = self::get_style_options_array();
             // Handle modern vs legacy template type.
             $template_type = sanitize_text_field(
@@ -444,8 +443,7 @@ class MeprGroupsCtrl extends MeprCptCtrl
             $group->alternate_group_url           = sanitize_text_field(
                 wp_unslash($_POST[MeprGroup::$alternate_group_url_str] ?? '')
             );
-            self::store_chosen_products($group->ID);
-            self::store_group_coupons($group);
+            self::store_chosen_products($group->ID, $_POST[MeprGroup::$products_str]['product'] ?? null);
             $group->use_custom_template = isset($_POST['_mepr_use_custom_template']);
             $group->custom_template     = isset($_POST['_mepr_custom_template'])
                 ? sanitize_text_field(wp_unslash($_POST['_mepr_custom_template']))
@@ -476,7 +474,7 @@ class MeprGroupsCtrl extends MeprCptCtrl
             // Some themes rely on this meta key to be set to use the custom template, and they don't use locate_template.
             if ($group->use_custom_template && !empty($group->custom_template)) {
                 update_post_meta($group->ID, '_wp_page_template', $group->custom_template);
-            } else {
+            } elseif (apply_filters('mepr_cpt_allow_resetting_to_default_template', true, $group)) {
                 update_post_meta($group->ID, '_wp_page_template', '');
             }
         }
@@ -517,17 +515,18 @@ class MeprGroupsCtrl extends MeprCptCtrl
     /**
      * Store chosen products for the group.
      *
-     * @param  integer $group_id The ID of the group.
+     * @param  integer    $group_id        The ID of the group.
+     * @param  array|null $chosen_products The posted product IDs, in order.
      * @return void
      */
-    public static function store_chosen_products($group_id)
+    public static function store_chosen_products($group_id, $chosen_products)
     {
-        if (isset($_POST[MeprGroup::$products_str]['product'])) {
+        if (is_array($chosen_products)) {
             // Zero out old memberships before assigning the new ones.
             self::zero_out_old_products($group_id);
 
-            for ($index = 0; $index < (count($_POST[MeprGroup::$products_str]['product']) - 1); $index++) {
-                $product_id = intval(sanitize_key($_POST[MeprGroup::$products_str]['product'][$index] ?? 0));
+            for ($index = 0; $index < (count($chosen_products) - 1); $index++) {
+                $product_id = intval(sanitize_key($chosen_products[$index] ?? 0));
                 $prd        = new MeprProduct($product_id);
 
                 if ($prd->ID) {
@@ -537,68 +536,6 @@ class MeprGroupsCtrl extends MeprCptCtrl
                 }
             }
         }
-    }
-
-    /**
-     * Store group coupons for the group.
-     *
-     * @param  MeprGroup $group The group.
-     * @return void
-     */
-    private static function store_group_coupons($group)
-    {
-        $post_prefix = MeprGroup::$group_coupons_str;
-        if (!isset($_POST[$post_prefix]) || !is_array($_POST[$post_prefix])) {
-            // Early bail.
-            $group->group_coupons = [];
-            return;
-        }
-
-        $group_coupons = [];
-
-        // Process each coupon entry in POST data.
-        // Structure: $_POST[$post_prefix][$index] = ['coupon_id' => ..., 'should_apply' => ..., 'apply_month' => ..., 'apply_day' => ..., 'should_unapply' => ..., 'unapply_month' => ..., etc.].
-        foreach ($_POST[$post_prefix] as $index => $coupon_data) {
-            // Skip template entry (has TEMPLATE_INDEX as key or empty coupon_id).
-            if (!is_numeric($index) || !isset($coupon_data[MeprGroup::$group_coupon_coupon_id_str])) {
-                continue;
-            }
-            $coupon_id = intval($coupon_data[MeprGroup::$group_coupon_coupon_id_str] ?? 0);
-
-            if ($coupon_id > 0) {
-                $group_coupons[] = array_merge(
-                    ['coupon_id' => $coupon_id],
-                    self::prepare_coupon_dates_data_for_db($coupon_data)
-                );
-            }
-        }
-
-        $group->group_coupons = $group_coupons;
-        $group->store_meta();
-    }
-
-    /**
-     * Prepare coupon dates data for database storage.
-     *
-     * @param  array $coupon_data The coupon data.
-     * @return array The prepared coupon dates data with field map keys.
-     */
-    private static function prepare_coupon_dates_data_for_db(array $coupon_data): array
-    {
-        $field_map         = MeprGroupsHelper::get_group_coupon_field_map();
-        $coupon_dates_data = MeprCouponsHelper::process_date_fields(
-            $coupon_data,
-            $field_map
-        );
-
-        return [
-            $field_map['should_start']   => $coupon_dates_data['should_start'],
-            $field_map['start_date_ts']  => $coupon_dates_data['start_date_ts'],
-            $field_map['start_timezone'] => $coupon_dates_data['start_timezone'],
-            $field_map['should_end']     => $coupon_dates_data['should_end'],
-            $field_map['end_date_ts']    => $coupon_dates_data['end_date_ts'],
-            $field_map['end_timezone']   => $coupon_dates_data['end_timezone'],
-        ];
     }
 
     // Deletes all memberships from the given group. We purge memberships before saving the new one's.
@@ -663,6 +600,13 @@ class MeprGroupsCtrl extends MeprCptCtrl
 
         if ($current_screen->post_type === MeprGroup::$cpt) {
             wp_enqueue_style('wp-color-picker');
+
+            /*
+             * Coupon search assets (Tom Select + admin_coupon_search.js) are
+             * owned by MeprCouponsCtrl::admin_enqueue_scripts, which also
+             * covers this screen. They must not be dependencies here or a
+             * stripped build would silently drop all group admin assets.
+             */
             wp_enqueue_style(
                 'mepr-groups-css',
                 MEPR_CSS_URL . '/admin-groups.css',
@@ -694,7 +638,10 @@ class MeprGroupsCtrl extends MeprCptCtrl
             wp_localize_script(
                 'mepr-groups-js',
                 'MeprAdminGroups',
-                ['readylaunch_enabled' => MeprReadyLaunchCtrl::template_enabled('pricing')]
+                [
+                    'readylaunch_enabled' => MeprReadyLaunchCtrl::template_enabled('pricing'),
+                    'nonce'              => wp_create_nonce('mepr_is_product_already_in_group'),
+                ]
             );
         }
     }
@@ -706,6 +653,13 @@ class MeprGroupsCtrl extends MeprCptCtrl
      */
     public static function is_product_already_in_group()
     {
+        check_ajax_referer('mepr_is_product_already_in_group', 'nonce');
+
+        // If this isn't a MemberPress authorized user, then bail.
+        if (!MeprUtils::is_mepr_admin()) {
+            wp_die(esc_html__('Forbidden', 'memberpress'), '', 403);
+        }
+
         if (!isset($_POST['product_id'])) {
             esc_html_e('Unknown error has occured.', 'memberpress');
             die();
@@ -728,7 +682,7 @@ class MeprGroupsCtrl extends MeprCptCtrl
             foreach ($products as $p) {
                 if ((int) $p->ID === (int) $_POST['product_id']) {
                     // phpcs:ignore Generic.Files.LineLength.TooLong
-                    esc_html_e('This membership already belongs to another group. If you assign it to this group, it will be removed from the other.', 'memberpress');
+                    esc_html_e('This membership product already belongs to another group. If you assign it to this group, it will be removed from the other.', 'memberpress');
                     die();
                 }
             }
@@ -875,11 +829,11 @@ class MeprGroupsCtrl extends MeprCptCtrl
             $group = new MeprGroup($atts['group_id']);
             $theme = (isset($atts['theme']) ? $atts['theme'] : null);
 
-            ob_start();
+            $price_boxes = MeprView::capture(static function () use ($group, $theme, $atts) {
+                self::display_pricing_boxes($group, $theme, $atts);
+            });
 
-            self::display_pricing_boxes($group, $theme, $atts);
-
-            return ob_get_clean();
+            return $price_boxes;
         }
 
         // No validation needed here as the below function does it all

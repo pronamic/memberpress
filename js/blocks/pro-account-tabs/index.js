@@ -10,7 +10,6 @@ import { registerBlockType } from '@wordpress/blocks';
  */
 import Edit from './edit';
 import { __ } from '@wordpress/i18n';
-import './editor.scss';
 
 /**
  * Every block starts by registering a new block type definition.
@@ -18,6 +17,7 @@ import './editor.scss';
  * @see https://developer.wordpress.org/block-editor/developers/block-api/#registering-a-block
  */
 registerBlockType('memberpress/pro-account-tabs', {
+  apiVersion: 3,
   title: __("MP ReadyLaunch™ Account", "memberpress"),
   icon: "open-folder", // https://developer.wordpress.org/resource/dashicons/
   category: "memberpress",

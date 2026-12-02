@@ -207,7 +207,7 @@ class MeprSubscriptionsHelper
 
         $pms = array_keys($mepr_options->integrations);
 
-        $value = isset($_POST[$field_name]) ? sanitize_text_field(wp_unslash($_POST[$field_name])) : $value;
+        $value = MeprAppCtrl::get_param($field_name, $value);
 
         ?>
     <select name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-multi-select mepr-payment-methods-select">

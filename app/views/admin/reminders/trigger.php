@@ -2,7 +2,7 @@
     die('You are not allowed to call this page directly.');
 } ?>
 
-<input type="text" size="2" name="<?php echo esc_attr(MeprReminder::$trigger_length_str); ?>" id="<?php echo esc_attr(MeprReminder::$trigger_length_str); ?>" value="<?php echo esc_attr($reminder->trigger_length); ?>" />
+<input type="number" min="0" step="1" style="width: 5em;" name="<?php echo esc_attr(MeprReminder::$trigger_length_str); ?>" id="<?php echo esc_attr(MeprReminder::$trigger_length_str); ?>" value="<?php echo esc_attr($reminder->trigger_length); ?>" />
 <select name="<?php echo esc_attr(MeprReminder::$trigger_interval_str); ?>" id="<?php echo esc_attr(MeprReminder::$trigger_interval_str); ?>">
   <option value="hours"<?php selected($reminder->trigger_interval, 'hours'); ?>><?php esc_html_e('hours', 'memberpress'); ?></option>
   <option value="days"<?php selected($reminder->trigger_interval, 'days'); ?>><?php esc_html_e('days', 'memberpress'); ?></option>

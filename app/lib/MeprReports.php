@@ -7,6 +7,208 @@ if (!defined('ABSPATH')) {
 class MeprReports
 {
     /**
+     * Valid date bound to a disabled date filter, since strict SQL modes reject ''.
+     */
+    private const NO_DATE = '1000-01-01';
+
+    /**
+     * SQL basis for primary-currency report aggregates: amount_primary when set, else the
+     * charged amount (unbackfilled/legacy rows). Static SQL — safe inside prepared queries.
+     *
+     * @param  string $alias Optional table alias.
+     * @return string
+     */
+    public static function primary_amount_sql($alias = '')
+    {
+        $p = $alias !== '' ? $alias . '.' : '';
+
+        return "CASE WHEN {$p}amount_primary > 0 THEN {$p}amount_primary ELSE {$p}amount END";
+    }
+
+    /**
+     * SQL for the tax amount in the primary currency, derived per row at the transaction's own
+     * conversion ratio (divide-by-zero guarded). Static SQL — safe inside prepared queries.
+     *
+     * @param  string $alias Optional table alias.
+     * @return string
+     */
+    public static function primary_tax_sql($alias = '')
+    {
+        $p = $alias !== '' ? $alias . '.' : '';
+
+        return "CASE WHEN {$p}amount > 0 THEN {$p}tax_amount * (" . self::primary_amount_sql($alias) . ") / {$p}amount ELSE {$p}tax_amount END";
+    }
+
+    /**
+     * SQL for the gross total in the primary currency, derived per row at the transaction's own
+     * conversion ratio (no total_primary column exists). Static SQL — safe inside prepared queries.
+     *
+     * @param  string $alias Optional table alias.
+     * @return string
+     */
+    public static function primary_total_sql($alias = '')
+    {
+        $p = $alias !== '' ? $alias . '.' : '';
+
+        return "CASE WHEN {$p}amount > 0 THEN {$p}total * (" . self::primary_amount_sql($alias) . ") / {$p}amount ELSE {$p}total END";
+    }
+
+    /**
+     * Query the primary-currency totals of payment transactions.
+     *
+     * Every filter is optional: a missing, empty or zero value switches it off. Rows are grouped by
+     * day, month or status when asked to; otherwise one row covers every match, and no row comes
+     * back when nothing matches.
+     *
+     * @param array $args The filters and the grouping. Keys: statuses (array of statuses to include),
+     *                    year, month, day, product (ID, or null or 'all' for every product), start and
+     *                    end (inclusive Y-m-d bounds, used together), recurring (only payments of
+     *                    subscriptions with more than one complete or refunded payment) and group
+     *                    ('day', 'month' or 'status').
+     *
+     * @return array Rows holding mepr_period (day or month), mepr_status, cnt, amount, tax and total.
+     */
+    private static function transaction_totals(array $args)
+    {
+        global $wpdb;
+
+        $statuses = $args['statuses'];
+
+        if (!$statuses) {
+            return [];
+        }
+
+        $year      = (int) ($args['year'] ?? 0);
+        $month     = (int) ($args['month'] ?? 0);
+        $day       = (int) ($args['day'] ?? 0);
+        $product   = $args['product'] ?? null;
+        $product   = ($product === null || $product === 'all') ? 0 : (int) $product;
+        $has_range = (int) isset($args['start'], $args['end']);
+        $recurring = (int) !empty($args['recurring']);
+        $group     = (int) array_search($args['group'] ?? '', ['', 'day', 'month', 'status'], true);
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        return $wpdb->get_results(
+            $wpdb->prepare(
+                'SELECT y.mepr_period, y.mepr_status, COUNT(*) AS cnt,
+                    SUM(y.amt) AS amount, SUM(y.tax) AS tax, SUM(y.amt) + SUM(y.tax) AS total
+                FROM (
+                    SELECT x.mepr_period, x.mepr_status, x.amt,
+                        CASE WHEN x.amount > 0 THEN x.tax_amount * x.amt / x.amount ELSE x.tax_amount END AS tax
+                    FROM (
+                        SELECT CASE %d
+                                WHEN 1 THEN DAY(t.created_at)
+                                WHEN 2 THEN MONTH(t.created_at)
+                                ELSE 0
+                            END AS mepr_period,
+                            CASE %d WHEN 3 THEN t.status ELSE \'\' END AS mepr_status,
+                            t.amount, t.tax_amount,
+                            CASE WHEN t.amount_primary > 0 THEN t.amount_primary ELSE t.amount END AS amt
+                        FROM %i AS t
+                        WHERE t.txn_type = %s
+                        AND t.status IN (' . implode(',', array_fill(0, count($statuses), '%s')) . ')
+                        AND (%d = 0 OR YEAR(t.created_at) = %d)
+                        AND (%d = 0 OR MONTH(t.created_at) = %d)
+                        AND (%d = 0 OR DAY(t.created_at) = %d)
+                        AND (%d = 0 OR t.product_id = %d)
+                        AND (%d = 0 OR (DATE(t.created_at) >= %s AND DATE(t.created_at) <= %s))
+                        AND (%d = 0 OR t.subscription_id IN (
+                            SELECT r.subscription_id
+                            FROM %i AS r
+                            WHERE r.subscription_id > 0
+                            AND (r.status = %s OR r.status = %s)
+                            AND r.txn_type = %s
+                            GROUP BY r.subscription_id
+                            HAVING COUNT(*) > 1
+                        ))
+                    ) AS x
+                ) AS y
+                GROUP BY y.mepr_period, y.mepr_status',
+                array_merge(
+                    [$group, $group, $wpdb->mepr_transactions, MeprTransaction::$payment_str],
+                    $statuses,
+                    [
+                        $year,
+                        $year,
+                        $month,
+                        $month,
+                        $day,
+                        $day,
+                        $product,
+                        $product,
+                        $has_range,
+                        $args['start'] ?? self::NO_DATE,
+                        $args['end'] ?? self::NO_DATE,
+                        $recurring,
+                        $wpdb->mepr_transactions,
+                        MeprTransaction::$complete_str,
+                        MeprTransaction::$refunded_str,
+                        MeprTransaction::$payment_str,
+                    ]
+                )
+            )
+        );
+    }
+
+    /**
+     * Build one row of the per-day, per-month and widget reports.
+     *
+     * The p, f, c and r columns hold the pending, failed, complete and refunded figures: amounts
+     * (null when empty) or counts ('0' when empty). Amount rows can also carry x, the tax of the
+     * complete rows, and t, the amount plus tax of the complete and refunded rows.
+     *
+     * @param array   $row            The leading columns of the row, such as the period.
+     * @param string  $type           The type of data ('amounts' or 'counts').
+     * @param boolean $with_tax_total Whether amount rows get the x and t columns.
+     * @param array   $filters        The filters passed to transaction_totals().
+     *
+     * @return object The row.
+     */
+    private static function period_row(array $row, $type, $with_tax_total, array $filters)
+    {
+        $by_status = [];
+        $statuses  = [
+            'p' => MeprTransaction::$pending_str,
+            'f' => MeprTransaction::$failed_str,
+            'c' => MeprTransaction::$complete_str,
+            'r' => MeprTransaction::$refunded_str,
+        ];
+
+        $rows = self::transaction_totals($filters + [
+            'statuses' => array_values($statuses),
+            'group'    => 'status',
+        ]);
+
+        foreach ($rows as $totals) {
+            $by_status[$totals->mepr_status] = $totals;
+        }
+
+        $amounts = ($type === 'amounts');
+        $figure  = $amounts ? 'amount' : 'cnt';
+
+        foreach ($statuses as $key => $status) {
+            $row[$key] = isset($by_status[$status]) ? $by_status[$status]->$figure : ($amounts ? null : '0');
+        }
+
+        if ($amounts && $with_tax_total) {
+            $complete = $by_status[MeprTransaction::$complete_str] ?? null;
+            $refunded = $by_status[MeprTransaction::$refunded_str] ?? null;
+
+            $row['x'] = $complete->tax ?? null;
+
+            /*
+             * The total is null unless a tax figure exists, and rows without tax still add their amount.
+             */
+            $taxes    = array_filter([$complete->tax ?? null, $refunded->tax ?? null], static fn($tax) => $tax !== null);
+            $row['t'] = $taxes
+                ? (string) (array_sum($taxes) + (float) ($complete->amount ?? 0) + (float) ($refunded->amount ?? 0))
+                : null;
+        }
+
+        return (object) $row;
+    }
+
+    /**
      * Get the count of transactions based on status and optional date and product filters.
      *
      * @param string  $status  The transaction status.
@@ -19,52 +221,13 @@ class MeprReports
      */
     public static function get_transactions_count($status, $day = false, $month = false, $year = false, $product = null)
     {
-        global $wpdb;
-
-        $where_conditions = [];
-        $prepare_values = [];
-
-        // Add status condition.
-        $where_conditions[] = 'status = %s';
-        $prepare_values[] = $status;
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions if provided.
-        if ($month) {
-            $where_conditions[] = 'MONTH(created_at) = %d';
-            $prepare_values[] = (int)$month;
-        }
-
-        if ($day) {
-            $where_conditions[] = 'DAY(created_at) = %d';
-            $prepare_values[] = (int)$day;
-        }
-
-        if ($year) {
-            $where_conditions[] = 'YEAR(created_at) = %d';
-            $prepare_values[] = (int)$year;
-        }
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $query = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT COUNT(*) FROM {$wpdb->mepr_transactions} WHERE {$where_clause}",
-            ...$prepare_values
-        );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-        return (int) $wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        return (int) (self::transaction_totals([
+            'statuses' => [$status],
+            'year'     => $year,
+            'month'    => $month,
+            'day'      => $day,
+            'product'  => $product,
+        ])[0]->cnt ?? 0);
     }
 
     /**
@@ -79,52 +242,13 @@ class MeprReports
      */
     public static function get_revenue($month = false, $day = false, $year = false, $product = null)
     {
-        global $wpdb;
-
-        $where_conditions = [];
-        $prepare_values = [];
-
-        // Add status condition.
-        $where_conditions[] = 'status = %s';
-        $prepare_values[] = MeprTransaction::$complete_str;
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions if provided.
-        if ($month) {
-            $where_conditions[] = 'MONTH(created_at) = %d';
-            $prepare_values[] = (int)$month;
-        }
-
-        if ($day) {
-            $where_conditions[] = 'DAY(created_at) = %d';
-            $prepare_values[] = (int)$day;
-        }
-
-        if ($year) {
-            $where_conditions[] = 'YEAR(created_at) = %d';
-            $prepare_values[] = (int)$year;
-        }
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $query = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT SUM(amount) FROM {$wpdb->mepr_transactions} WHERE {$where_clause}",
-            ...$prepare_values
-        );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-        return $wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        return self::transaction_totals([
+            'statuses' => [MeprTransaction::$complete_str],
+            'year'     => $year,
+            'month'    => $month,
+            'day'      => $day,
+            'product'  => $product,
+        ])[0]->amount ?? null;
     }
 
     /**
@@ -139,53 +263,13 @@ class MeprReports
      */
     public static function get_collected($month = false, $day = false, $year = false, $product = null)
     {
-        global $wpdb;
-
-        $where_conditions = [];
-        $prepare_values = [];
-
-        // Add status condition (IN clause).
-        $where_conditions[] = 'status IN (%s,%s)';
-        $prepare_values[] = MeprTransaction::$complete_str;
-        $prepare_values[] = MeprTransaction::$refunded_str;
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions if provided.
-        if ($month) {
-            $where_conditions[] = 'MONTH(created_at) = %d';
-            $prepare_values[] = (int)$month;
-        }
-
-        if ($day) {
-            $where_conditions[] = 'DAY(created_at) = %d';
-            $prepare_values[] = (int)$day;
-        }
-
-        if ($year) {
-            $where_conditions[] = 'YEAR(created_at) = %d';
-            $prepare_values[] = (int)$year;
-        }
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $query = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT (SUM(amount)+SUM(tax_amount)) FROM {$wpdb->mepr_transactions} WHERE {$where_clause}",
-            ...$prepare_values
-        );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-        return $wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        return self::transaction_totals([
+            'statuses' => [MeprTransaction::$complete_str, MeprTransaction::$refunded_str],
+            'year'     => $year,
+            'month'    => $month,
+            'day'      => $day,
+            'product'  => $product,
+        ])[0]->total ?? null;
     }
 
     /**
@@ -200,52 +284,13 @@ class MeprReports
      */
     public static function get_refunds($month = false, $day = false, $year = false, $product = null)
     {
-        global $wpdb;
-
-        $where_conditions = [];
-        $prepare_values = [];
-
-        // Add status condition.
-        $where_conditions[] = 'status = %s';
-        $prepare_values[] = MeprTransaction::$refunded_str;
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions if provided.
-        if ($month) {
-            $where_conditions[] = 'MONTH(created_at) = %d';
-            $prepare_values[] = (int)$month;
-        }
-
-        if ($day) {
-            $where_conditions[] = 'DAY(created_at) = %d';
-            $prepare_values[] = (int)$day;
-        }
-
-        if ($year) {
-            $where_conditions[] = 'YEAR(created_at) = %d';
-            $prepare_values[] = (int)$year;
-        }
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $query = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT (SUM(amount)+SUM(tax_amount)) FROM {$wpdb->mepr_transactions} WHERE {$where_clause}",
-            ...$prepare_values
-        );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-        return (float)$wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        return (float) (self::transaction_totals([
+            'statuses' => [MeprTransaction::$refunded_str],
+            'year'     => $year,
+            'month'    => $month,
+            'day'      => $day,
+            'product'  => $product,
+        ])[0]->total ?? 0);
     }
 
     /**
@@ -260,52 +305,13 @@ class MeprReports
      */
     public static function get_taxes($month = false, $day = false, $year = false, $product = null)
     {
-        global $wpdb;
-
-        $where_conditions = [];
-        $prepare_values = [];
-
-        // Add status condition.
-        $where_conditions[] = 'status = %s';
-        $prepare_values[] = MeprTransaction::$complete_str;
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions if provided.
-        if ($month) {
-            $where_conditions[] = 'MONTH(created_at) = %d';
-            $prepare_values[] = (int)$month;
-        }
-
-        if ($day) {
-            $where_conditions[] = 'DAY(created_at) = %d';
-            $prepare_values[] = (int)$day;
-        }
-
-        if ($year) {
-            $where_conditions[] = 'YEAR(created_at) = %d';
-            $prepare_values[] = (int)$year;
-        }
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $query = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT SUM(tax_amount) FROM {$wpdb->mepr_transactions} WHERE {$where_clause}",
-            ...$prepare_values
-        );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-        return $wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        return self::transaction_totals([
+            'statuses' => [MeprTransaction::$complete_str],
+            'year'     => $year,
+            'month'    => $month,
+            'day'      => $day,
+            'product'  => $product,
+        ])[0]->tax ?? null;
     }
 
     /**
@@ -317,74 +323,22 @@ class MeprReports
      */
     public static function get_widget_data($type = 'amounts')
     {
-        global $wpdb;
-
         $results = [];
         $time    = time();
 
-        $selecttype = ($type === 'amounts') ? 'SUM(amount)' : 'COUNT(*)';
-
-        $q = "SELECT %s AS date,
-          (SELECT {$selecttype}
-            FROM {$wpdb->mepr_transactions}
-            WHERE YEAR(created_at) = %d
-              AND MONTH(created_at) = %d
-              AND DAY(created_at) = %d
-              AND txn_type = %s
-              AND status = %s) as p,
-          (SELECT {$selecttype}
-            FROM {$wpdb->mepr_transactions}
-            WHERE YEAR(created_at) = %d
-              AND MONTH(created_at) = %d
-              AND DAY(created_at) = %d
-              AND txn_type = %s
-              AND status = %s) as f,
-          (SELECT {$selecttype}
-            FROM {$wpdb->mepr_transactions}
-            WHERE YEAR(created_at) = %d
-              AND MONTH(created_at) = %d
-              AND DAY(created_at) = %d
-              AND txn_type = %s
-              AND status = %s) as c,
-          (SELECT {$selecttype}
-            FROM {$wpdb->mepr_transactions}
-            WHERE YEAR(created_at) = %d
-              AND MONTH(created_at) = %d
-              AND DAY(created_at) = %d
-              AND txn_type = %s
-              AND status = %s) as r";
-
         for ($i = 6; $i >= 0; $i--) {
-            $ts          = $time - MeprUtils::days($i);
-            $date        = gmdate('M j', $ts);
-            $year        = gmdate('Y', $ts);
-            $month       = gmdate('n', $ts);
-            $day         = gmdate('j', $ts);
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $results[$i] = $wpdb->get_row($wpdb->prepare(
-                $q, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $date,
-                $year,
-                $month,
-                $day,
-                MeprTransaction::$payment_str,
-                MeprTransaction::$pending_str,
-                $year,
-                $month,
-                $day,
-                MeprTransaction::$payment_str,
-                MeprTransaction::$failed_str,
-                $year,
-                $month,
-                $day,
-                MeprTransaction::$payment_str,
-                MeprTransaction::$complete_str,
-                $year,
-                $month,
-                $day,
-                MeprTransaction::$payment_str,
-                MeprTransaction::$refunded_str,
-            )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $ts = $time - MeprUtils::days($i);
+
+            $results[$i] = self::period_row(
+                ['date' => gmdate('M j', $ts)],
+                $type,
+                false,
+                [
+                    'year'  => gmdate('Y', $ts),
+                    'month' => gmdate('n', $ts),
+                    'day'   => gmdate('j', $ts),
+                ]
+            );
         }
 
         return $results;
@@ -402,43 +356,32 @@ class MeprReports
     {
         global $wpdb;
 
-        $where_conditions = [];
-        $prepare_values = [];
+        $year  = (int) $year;
+        $month = (int) $month;
 
-        // Add status condition.
-        $where_conditions[] = 't.status = %s';
-        $prepare_values[] = MeprTransaction::$complete_str;
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions if provided.
-        if ($year) {
-            $where_conditions[] = 'YEAR(t.created_at) = %d';
-            $prepare_values[] = (int)$year;
-        }
-
-        if ($month) {
-            $where_conditions[] = 'MONTH(t.created_at) = %d';
-            $prepare_values[] = (int)$month;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $query = $wpdb->prepare(
-            "SELECT p.post_title AS product, COUNT(t.id) AS transactions
-            FROM {$wpdb->mepr_transactions} AS t
-            LEFT JOIN {$wpdb->posts} AS p
-            ON t.product_id = p.ID
-            WHERE {$where_clause}
-            GROUP BY t.product_id",
-            ...$prepare_values
+        // A zero year or month disables that filter.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        return $wpdb->get_results(
+            $wpdb->prepare(
+                'SELECT p.post_title AS product, COUNT(t.id) AS transactions
+                FROM %i AS t
+                LEFT JOIN %i AS p
+                ON t.product_id = p.ID
+                WHERE t.status = %s
+                AND t.txn_type = %s
+                AND (%d = 0 OR YEAR(t.created_at) = %d)
+                AND (%d = 0 OR MONTH(t.created_at) = %d)
+                GROUP BY t.product_id',
+                $wpdb->mepr_transactions,
+                $wpdb->posts,
+                MeprTransaction::$complete_str,
+                MeprTransaction::$payment_str,
+                $year,
+                $year,
+                $month,
+                $month
+            )
         );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-
-        return $wpdb->get_results($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
     }
 
     /**
@@ -448,117 +391,27 @@ class MeprReports
      * @param integer $month   The month filter.
      * @param integer $year    The year filter.
      * @param mixed   $product The product filter.
-     * @param array   $q       Additional query parameters.
+     * @param array   $q       Unused. Kept for backward compatibility.
      *
      * @return array The monthly data.
      */
     public static function get_monthly_data($type, $month, $year, $product, $q = [])
     {
-        global $wpdb;
-
         $results       = [];
         $days_in_month = gmdate('t', mktime(0, 0, 0, $month, 1, $year));
-        $where         = MeprUtils::build_where_clause($q);
-
-        // Build product clause.
-        $product_clause = '';
-        $has_product = ($product !== 'all');
-        if ($has_product) {
-            $product_clause = ' AND product_id = %d';
-        }
-
-        $selecttype = ($type === 'amounts') ? 'SUM(amount)' : 'COUNT(*)';
-
-        $base_query = "SELECT %d AS day,
-          (SELECT {$selecttype}
-            FROM {$wpdb->mepr_transactions}
-            WHERE YEAR(created_at) = %d
-              AND MONTH(created_at) = %d
-              AND DAY(created_at) = %d
-              AND txn_type = %s
-              AND status = %s{$product_clause}{$where}) as p,
-          (SELECT {$selecttype}
-            FROM {$wpdb->mepr_transactions}
-            WHERE YEAR(created_at) = %d
-              AND MONTH(created_at) = %d
-              AND DAY(created_at) = %d
-              AND txn_type = %s
-              AND status = %s{$product_clause}{$where}) as f,
-          (SELECT {$selecttype}
-            FROM {$wpdb->mepr_transactions}
-            WHERE YEAR(created_at) = %d
-              AND MONTH(created_at) = %d
-              AND DAY(created_at) = %d
-              AND txn_type = %s
-              AND status = %s{$product_clause}{$where}) as c,
-          (SELECT {$selecttype}
-            FROM {$wpdb->mepr_transactions}
-            WHERE YEAR(created_at) = %d
-              AND MONTH(created_at) = %d
-              AND DAY(created_at) = %d
-              AND txn_type = %s
-              AND status = %s{$product_clause}{$where}) as r";
-
-        if ($type === 'amounts') {
-            $base_query .= ",
-        (SELECT SUM(tax_amount)
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = %d
-            AND MONTH(created_at) = %d
-            AND DAY(created_at) = %d
-            AND txn_type = %s
-            AND status = %s{$product_clause}{$where}) as x,
-        (SELECT (SUM(tax_amount)+SUM(amount))
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = %d
-            AND MONTH(created_at) = %d
-            AND DAY(created_at) = %d
-            AND txn_type = %s
-            AND status IN (%s,%s){$product_clause}{$where}) as t";
-        }
 
         for ($i = 1; $i <= $days_in_month; $i++) {
-            $params = [$i]; // Day number.
-
-            // Parameters for p (pending).
-            $params = array_merge($params, [$year, $month, $i, MeprTransaction::$payment_str, MeprTransaction::$pending_str]);
-            if ($has_product) {
-                $params[] = $product;
-            }
-
-            // Parameters for f (failed).
-            $params = array_merge($params, [$year, $month, $i, MeprTransaction::$payment_str, MeprTransaction::$failed_str]);
-            if ($has_product) {
-                $params[] = $product;
-            }
-
-            // Parameters for c (complete).
-            $params = array_merge($params, [$year, $month, $i, MeprTransaction::$payment_str, MeprTransaction::$complete_str]);
-            if ($has_product) {
-                $params[] = $product;
-            }
-
-            // Parameters for r (refunded).
-            $params = array_merge($params, [$year, $month, $i, MeprTransaction::$payment_str, MeprTransaction::$refunded_str]);
-            if ($has_product) {
-                $params[] = $product;
-            }
-
-            if ($type === 'amounts') {
-                // Parameters for x (tax amounts).
-                $params = array_merge($params, [$year, $month, $i, MeprTransaction::$payment_str, MeprTransaction::$complete_str]);
-                if ($has_product) {
-                    $params[] = $product;
-                }
-
-                // Parameters for t (total amounts).
-                $params = array_merge($params, [$year, $month, $i, MeprTransaction::$payment_str, MeprTransaction::$complete_str, MeprTransaction::$refunded_str]);
-                if ($has_product) {
-                    $params[] = $product;
-                }
-            }
-
-            $results[$i] = $wpdb->get_row($wpdb->prepare($base_query, ...$params)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $results[$i] = self::period_row(
+                ['day' => (string) $i],
+                $type,
+                true,
+                [
+                    'year'    => $year,
+                    'month'   => $month,
+                    'day'     => $i,
+                    'product' => $product,
+                ]
+            );
         }
 
         return $results;
@@ -570,111 +423,25 @@ class MeprReports
      * @param string  $type    The type of data to retrieve ('amounts' or 'counts').
      * @param integer $year    The year filter.
      * @param mixed   $product The product filter.
-     * @param array   $q       Additional query parameters.
+     * @param array   $q       Unused. Kept for backward compatibility.
      *
      * @return array The yearly data.
      */
     public static function get_yearly_data($type, $year, $product, $q = [])
     {
-        global $wpdb;
-
         $results = [];
-        $where   = MeprUtils::build_where_clause($q);
-
-        // Build product clause.
-        $product_clause = '';
-        $has_product = ($product !== 'all');
-        if ($has_product) {
-            $product_clause = ' AND product_id = %d';
-        }
-
-        $selecttype = ($type === 'amounts') ? 'SUM(amount)' : 'COUNT(*)';
-
-        $base_query = "
-      SELECT %d AS month,
-        (SELECT {$selecttype}
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = %d
-            AND MONTH(created_at) = %d
-            AND txn_type = %s
-            AND status = %s{$product_clause}{$where}) as p,
-        (SELECT {$selecttype}
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = %d
-            AND MONTH(created_at) = %d
-            AND txn_type = %s
-            AND status = %s{$product_clause}{$where}) as f,
-        (SELECT {$selecttype}
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = %d
-            AND MONTH(created_at) = %d
-            AND txn_type = %s
-            AND status = %s{$product_clause}{$where}) as c,
-        (SELECT {$selecttype}
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = %d
-            AND MONTH(created_at) = %d
-            AND txn_type = %s
-            AND status = %s{$product_clause}{$where}) as r";
-
-        if ($type === 'amounts') {
-            $base_query .= ",
-        (SELECT SUM(tax_amount)
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = %d
-            AND MONTH(created_at) = %d
-            AND txn_type = %s
-            AND status = %s{$product_clause}{$where}) as x,
-        (SELECT (SUM(tax_amount)+SUM(amount))
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = %d
-            AND MONTH(created_at) = %d
-            AND txn_type = %s
-            AND status IN (%s,%s){$product_clause}{$where}) as t";
-        }
 
         for ($i = 1; $i <= 12; $i++) {
-            $params = [$i]; // Month number.
-
-            // Parameters for p (pending).
-            $params = array_merge($params, [$year, $i, MeprTransaction::$payment_str, MeprTransaction::$pending_str]);
-            if ($has_product) {
-                $params[] = $product;
-            }
-
-            // Parameters for f (failed).
-            $params = array_merge($params, [$year, $i, MeprTransaction::$payment_str, MeprTransaction::$failed_str]);
-            if ($has_product) {
-                $params[] = $product;
-            }
-
-            // Parameters for c (complete).
-            $params = array_merge($params, [$year, $i, MeprTransaction::$payment_str, MeprTransaction::$complete_str]);
-            if ($has_product) {
-                $params[] = $product;
-            }
-
-            // Parameters for r (refunded).
-            $params = array_merge($params, [$year, $i, MeprTransaction::$payment_str, MeprTransaction::$refunded_str]);
-            if ($has_product) {
-                $params[] = $product;
-            }
-
-            if ($type === 'amounts') {
-                // Parameters for x (tax amounts).
-                $params = array_merge($params, [$year, $i, MeprTransaction::$payment_str, MeprTransaction::$complete_str]);
-                if ($has_product) {
-                    $params[] = $product;
-                }
-
-                // Parameters for t (total amounts).
-                $params = array_merge($params, [$year, $i, MeprTransaction::$payment_str, MeprTransaction::$complete_str, MeprTransaction::$refunded_str]);
-                if ($has_product) {
-                    $params[] = $product;
-                }
-            }
-
-            $results[$i] = $wpdb->get_row($wpdb->prepare($base_query, ...$params)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $results[$i] = self::period_row(
+                ['month' => (string) $i],
+                $type,
+                true,
+                [
+                    'year'    => $year,
+                    'month'   => $i,
+                    'product' => $product,
+                ]
+            );
         }
 
         return $results;
@@ -689,12 +456,14 @@ class MeprReports
     {
         global $wpdb;
 
-        $year = $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $year = $wpdb->get_var($wpdb->prepare(
             'SELECT YEAR(created_at) ' .
-            "FROM {$wpdb->mepr_transactions} " .
+            'FROM %i ' .
             'WHERE txn_type = %s ' .
             'ORDER BY created_at ' .
             'LIMIT 1',
+            $wpdb->mepr_transactions,
             MeprTransaction::$payment_str
         ));
 
@@ -714,12 +483,14 @@ class MeprReports
     {
         global $wpdb;
 
-        $year = $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $year = $wpdb->get_var($wpdb->prepare(
             'SELECT YEAR(created_at) ' .
-            "FROM {$wpdb->mepr_transactions} " .
+            'FROM %i ' .
             'WHERE txn_type = %s ' .
             'ORDER BY created_at DESC ' .
             'LIMIT 1',
+            $wpdb->mepr_transactions,
             MeprTransaction::$payment_str
         ));
 
@@ -739,11 +510,15 @@ class MeprReports
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
         return (int) $wpdb->get_var(
-            "SELECT COUNT(u.ID)
-            FROM {$wpdb->users} AS u
-            WHERE 0 < (SELECT COUNT(tr.user_id) FROM {$wpdb->mepr_transactions} AS tr WHERE tr.user_id=u.ID)"
+            $wpdb->prepare(
+                'SELECT COUNT(u.ID)
+                FROM %i AS u
+                WHERE 0 < (SELECT COUNT(tr.user_id) FROM %i AS tr WHERE tr.user_id=u.ID)',
+                $wpdb->users,
+                $wpdb->mepr_transactions
+            )
         );
     }
 
@@ -767,16 +542,18 @@ class MeprReports
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
         return $wpdb->get_var(
             $wpdb->prepare(
-                "
+                '
                 SELECT COUNT(DISTINCT u.ID)
-                FROM {$wpdb->mepr_transactions} AS tr
-                INNER JOIN {$wpdb->users} AS u
+                FROM %i AS tr
+                INNER JOIN %i AS u
                 ON u.ID=tr.user_id
                 WHERE (tr.expires_at >= %s OR tr.expires_at IS NULL OR tr.expires_at = %s) AND tr.status IN (%s, %s)
-                ",
+                ',
+                $wpdb->mepr_transactions,
+                $wpdb->users,
                 MeprUtils::db_now(),
                 MeprUtils::db_lifetime(),
                 MeprTransaction::$complete_str,
@@ -794,28 +571,31 @@ class MeprReports
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
         return $wpdb->get_var(
             $wpdb->prepare(
-                "
+                '
                 SELECT COUNT(u.ID)
-                FROM {$wpdb->users} AS u
+                FROM %i AS u
                 WHERE u.ID NOT IN (
                     SELECT tr.user_id
-                    FROM {$wpdb->mepr_transactions} AS tr
+                    FROM %i AS tr
                     WHERE (tr.expires_at >= %s OR tr.expires_at IS NULL OR tr.expires_at = %s)
                     AND tr.status IN (%s, %s)
                 )
                 AND 0 < (
                     SELECT COUNT(tr2.user_id)
-                    FROM {$wpdb->mepr_transactions} AS tr2
+                    FROM %i AS tr2
                     WHERE tr2.user_id=u.ID
                 )
-                ",
+                ',
+                $wpdb->users,
+                $wpdb->mepr_transactions,
                 MeprUtils::db_now(),
                 MeprUtils::db_lifetime(),
                 MeprTransaction::$complete_str,
-                MeprTransaction::$confirmed_str
+                MeprTransaction::$confirmed_str,
+                $wpdb->mepr_transactions
             )
         );
     }
@@ -851,29 +631,42 @@ class MeprReports
     {
         global $wpdb;
 
-        $sum_operator = $paid ? '>' : '<=';
+        $paid = (int) (bool) $paid;
 
-        $query = "
-      SELECT COUNT(*) AS famc
-            FROM ( SELECT t.user_id AS user_id,
-                (SUM(t.amount)+SUM(t.tax_amount)) AS lv
-                FROM {$wpdb->mepr_transactions} AS t
-                WHERE t.status IN (%s,%s)
-                AND ( t.expires_at = %s OR t.expires_at >= %s )
-                AND t.user_id > 0
-                GROUP BY t.user_id ) as lvsums
-       WHERE lvsums.lv {$sum_operator} 0
-    ";
-
-        $query = $wpdb->prepare(
-            $query, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            MeprTransaction::$complete_str,
-            MeprTransaction::$confirmed_str,
-            MeprUtils::db_lifetime(),
-            MeprUtils::db_now()
+        // A subscription's first period is booked on both a payment row
+        // (complete) and a confirmation row (confirmed, never complete).
+        // Summing the total of complete rows only avoids double-counting
+        // it, while the status filter still counts a confirmation-only
+        // member (a free trial) as an active member.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        return (int) $wpdb->get_var(
+            $wpdb->prepare(
+                'SELECT COUNT(*) AS famc
+                FROM ( SELECT t.user_id AS user_id,
+                    SUM(CASE WHEN t.status = %s THEN (
+                        CASE WHEN t.amount > 0
+                            THEN t.total
+                               * (CASE WHEN t.amount_primary > 0 THEN t.amount_primary ELSE t.amount END)
+                               / t.amount
+                            ELSE t.total
+                        END
+                    ) ELSE 0 END) AS lv
+                    FROM %i AS t
+                    WHERE t.status IN (%s,%s)
+                    AND ( t.expires_at = %s OR t.expires_at >= %s )
+                    AND t.user_id > 0
+                    GROUP BY t.user_id ) as lvsums
+                WHERE (%d = 1 AND lvsums.lv > 0) OR (%d = 0 AND lvsums.lv <= 0)',
+                MeprTransaction::$complete_str,
+                $wpdb->mepr_transactions,
+                MeprTransaction::$complete_str,
+                MeprTransaction::$confirmed_str,
+                MeprUtils::db_lifetime(),
+                MeprUtils::db_now(),
+                $paid,
+                $paid
+            )
         );
-
-        return $wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
     }
 
     /**
@@ -885,13 +678,15 @@ class MeprReports
     {
         global $wpdb;
 
-        return $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-            "SELECT ROUND(AVG(lv), 2) AS alv
-            FROM ( SELECT SUM(t.amount) AS lv
-            FROM {$wpdb->mepr_transactions} AS t
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        return $wpdb->get_var($wpdb->prepare(
+            'SELECT ROUND(AVG(lv), 2) AS alv
+            FROM ( SELECT SUM(CASE WHEN t.amount_primary > 0 THEN t.amount_primary ELSE t.amount END) AS lv
+            FROM %i AS t
             WHERE t.txn_type = %s
             AND t.status = %s
-            GROUP BY t.user_id ) as lvsums",
+            GROUP BY t.user_id ) as lvsums',
+            $wpdb->mepr_transactions,
             MeprTransaction::$payment_str,
             MeprTransaction::$complete_str
         ));
@@ -906,13 +701,15 @@ class MeprReports
     {
         global $wpdb;
 
-        return $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-            "SELECT AVG(p.num) AS appm
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        return $wpdb->get_var($wpdb->prepare(
+            'SELECT AVG(p.num) AS appm
             FROM ( SELECT COUNT(*) AS num
-            FROM {$wpdb->mepr_transactions} AS t
+            FROM %i AS t
             WHERE t.status=%s
             AND t.txn_type=%s
-            GROUP BY t.user_id ) as p",
+            GROUP BY t.user_id ) as p',
+            $wpdb->mepr_transactions,
             MeprTransaction::$complete_str,
             MeprTransaction::$payment_str
         ));
@@ -927,27 +724,29 @@ class MeprReports
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
         $res = $wpdb->get_col(
             $wpdb->prepare(
-                "
+                '
                 SELECT COUNT(*) AS num
-                FROM {$wpdb->mepr_transactions} AS t
+                FROM %i AS t
                 WHERE t.status = %s
                 AND t.txn_type = %s
                 AND ( SELECT tr.id
-                    FROM {$wpdb->mepr_transactions} AS tr
+                    FROM %i AS tr
                     WHERE tr.status=%s
                     AND tr.txn_type=%s
                     AND tr.user_id=t.user_id
-                    AND tr.expires_at <> '0000-00-00 00:00:00'
+                    AND tr.expires_at <> \'0000-00-00 00:00:00\'
                     AND tr.expires_at < %s
                     ORDER BY tr.id ASC
                     LIMIT 1 ) IS NOT NULL
                 GROUP BY t.user_id
-                ",
+                ',
+                $wpdb->mepr_transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$payment_str,
+                $wpdb->mepr_transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$payment_str,
                 gmdate('Y-m-d H:i:s')
@@ -961,7 +760,7 @@ class MeprReports
         $gt_two = 0;
         foreach ($res as $num) {
             if ($num > 1) {
-                $gt_two++;
+                ++$gt_two;
             }
         }
 
@@ -995,78 +794,123 @@ class MeprReports
     {
         global $wpdb;
 
-        $q = $wpdb->prepare(
-            "
-        SELECT IFNULL(SUM(IF(status=%s,1,0)), 0) AS pending,
-               IFNULL(SUM(IF(status=%s,1,0)), 0) AS enabled,
-               IFNULL(SUM(IF(status=%s,1,0)), 0) AS suspended,
-               IFNULL(SUM(IF(status=%s,1,0)), 0) AS cancelled,
-               IFNULL(ROUND(AVG(IF(status=%s,total,0)),2), 0.00) AS pending_average_total,
-               IFNULL(ROUND(AVG(IF(status=%s,total,0)),2), 0.00) AS enabled_average_total,
-               IFNULL(ROUND(AVG(IF(status=%s,total,0)),2), 0.00) AS suspended_average_total,
-               IFNULL(ROUND(AVG(IF(status=%s,total,0)),2), 0.00) AS cancelled_average_total,
-               IFNULL(ROUND(SUM(IF(status=%s,total,0)),2), 0.00) AS pending_sum_total,
-               IFNULL(ROUND(SUM(IF(status=%s,total,0)),2), 0.00) AS enabled_sum_total,
-               IFNULL(ROUND(SUM(IF(status=%s,total,0)),2), 0.00) AS suspended_sum_total,
-               IFNULL(ROUND(SUM(IF(status=%s,total,0)),2), 0.00) AS cancelled_sum_total
-          FROM {$wpdb->mepr_subscriptions}
-      ",
-            MeprSubscription::$pending_str,
-            MeprSubscription::$active_str,
-            MeprSubscription::$suspended_str,
-            MeprSubscription::$cancelled_str,
-            MeprSubscription::$pending_str,
-            MeprSubscription::$active_str,
-            MeprSubscription::$suspended_str,
-            MeprSubscription::$cancelled_str,
-            MeprSubscription::$pending_str,
-            MeprSubscription::$active_str,
-            MeprSubscription::$suspended_str,
-            MeprSubscription::$cancelled_str
+        // A zero flag disables the created-since filter.
+        $since     = (int) !empty($created_since);
+        $since_val = $since ? $created_since : self::NO_DATE;
+
+        /*
+         * Grouped by currency so mixed-currency stores can be combined in the primary currency.
+         * A subscription's currency is stored at creation; empty = assume primary.
+         */
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $currency_rows = $wpdb->get_results(
+            $wpdb->prepare(
+                '
+        SELECT currency,
+               COUNT(*) AS row_count,
+               IFNULL(SUM(CASE WHEN status=%s THEN 1 ELSE 0 END), 0) AS pending,
+               IFNULL(SUM(CASE WHEN status=%s THEN 1 ELSE 0 END), 0) AS enabled,
+               IFNULL(SUM(CASE WHEN status=%s THEN 1 ELSE 0 END), 0) AS suspended,
+               IFNULL(SUM(CASE WHEN status=%s THEN 1 ELSE 0 END), 0) AS cancelled,
+               IFNULL(SUM(CASE WHEN status=%s THEN total ELSE 0 END), 0.00) AS pending_sum_total,
+               IFNULL(SUM(CASE WHEN status=%s THEN total ELSE 0 END), 0.00) AS enabled_sum_total,
+               IFNULL(SUM(CASE WHEN status=%s THEN total ELSE 0 END), 0.00) AS suspended_sum_total,
+               IFNULL(SUM(CASE WHEN status=%s THEN total ELSE 0 END), 0.00) AS cancelled_sum_total
+          FROM %i
+         WHERE (%d = 0 OR created_at >= %s)
+         GROUP BY currency
+      ',
+                MeprSubscription::$pending_str,
+                MeprSubscription::$active_str,
+                MeprSubscription::$suspended_str,
+                MeprSubscription::$cancelled_str,
+                MeprSubscription::$pending_str,
+                MeprSubscription::$active_str,
+                MeprSubscription::$suspended_str,
+                MeprSubscription::$cancelled_str,
+                $wpdb->mepr_subscriptions,
+                $since,
+                $since_val
+            ),
+            ARRAY_A
         );
 
-        if (!empty($created_since)) {
-            $q .= $wpdb->prepare('WHERE created_at >= %s', $created_since);
+        // Combine buckets: recurring totals convert at CURRENT rates (a subscription's primary
+        // value floats with FX, unlike a historical charge). Averages keep the original
+        // semantics: status sum divided by the count of ALL subscriptions.
+        $primary  = strtoupper(MeprOptions::fetch()->currency_code ?: 'USD');
+        $statuses = ['pending', 'enabled', 'suspended', 'cancelled'];
+        $stats    = [
+            'pending' => 0,
+            'enabled' => 0,
+            'suspended' => 0,
+            'cancelled' => 0,
+        ];
+        $sums     = array_fill_keys($statuses, 0.0);
+        $all_rows = 0;
+
+        foreach ((array) $currency_rows as $row) {
+            $bucket_currency = strtoupper((string) ($row['currency'] ?? '')) ?: $primary;
+            $all_rows       += (int) $row['row_count'];
+
+            foreach ($statuses as $status) {
+                $stats[$status] += (int) $row[$status];
+
+                $sum = (float) $row[$status . '_sum_total'];
+                if ($sum !== 0.0 && $bucket_currency !== $primary) {
+                    $sum = MeprExchangeRateService::convert($sum, $bucket_currency, $primary);
+                }
+                $sums[$status] += $sum;
+            }
         }
 
-        $stats = $wpdb->get_row($q, ARRAY_A); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
+        foreach ($statuses as $status) {
+            $stats[$status . '_sum_total']     = round($sums[$status], 2);
+            $stats[$status . '_average_total'] = $all_rows > 0 ? round($sums[$status] / $all_rows, 2) : 0.00;
+        }
 
-        $wpdb->query('SET SQL_BIG_SELECTS=1'); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $wpdb->query('SET SQL_BIG_SELECTS=1'); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Session setting, no WP API.
 
-        $q = $wpdb->prepare(
-            "
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $active = $wpdb->get_row(
+            $wpdb->prepare(
+                '
       SELECT COUNT(*) AS active,
-             IFNULL(SUM(IF(s.status=%s,1,0)), 0) AS active_and_enabled
-        FROM {$wpdb->mepr_subscriptions} AS s
-        JOIN {$wpdb->mepr_transactions} AS t
+             IFNULL(SUM(CASE WHEN s.status=%s THEN 1 ELSE 0 END), 0) AS active_and_enabled
+        FROM %i AS s
+        JOIN %i AS t
           ON t.subscription_id=s.id
          AND t.status IN (%s,%s)
          AND ( t.expires_at = %s
              OR ( t.expires_at <> %s
                 AND t.expires_at=(
                   SELECT MAX(t2.expires_at)
-                    FROM {$wpdb->mepr_transactions} as t2
+                    FROM %i as t2
                    WHERE t2.subscription_id=s.id
                      AND t2.status IN (%s,%s)
                 )
              )
          )
-      ",
-            MeprSubscription::$active_str,
-            MeprTransaction::$confirmed_str,
-            MeprTransaction::$complete_str,
-            MeprUtils::db_lifetime(),
-            MeprUtils::db_lifetime(),
-            MeprTransaction::$confirmed_str,
-            MeprTransaction::$complete_str
+       WHERE (%d = 0 OR s.created_at >= %s)
+      ',
+                MeprSubscription::$active_str,
+                $wpdb->mepr_subscriptions,
+                $wpdb->mepr_transactions,
+                MeprTransaction::$confirmed_str,
+                MeprTransaction::$complete_str,
+                MeprUtils::db_lifetime(),
+                MeprUtils::db_lifetime(),
+                $wpdb->mepr_transactions,
+                MeprTransaction::$confirmed_str,
+                MeprTransaction::$complete_str,
+                $since,
+                $since_val
+            ),
+            ARRAY_A
         );
 
-        if (!empty($created_since)) {
-            $q .= $wpdb->prepare('WHERE s.created_at >= %s', $created_since);
-        }
-
         // Because we're dealing with sums & counts $stats should always be an array.
-        $stats = array_merge($stats, $wpdb->get_row($q, ARRAY_A)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
+        $stats = array_merge($stats, $active);
 
         return (object)$stats;
     }
@@ -1082,53 +926,66 @@ class MeprReports
     {
         global $wpdb;
 
-        $q = $wpdb->prepare(
-            "
-        SELECT IFNULL(SUM(IF(txn_type=%s AND status=%s,1,0)), 0) AS pending,
-               IFNULL(SUM(IF(txn_type=%s AND status=%s,1,0)), 0) AS failed,
-               IFNULL(SUM(IF(txn_type=%s AND status=%s,1,0)), 0) AS complete,
-               IFNULL(SUM(IF(txn_type=%s AND status=%s,1,0)), 0) AS refunded,
-               IFNULL(ROUND(AVG(IF(txn_type=%s AND status=%s,total,0)),2), 0.00) AS pending_average_total,
-               IFNULL(ROUND(AVG(IF(txn_type=%s AND status=%s,total,0)),2), 0.00) AS failed_average_total,
-               IFNULL(ROUND(AVG(IF(txn_type=%s AND status=%s,total,0)),2), 0.00) AS complete_average_total,
-               IFNULL(ROUND(AVG(IF(txn_type=%s AND status=%s,total,0)),2), 0.00) AS refunded_average_total,
-               IFNULL(ROUND(SUM(IF(txn_type=%s AND status=%s,total,0)),2), 0.00) AS pending_sum_total,
-               IFNULL(ROUND(SUM(IF(txn_type=%s AND status=%s,total,0)),2), 0.00) AS failed_sum_total,
-               IFNULL(ROUND(SUM(IF(txn_type=%s AND status=%s,total,0)),2), 0.00) AS complete_sum_total,
-               IFNULL(ROUND(SUM(IF(txn_type=%s AND status=%s,total,0)),2), 0.00) AS refunded_sum_total
-          FROM {$wpdb->mepr_transactions}
-      ",
-            MeprTransaction::$payment_str,
-            MeprTransaction::$pending_str,
-            MeprTransaction::$payment_str,
-            MeprTransaction::$failed_str,
-            MeprTransaction::$payment_str,
-            MeprTransaction::$complete_str,
-            MeprTransaction::$payment_str,
-            MeprTransaction::$refunded_str,
-            MeprTransaction::$payment_str,
-            MeprTransaction::$pending_str,
-            MeprTransaction::$payment_str,
-            MeprTransaction::$failed_str,
-            MeprTransaction::$payment_str,
-            MeprTransaction::$complete_str,
-            MeprTransaction::$payment_str,
-            MeprTransaction::$refunded_str,
-            MeprTransaction::$payment_str,
-            MeprTransaction::$pending_str,
-            MeprTransaction::$payment_str,
-            MeprTransaction::$failed_str,
-            MeprTransaction::$payment_str,
-            MeprTransaction::$complete_str,
-            MeprTransaction::$payment_str,
-            MeprTransaction::$refunded_str
+        // A zero flag disables the created-since filter.
+        $since = (int) !empty($created_since);
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        return $wpdb->get_row(
+            $wpdb->prepare(
+                '
+        SELECT IFNULL(SUM(CASE WHEN x.txn_type=%s AND x.status=%s THEN 1 ELSE 0 END), 0) AS pending,
+               IFNULL(SUM(CASE WHEN x.txn_type=%s AND x.status=%s THEN 1 ELSE 0 END), 0) AS failed,
+               IFNULL(SUM(CASE WHEN x.txn_type=%s AND x.status=%s THEN 1 ELSE 0 END), 0) AS complete,
+               IFNULL(SUM(CASE WHEN x.txn_type=%s AND x.status=%s THEN 1 ELSE 0 END), 0) AS refunded,
+               IFNULL(ROUND(AVG(CASE WHEN x.txn_type=%s AND x.status=%s THEN x.ptotal ELSE 0 END),2), 0.00) AS pending_average_total,
+               IFNULL(ROUND(AVG(CASE WHEN x.txn_type=%s AND x.status=%s THEN x.ptotal ELSE 0 END),2), 0.00) AS failed_average_total,
+               IFNULL(ROUND(AVG(CASE WHEN x.txn_type=%s AND x.status=%s THEN x.ptotal ELSE 0 END),2), 0.00) AS complete_average_total,
+               IFNULL(ROUND(AVG(CASE WHEN x.txn_type=%s AND x.status=%s THEN x.ptotal ELSE 0 END),2), 0.00) AS refunded_average_total,
+               IFNULL(ROUND(SUM(CASE WHEN x.txn_type=%s AND x.status=%s THEN x.ptotal ELSE 0 END),2), 0.00) AS pending_sum_total,
+               IFNULL(ROUND(SUM(CASE WHEN x.txn_type=%s AND x.status=%s THEN x.ptotal ELSE 0 END),2), 0.00) AS failed_sum_total,
+               IFNULL(ROUND(SUM(CASE WHEN x.txn_type=%s AND x.status=%s THEN x.ptotal ELSE 0 END),2), 0.00) AS complete_sum_total,
+               IFNULL(ROUND(SUM(CASE WHEN x.txn_type=%s AND x.status=%s THEN x.ptotal ELSE 0 END),2), 0.00) AS refunded_sum_total
+          FROM (
+            SELECT t.txn_type, t.status,
+                   CASE WHEN t.amount > 0
+                        THEN t.total
+                           * (CASE WHEN t.amount_primary > 0 THEN t.amount_primary ELSE t.amount END)
+                           / t.amount
+                        ELSE t.total
+                   END AS ptotal
+              FROM %i AS t
+             WHERE (%d = 0 OR t.created_at >= %s)
+          ) AS x
+      ',
+                MeprTransaction::$payment_str,
+                MeprTransaction::$pending_str,
+                MeprTransaction::$payment_str,
+                MeprTransaction::$failed_str,
+                MeprTransaction::$payment_str,
+                MeprTransaction::$complete_str,
+                MeprTransaction::$payment_str,
+                MeprTransaction::$refunded_str,
+                MeprTransaction::$payment_str,
+                MeprTransaction::$pending_str,
+                MeprTransaction::$payment_str,
+                MeprTransaction::$failed_str,
+                MeprTransaction::$payment_str,
+                MeprTransaction::$complete_str,
+                MeprTransaction::$payment_str,
+                MeprTransaction::$refunded_str,
+                MeprTransaction::$payment_str,
+                MeprTransaction::$pending_str,
+                MeprTransaction::$payment_str,
+                MeprTransaction::$failed_str,
+                MeprTransaction::$payment_str,
+                MeprTransaction::$complete_str,
+                MeprTransaction::$payment_str,
+                MeprTransaction::$refunded_str,
+                $wpdb->mepr_transactions,
+                $since,
+                $since ? $created_since : self::NO_DATE
+            )
         );
-
-        if (!empty($created_since)) {
-            $q .= $wpdb->prepare('WHERE created_at >= %s', $created_since);
-        }
-
-        return $wpdb->get_row($q); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
     }
 
     /**
@@ -1181,33 +1038,89 @@ class MeprReports
     {
         global $wpdb;
 
-        $tablename = MeprEvent::get_tablename($event_type);
-
-        if ($event_type === MeprEvent::$users_str) {
+        if (!in_array($event_type, [MeprEvent::$transactions_str, MeprEvent::$subscriptions_str], true)) {
             return false;
         }
 
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $q = $wpdb->prepare(
-            "
+        $tablename = MeprEvent::get_tablename($event_type);
+
+        // A zero flag disables the created-since filter.
+        $since     = (int) !empty($created_since);
+        $since_val = $since ? $created_since : self::NO_DATE;
+
+        // Transactions: primary-currency gross per row (charge-time rate).
+        if ($event_type === MeprEvent::$transactions_str) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+            return $wpdb->get_row(
+                $wpdb->prepare(
+                    '
         SELECT COUNT(*) AS obj_count,
-               IFNULL(SUM(o.total), 0.00) AS obj_total
-          FROM {$tablename} AS o
-          JOIN {$wpdb->mepr_events} AS e
+               IFNULL(SUM(CASE WHEN o.amount > 0
+                               THEN o.total
+                                  * (CASE WHEN o.amount_primary > 0 THEN o.amount_primary ELSE o.amount END)
+                                  / o.amount
+                               ELSE o.total
+                          END), 0.00) AS obj_total
+          FROM %i AS o
+          JOIN %i AS e
             ON e.evt_id=o.id
          WHERE e.evt_id_type=%s
            AND e.event=%s
-      ",
-            $event_type,
-            $event
-        );
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-
-        if (!empty($created_since)) {
-            $q .= $wpdb->prepare('AND e.created_at >= %s', $created_since);
+           AND (%d = 0 OR e.created_at >= %s)
+      ',
+                    $tablename,
+                    $wpdb->mepr_events,
+                    $event_type,
+                    $event,
+                    $since,
+                    $since_val
+                )
+            );
         }
 
-        return $wpdb->get_row($q); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // Subscriptions: group by the sub's stored currency (empty = primary) and convert at current rates below.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                '
+        SELECT o.currency, COUNT(*) AS obj_count, IFNULL(SUM(o.total), 0.00) AS obj_total
+          FROM %i AS o
+          JOIN %i AS e
+            ON e.evt_id=o.id
+         WHERE e.evt_id_type=%s
+           AND e.event=%s
+           AND (%d = 0 OR e.created_at >= %s)
+         GROUP BY o.currency
+      ',
+                $tablename,
+                $wpdb->mepr_events,
+                $event_type,
+                $event,
+                $since,
+                $since_val
+            ),
+            ARRAY_A
+        );
+
+        $primary   = strtoupper(MeprOptions::fetch()->currency_code ?: 'USD');
+        $obj_count = 0;
+        $obj_total = 0.0;
+
+        foreach ((array) $rows as $row) {
+            $bucket_currency = strtoupper((string) ($row['currency'] ?? '')) ?: $primary;
+            $obj_count      += (int) $row['obj_count'];
+
+            $total = (float) $row['obj_total'];
+            if ($total !== 0.0 && $bucket_currency !== $primary) {
+                $total = MeprExchangeRateService::convert($total, $bucket_currency, $primary);
+            }
+            $obj_total += $total;
+        }
+
+        return (object) [
+            'obj_count' => $obj_count,
+            'obj_total' => round($obj_total, 2),
+        ];
     }
 
     /**
@@ -1221,17 +1134,27 @@ class MeprReports
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
         $rev_stats = $wpdb->get_row(
             $wpdb->prepare(
-                "
-                SELECT IFNULL(ROUND(SUM(IF(created_at > DATE_SUB(NOW(), INTERVAL 7 DAY),total,0)),2), 0.00) AS week_revenue,
-                       IFNULL(ROUND(SUM(IF(created_at > DATE_SUB(NOW(), INTERVAL 30 DAY),total,0)),2), 0.00) AS month_revenue,
-                       IFNULL(ROUND(SUM(IF(created_at > DATE_SUB(NOW(), INTERVAL 365 DAY),total,0)),2), 0.00) AS year_revenue,
-                       IFNULL(ROUND(SUM(total),2), 0.00) AS lifetime_revenue
-                  FROM {$wpdb->mepr_transactions}
-                 WHERE txn_type=%s AND status IN (%s,%s) AND gateway=%s
-                ",
+                '
+                SELECT IFNULL(ROUND(SUM(CASE WHEN x.created_at > DATE_SUB(NOW(), INTERVAL 7 DAY) THEN x.ptotal ELSE 0 END),2), 0.00) AS week_revenue,
+                       IFNULL(ROUND(SUM(CASE WHEN x.created_at > DATE_SUB(NOW(), INTERVAL 30 DAY) THEN x.ptotal ELSE 0 END),2), 0.00) AS month_revenue,
+                       IFNULL(ROUND(SUM(CASE WHEN x.created_at > DATE_SUB(NOW(), INTERVAL 365 DAY) THEN x.ptotal ELSE 0 END),2), 0.00) AS year_revenue,
+                       IFNULL(ROUND(SUM(x.ptotal),2), 0.00) AS lifetime_revenue
+                  FROM (
+                    SELECT t.created_at,
+                           CASE WHEN t.amount > 0
+                                THEN t.total
+                                   * (CASE WHEN t.amount_primary > 0 THEN t.amount_primary ELSE t.amount END)
+                                   / t.amount
+                                ELSE t.total
+                           END AS ptotal
+                      FROM %i AS t
+                     WHERE t.txn_type=%s AND t.status IN (%s,%s) AND t.gateway=%s
+                  ) AS x
+                ',
+                $wpdb->mepr_transactions,
                 MeprTransaction::$payment_str,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$refunded_str,
@@ -1240,21 +1163,32 @@ class MeprReports
             ARRAY_A
         );
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
         $ref_stats = $wpdb->get_row(
             $wpdb->prepare(
-                "
-                SELECT IFNULL(ROUND(SUM(IF(e.created_at > DATE_SUB(NOW(), INTERVAL 7 DAY),t.total,0)),2), 0.00) AS week_refunds_total,
-                IFNULL(ROUND(SUM(IF(e.created_at > DATE_SUB(NOW(), INTERVAL 30 DAY),t.total,0)),2), 0.00) AS month_refunds_total,
-                IFNULL(ROUND(SUM(IF(e.created_at > DATE_SUB(NOW(), INTERVAL 365 DAY),t.total,0)),2), 0.00) AS year_refunds_total,
-                IFNULL(ROUND(SUM(t.total),2), 0.00) AS lifetime_refunds_total
-                FROM {$wpdb->mepr_transactions} AS t
-                JOIN {$wpdb->mepr_events} AS e
-                ON e.evt_id=t.id
-                WHERE e.evt_id_type='transactions'
-                AND e.event='transaction-refunded'
-                AND t.gateway=%s
-                ",
+                '
+                SELECT IFNULL(ROUND(SUM(CASE WHEN x.created_at > DATE_SUB(NOW(), INTERVAL 7 DAY) THEN x.ptotal ELSE 0 END),2), 0.00) AS week_refunds_total,
+                IFNULL(ROUND(SUM(CASE WHEN x.created_at > DATE_SUB(NOW(), INTERVAL 30 DAY) THEN x.ptotal ELSE 0 END),2), 0.00) AS month_refunds_total,
+                IFNULL(ROUND(SUM(CASE WHEN x.created_at > DATE_SUB(NOW(), INTERVAL 365 DAY) THEN x.ptotal ELSE 0 END),2), 0.00) AS year_refunds_total,
+                IFNULL(ROUND(SUM(x.ptotal),2), 0.00) AS lifetime_refunds_total
+                FROM (
+                    SELECT e.created_at,
+                           CASE WHEN t.amount > 0
+                                THEN t.total
+                                   * (CASE WHEN t.amount_primary > 0 THEN t.amount_primary ELSE t.amount END)
+                                   / t.amount
+                                ELSE t.total
+                           END AS ptotal
+                      FROM %i AS t
+                      JOIN %i AS e
+                        ON e.evt_id=t.id
+                     WHERE e.evt_id_type=\'transactions\'
+                       AND e.event=\'transaction-refunded\'
+                       AND t.gateway=%s
+                ) AS x
+                ',
+                $wpdb->mepr_transactions,
+                $wpdb->mepr_events,
                 $payment_method_id
             ),
             ARRAY_A
@@ -1275,66 +1209,14 @@ class MeprReports
      */
     public static function get_recurring_revenue($month = false, $day = false, $year = false, $product = null)
     {
-        global $wpdb;
-
-        $where_conditions = [];
-        $prepare_values = [];
-
-        // Add subscription subquery conditions.
-        $where_conditions[] = 'subscription_id IN (
-              SELECT subscription_id
-                FROM ' . $wpdb->mepr_transactions . '
-                WHERE subscription_id > 0
-                AND (status = %s OR status = %s)
-                AND txn_type = %s
-                GROUP BY subscription_id
-                HAVING COUNT(*) > 1
-            )';
-        $prepare_values[] = MeprTransaction::$complete_str;
-        $prepare_values[] = MeprTransaction::$refunded_str;
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add status condition.
-        $where_conditions[] = 'status = %s';
-        $prepare_values[] = MeprTransaction::$complete_str;
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions if provided.
-        if ($month) {
-            $where_conditions[] = 'MONTH(created_at) = %d';
-            $prepare_values[] = (int)$month;
-        }
-
-        if ($day) {
-            $where_conditions[] = 'DAY(created_at) = %d';
-            $prepare_values[] = (int)$day;
-        }
-
-        if ($year) {
-            $where_conditions[] = 'YEAR(created_at) = %d';
-            $prepare_values[] = (int)$year;
-        }
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $query = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT SUM(amount) FROM {$wpdb->mepr_transactions} WHERE {$where_clause}",
-            ...$prepare_values
-        );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-        return $wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        return self::transaction_totals([
+            'statuses'  => [MeprTransaction::$complete_str],
+            'year'      => $year,
+            'month'     => $month,
+            'day'       => $day,
+            'product'   => $product,
+            'recurring' => true,
+        ])[0]->amount ?? null;
     }
 
     /**
@@ -1349,54 +1231,21 @@ class MeprReports
      */
     public static function get_date_range_transactions_counts(array $status_collection, \DateTimeImmutable $start_date, \DateTimeImmutable $end_date, $product = null)
     {
-        global $wpdb;
-
-        $where_conditions = [];
-        $prepare_values = [];
-
-        // Add status condition (IN clause).
-        $status_placeholders = implode(',', array_fill(0, count($status_collection), '%s'));
-        $where_conditions[] = "status IN ({$status_placeholders})";
-        $prepare_values = array_merge($prepare_values, $status_collection);
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions.
-        $where_conditions[] = 'DATE(created_at) >= %s';
-        $prepare_values[] = $start_date->format('Y-m-d');
-
-        $where_conditions[] = 'DATE(created_at) <= %s';
-        $prepare_values[] = $end_date->format('Y-m-d');
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $query = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT COUNT(*) as total_count, status FROM {$wpdb->mepr_transactions} WHERE {$where_clause} GROUP BY status",
-            ...$prepare_values
-        );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-        $results = $wpdb->get_results($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $results = self::transaction_totals([
+            'statuses' => $status_collection,
+            'start'    => $start_date->format('Y-m-d'),
+            'end'      => $end_date->format('Y-m-d'),
+            'product'  => $product,
+            'group'    => 'status',
+        ]);
 
         $data = [];
         foreach ($status_collection as $status) {
             $data[$status] = 0;
         }
 
-        if (! empty($results)) {
-            foreach ($results as $row) {
-                $data[$row->status] = $row->total_count;
-            }
+        foreach ($results as $row) {
+            $data[$row->mepr_status] = $row->cnt;
         }
 
         return $data;
@@ -1413,43 +1262,12 @@ class MeprReports
      */
     public static function get_date_range_revenue(\DateTimeImmutable $start_date, \DateTimeImmutable $end_date, $product = null)
     {
-        global $wpdb;
-
-        $where_conditions = [];
-        $prepare_values = [];
-
-        // Add status condition.
-        $where_conditions[] = 'status = %s';
-        $prepare_values[] = MeprTransaction::$complete_str;
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions.
-        $where_conditions[] = 'DATE(created_at) >= %s';
-        $prepare_values[] = $start_date->format('Y-m-d');
-
-        $where_conditions[] = 'DATE(created_at) <= %s';
-        $prepare_values[] = $end_date->format('Y-m-d');
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $query = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT SUM(amount) FROM {$wpdb->mepr_transactions} WHERE {$where_clause}",
-            ...$prepare_values
-        );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-        return $wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        return self::transaction_totals([
+            'statuses' => [MeprTransaction::$complete_str],
+            'start'    => $start_date->format('Y-m-d'),
+            'end'      => $end_date->format('Y-m-d'),
+            'product'  => $product,
+        ])[0]->amount ?? null;
     }
 
     /**
@@ -1463,43 +1281,65 @@ class MeprReports
      */
     public static function get_date_range_refunds(\DateTimeImmutable $start_date, \DateTimeImmutable $end_date, $product = null)
     {
-        global $wpdb;
+        return self::transaction_totals([
+            'statuses' => [MeprTransaction::$refunded_str],
+            'start'    => $start_date->format('Y-m-d'),
+            'end'      => $end_date->format('Y-m-d'),
+            'product'  => $product,
+        ])[0]->total ?? null;
+    }
 
-        $where_conditions = [];
-        $prepare_values = [];
+    /**
+     * Get the dataset of every status column (p, f, c, r and, for amounts, x and t) per day or month.
+     *
+     * @param string  $type    The type of data to retrieve ('amounts' or 'counts').
+     * @param array   $filters The filters passed to transaction_totals().
+     * @param string  $group   Group by 'day' or 'month'.
+     * @param integer $periods The number of days or months.
+     *
+     * @return array The dataset.
+     */
+    private static function period_dataset($type, array $filters, $group, $periods)
+    {
+        $results  = [];
+        $amounts  = ($type === 'amounts');
+        $figure   = $amounts ? 'amount' : 'cnt';
+        $complete = [MeprTransaction::$complete_str];
 
-        // Add status condition.
-        $where_conditions[] = 'status = %s';
-        $prepare_values[] = MeprTransaction::$refunded_str;
+        // Column => statuses to include and the figure to report.
+        $columns = [
+            'p' => [[MeprTransaction::$pending_str], $figure],
+            'f' => [[MeprTransaction::$failed_str], $figure],
+            'c' => [$complete, $figure],
+            'r' => [[MeprTransaction::$refunded_str], $figure],
+        ];
 
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions.
-        $where_conditions[] = 'DATE(created_at) >= %s';
-        $prepare_values[] = $start_date->format('Y-m-d');
-
-        $where_conditions[] = 'DATE(created_at) <= %s';
-        $prepare_values[] = $end_date->format('Y-m-d');
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
+        if ($amounts) {
+            $columns['x'] = [$complete, 'tax'];
+            $columns['t'] = [[MeprTransaction::$complete_str, MeprTransaction::$refunded_str], 'total'];
         }
 
-        $where_clause = implode(' AND ', $where_conditions);
+        foreach ($columns as $key => [$statuses, $column]) {
+            for ($i = 1; $i <= $periods; $i++) {
+                if (! isset($results[$i])) {
+                    $results[$i]         = new stdClass();
+                    $results[$i]->$group = $i;
+                }
 
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $query = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT (SUM(amount)+SUM(tax_amount)) FROM {$wpdb->mepr_transactions} WHERE {$where_clause}",
-            ...$prepare_values
-        );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+                $results[$i]->$key = 0;
+            }
 
-        return $wpdb->get_var($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $resultset = self::transaction_totals($filters + [
+                'statuses' => $statuses,
+                'group'    => $group,
+            ]);
+
+            foreach ($resultset as $row) {
+                $results[$row->mepr_period]->$key = $row->$column;
+            }
+        }
+
+        return $results;
     }
 
     /**
@@ -1509,143 +1349,38 @@ class MeprReports
      * @param integer $month   The month filter.
      * @param integer $year    The year filter.
      * @param mixed   $product The product filter.
-     * @param array   $q       Additional query parameters.
+     * @param array   $q       Unused. Kept for backward compatibility.
      *
      * @return array The monthly dataset.
      */
     public static function get_monthly_dataset($type, $month, $year, $product, $q = [])
     {
-        global $wpdb;
-
-        $results       = [];
-        $days_in_month = gmdate('t', mktime(0, 0, 0, $month, 1, $year));
-        $where         = MeprUtils::build_where_clause($q);
-
-        $selecttype = ($type === 'amounts') ? 'SUM(amount)' : 'COUNT(*)';
-
-        // Build base conditions for all queries.
-        $base_conditions = [];
-        $base_values = [];
-
-        // Add date conditions.
-        $base_conditions[] = 'YEAR(created_at) = %d';
-        $base_values[] = (int)$year;
-
-        $base_conditions[] = 'MONTH(created_at) = %d';
-        $base_values[] = (int)$month;
-
-        // Add transaction type condition.
-        $base_conditions[] = 'txn_type = %s';
-        $base_values[] = MeprTransaction::$payment_str;
-
-        // Add product condition if provided.
-        if ($product !== 'all') {
-            $base_conditions[] = 'product_id = %d';
-            $base_values[] = (int)$product;
-        }
-
-        // Add additional where conditions if provided.
-        if (!empty($where)) {
-            $base_conditions[] = $where;
-        }
-
-        $base_where = implode(' AND ', $base_conditions);
-
-        $queries = [];
-
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $queries['p'] = $wpdb->prepare(
-            "SELECT {$selecttype} as mepr_value, DAY(created_at) as mepr_day
-            FROM {$wpdb->mepr_transactions}
-            WHERE {$base_where} AND status = %s
-            GROUP BY DAY(created_at)",
-            ...array_merge($base_values, [MeprTransaction::$pending_str])
+        return self::period_dataset(
+            $type,
+            [
+                'year'    => $year,
+                'month'   => $month,
+                'product' => $product,
+            ],
+            'day',
+            gmdate('t', mktime(0, 0, 0, $month, 1, $year))
         );
-
-        $queries['f'] = $wpdb->prepare(
-            "SELECT {$selecttype} as mepr_value, DAY(created_at) as mepr_day
-            FROM {$wpdb->mepr_transactions}
-            WHERE {$base_where} AND status = %s
-            GROUP BY DAY(created_at)",
-            ...array_merge($base_values, [MeprTransaction::$failed_str])
-        );
-
-        $queries['c'] = $wpdb->prepare(
-            "SELECT {$selecttype} as mepr_value, DAY(created_at) as mepr_day
-            FROM {$wpdb->mepr_transactions}
-            WHERE {$base_where} AND status = %s
-            GROUP BY DAY(created_at)",
-            ...array_merge($base_values, [MeprTransaction::$complete_str])
-        );
-
-        $queries['r'] = $wpdb->prepare(
-            "SELECT {$selecttype} as mepr_value, DAY(created_at) as mepr_day
-            FROM {$wpdb->mepr_transactions}
-            WHERE {$base_where} AND status = %s
-            GROUP BY DAY(created_at)",
-            ...array_merge($base_values, [MeprTransaction::$refunded_str])
-        );
-
-        if ($type === 'amounts') {
-            $queries['x'] = $wpdb->prepare(
-                "SELECT SUM(tax_amount) as mepr_value, DAY(created_at) as mepr_day
-                FROM {$wpdb->mepr_transactions}
-                WHERE {$base_where} AND status = %s
-                GROUP BY DAY(created_at)",
-                ...array_merge($base_values, [MeprTransaction::$complete_str])
-            );
-
-            $queries['t'] = $wpdb->prepare(
-                "SELECT (SUM(tax_amount)+SUM(amount)) as mepr_value, DAY(created_at) as mepr_day
-                FROM {$wpdb->mepr_transactions}
-                WHERE {$base_where} AND status IN (%s,%s)
-                GROUP BY DAY(created_at)",
-                ...array_merge($base_values, [MeprTransaction::$complete_str, MeprTransaction::$refunded_str])
-            );
-            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        }
-
-        foreach ($queries as $type => $sql) {
-            for ($i = 1; $i <= $days_in_month; $i++) {
-                if (! isset($results[$i])) {
-                    $results[$i]      = new stdClass();
-                    $results[$i]->day = $i;
-                }
-
-                $results[$i]->$type = 0;
-            }
-
-            $resultset = $wpdb->get_results($sql); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-
-            if (! empty($resultset)) {
-                foreach ($resultset as $row) {
-                    $results[$row->mepr_day]->$type = $row->mepr_value;
-                }
-            }
-        }
-
-        return $results;
     }
 
     /**
      * Format the dataset for Mepr transactions.
      *
-     * @param array $results The results to format.
+     * @param array  $results The results to format.
+     * @param string $column  The figure to report (amount, tax or total).
      *
      * @return array The formatted dataset.
      */
-    protected static function format_mepr_dataset($results)
+    protected static function format_mepr_dataset($results, $column)
     {
         $ds = [];
-        if (! empty($results)) {
-            foreach ($results as $row) {
-                if (isset($row->mepr_day) && isset($row->mepr_value)) {
-                    $ds[$row->mepr_day] = $row->mepr_value;
-                }
-
-                if (isset($row->mepr_month) && isset($row->mepr_value)) {
-                    $ds[$row->mepr_month] = $row->mepr_value;
-                }
+        foreach ($results as $row) {
+            if (isset($row->mepr_period) && isset($row->$column)) {
+                $ds[$row->mepr_period] = $row->$column;
             }
         }
 
@@ -1663,48 +1398,16 @@ class MeprReports
      */
     public static function get_revenue_dataset($month, $year, $product = null)
     {
-        global $wpdb;
-
-        $where_conditions = [];
-        $prepare_values = [];
-
-        // Add status condition.
-        $where_conditions[] = 'status = %s';
-        $prepare_values[] = MeprTransaction::$complete_str;
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions if provided.
-        if ($month) {
-            $where_conditions[] = 'MONTH(created_at) = %d';
-            $prepare_values[] = (int)$month;
-        }
-
-        if ($year) {
-            $where_conditions[] = 'YEAR(created_at) = %d';
-            $prepare_values[] = (int)$year;
-        }
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-        $groupby = !empty($month) ? 'GROUP BY DAY(created_at)' : 'GROUP BY MONTH(created_at)';
-        $mepr_col = !empty($month) ? 'DAY(created_at) as mepr_day' : 'MONTH(created_at) as mepr_month';
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $query = $wpdb->prepare(
-            "SELECT SUM(amount) as mepr_value, {$mepr_col} FROM {$wpdb->mepr_transactions} WHERE {$where_clause} {$groupby}",
-            ...$prepare_values
+        return self::format_mepr_dataset(
+            self::transaction_totals([
+                'statuses' => [MeprTransaction::$complete_str],
+                'year'     => $year,
+                'month'    => $month,
+                'product'  => $product,
+                'group'    => !empty($month) ? 'day' : 'month',
+            ]),
+            'amount'
         );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-
-        return self::format_mepr_dataset($wpdb->get_results($query)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
     }
 
     /**
@@ -1718,49 +1421,16 @@ class MeprReports
      */
     public static function get_taxes_dataset($month = false, $year = false, $product = null)
     {
-        global $wpdb;
-
-        $where_conditions = [];
-        $prepare_values = [];
-
-        // Add status condition.
-        $where_conditions[] = 'status = %s';
-        $prepare_values[] = MeprTransaction::$complete_str;
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions if provided.
-        if ($month) {
-            $where_conditions[] = 'MONTH(created_at) = %d';
-            $prepare_values[] = (int)$month;
-        }
-
-        if ($year) {
-            $where_conditions[] = 'YEAR(created_at) = %d';
-            $prepare_values[] = (int)$year;
-        }
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-        $groupby = !empty($month) ? 'GROUP BY DAY(created_at)' : 'GROUP BY MONTH(created_at)';
-        $mepr_col = !empty($month) ? 'DAY(created_at) as mepr_day' : 'MONTH(created_at) as mepr_month';
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $query = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT SUM(tax_amount) as mepr_value, {$mepr_col} FROM {$wpdb->mepr_transactions} WHERE {$where_clause} {$groupby}",
-            ...$prepare_values
+        return self::format_mepr_dataset(
+            self::transaction_totals([
+                'statuses' => [MeprTransaction::$complete_str],
+                'year'     => $year,
+                'month'    => $month,
+                'product'  => $product,
+                'group'    => !empty($month) ? 'day' : 'month',
+            ]),
+            'tax'
         );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-        return self::format_mepr_dataset($wpdb->get_results($query)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
     }
 
     /**
@@ -1774,49 +1444,16 @@ class MeprReports
      */
     public static function get_refunds_dataset($month = false, $year = false, $product = null)
     {
-        global $wpdb;
-
-        $where_conditions = [];
-        $prepare_values = [];
-
-        // Add status condition.
-        $where_conditions[] = 'status = %s';
-        $prepare_values[] = MeprTransaction::$refunded_str;
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions if provided.
-        if ($month) {
-            $where_conditions[] = 'MONTH(created_at) = %d';
-            $prepare_values[] = (int)$month;
-        }
-
-        if ($year) {
-            $where_conditions[] = 'YEAR(created_at) = %d';
-            $prepare_values[] = (int)$year;
-        }
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-        $groupby = !empty($month) ? 'GROUP BY DAY(created_at)' : 'GROUP BY MONTH(created_at)';
-        $mepr_col = !empty($month) ? 'DAY(created_at) as mepr_day' : 'MONTH(created_at) as mepr_month';
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $query = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT (SUM(amount)+SUM(tax_amount)) as mepr_value, {$mepr_col} FROM {$wpdb->mepr_transactions} WHERE {$where_clause} {$groupby}",
-            ...$prepare_values
+        return self::format_mepr_dataset(
+            self::transaction_totals([
+                'statuses' => [MeprTransaction::$refunded_str],
+                'year'     => $year,
+                'month'    => $month,
+                'product'  => $product,
+                'group'    => !empty($month) ? 'day' : 'month',
+            ]),
+            'total'
         );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-        return self::format_mepr_dataset($wpdb->get_results($query)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
     }
 
     /**
@@ -1830,50 +1467,16 @@ class MeprReports
      */
     public static function get_collected_dataset($month = false, $year = false, $product = null)
     {
-        global $wpdb;
-
-        $where_conditions = [];
-        $prepare_values = [];
-
-        // Add status condition (IN clause).
-        $where_conditions[] = 'status IN (%s,%s)';
-        $prepare_values[] = MeprTransaction::$complete_str;
-        $prepare_values[] = MeprTransaction::$refunded_str;
-
-        // Add transaction type condition.
-        $where_conditions[] = 'txn_type = %s';
-        $prepare_values[] = MeprTransaction::$payment_str;
-
-        // Add date conditions if provided.
-        if ($month) {
-            $where_conditions[] = 'MONTH(created_at) = %d';
-            $prepare_values[] = (int)$month;
-        }
-
-        if ($year) {
-            $where_conditions[] = 'YEAR(created_at) = %d';
-            $prepare_values[] = (int)$year;
-        }
-
-        // Add product condition if provided.
-        if (isset($product) && $product !== 'all') {
-            $where_conditions[] = 'product_id = %d';
-            $prepare_values[] = (int)$product;
-        }
-
-        $where_clause = implode(' AND ', $where_conditions);
-        $groupby = !empty($month) ? 'GROUP BY DAY(created_at)' : 'GROUP BY MONTH(created_at)';
-        $mepr_col = !empty($month) ? 'DAY(created_at) as mepr_day' : 'MONTH(created_at) as mepr_month';
-
-        // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-        $query = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT (SUM(amount)+SUM(tax_amount)) as mepr_value, {$mepr_col} FROM {$wpdb->mepr_transactions} WHERE {$where_clause} {$groupby}",
-            ...$prepare_values
+        return self::format_mepr_dataset(
+            self::transaction_totals([
+                'statuses' => [MeprTransaction::$complete_str, MeprTransaction::$refunded_str],
+                'year'     => $year,
+                'month'    => $month,
+                'product'  => $product,
+                'group'    => !empty($month) ? 'day' : 'month',
+            ]),
+            'total'
         );
-        // phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-        return self::format_mepr_dataset($wpdb->get_results($query)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
     }
 
     /**
@@ -1882,91 +1485,20 @@ class MeprReports
      * @param string  $type    The type of data to retrieve ('amounts' or 'counts').
      * @param integer $year    The year filter.
      * @param mixed   $product The product filter.
-     * @param array   $q       Additional query parameters.
+     * @param array   $q       Unused. Kept for backward compatibility.
      *
      * @return array The yearly dataset.
      */
     public static function get_yearly_dataset($type, $year, $product, $q = [])
     {
-        global $wpdb;
-
-        $results    = [];
-        $andproduct = ($product === 'all') ? '' : $wpdb->prepare(' AND product_id = %d', $product);
-        $where      = MeprUtils::build_where_clause($q);
-
-        $selecttype = ($type === 'amounts') ? 'SUM(amount)' : 'COUNT(*)';
-
-        $queries      = [];
-        $queries['p'] = "SELECT {$selecttype} as mepr_value, MONTH(created_at) as mepr_month
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = {$year}
-            AND txn_type = '" . MeprTransaction::$payment_str . "'
-            AND status = '" . MeprTransaction::$pending_str . "'
-            {$andproduct}{$where}
-            GROUP BY MONTH(created_at)";
-
-        $queries['f'] = "SELECT {$selecttype} as mepr_value, MONTH(created_at) as mepr_month
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = {$year}
-            AND txn_type = '" . MeprTransaction::$payment_str . "'
-            AND status = '" . MeprTransaction::$failed_str . "'
-            {$andproduct}{$where}
-            GROUP BY MONTH(created_at)";
-
-        $queries['c'] = "SELECT {$selecttype} as mepr_value, MONTH(created_at) as mepr_month
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = {$year}
-            AND txn_type = '" . MeprTransaction::$payment_str . "'
-            AND status = '" . MeprTransaction::$complete_str . "'
-            {$andproduct}{$where}
-            GROUP BY MONTH(created_at)";
-
-        $queries['r'] = "SELECT {$selecttype} as mepr_value, MONTH(created_at) as mepr_month
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = {$year}
-            AND txn_type = '" . MeprTransaction::$payment_str . "'
-            AND status = '" . MeprTransaction::$refunded_str . "'
-            {$andproduct}{$where}
-            GROUP BY MONTH(created_at)";
-
-
-        if ($type === 'amounts') {
-            $queries['x'] = "SELECT SUM(tax_amount) as mepr_value, MONTH(created_at) as mepr_month
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = {$year}
-            AND txn_type = '" . MeprTransaction::$payment_str . "'
-            AND status = '" . MeprTransaction::$complete_str . "'
-            {$andproduct}{$where}
-            GROUP BY MONTH(created_at)";
-
-            $queries['t'] = "SELECT (SUM(tax_amount)+SUM(amount)) as mepr_value, MONTH(created_at) as mepr_month
-          FROM {$wpdb->mepr_transactions}
-          WHERE YEAR(created_at) = {$year}
-            AND txn_type = '" . MeprTransaction::$payment_str . "'
-            AND status IN ('" . MeprTransaction::$complete_str . "', '" . MeprTransaction::$refunded_str . "')
-            {$andproduct}{$where}
-            GROUP BY MONTH(created_at)";
-        }
-
-        foreach ($queries as $type => $sql) {
-            for ($i = 1; $i <= 12; $i++) {
-                if (! isset($results[$i])) {
-                    $results[$i]        = new stdClass();
-                    $results[$i]->month = $i;
-                }
-
-                $results[$i]->$type = 0;
-            }
-
-            $resultset = $wpdb->get_results($sql); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-
-            if (! empty($resultset)) {
-                foreach ($resultset as $row) {
-                    $results[$row->mepr_month]->$type = $row->mepr_value;
-                }
-            }
-        }
-
-        return $results;
+        return self::period_dataset(
+            $type,
+            [
+                'year'    => $year,
+                'product' => $product,
+            ],
+            'month',
+            12
+        );
     }
 }

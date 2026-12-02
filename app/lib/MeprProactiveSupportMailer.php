@@ -106,7 +106,7 @@ class MeprProactiveSupportMailer
             case MeprProactiveSupportHelper::TRIGGER_NO_MEMBERSHIPS:
                 return sprintf(
                     // Translators: 1: site name, 2: site URL.
-                    esc_html__('Create your first membership for %1$s (%2$s)', 'memberpress'),
+                    esc_html__('Create your first product for %1$s (%2$s)', 'memberpress'),
                     $site_name,
                     $site_url
                 );

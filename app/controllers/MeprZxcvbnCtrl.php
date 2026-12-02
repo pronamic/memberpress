@@ -33,7 +33,8 @@ class MeprZxcvbnCtrl extends MeprBaseCtrl
      */
     public static function validate_signup($errors)
     {
-        if (isset($_POST['mp-pass-strength']) && (int)$_POST['mp-pass-strength'] < self::get_required_int()) {
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- read-only validation input, the checkout handlers own request verification.
+        if (isset($_POST['mp-pass-strength']) && (int) $_POST['mp-pass-strength'] < self::get_required_int()) {
             $errors['mepr_user_password'] = sprintf(
                 // Translators: %s: password strength requirement.
                 __('This password doesn\'t meet the minimum strength requirement. %s.', 'memberpress'),
@@ -53,7 +54,6 @@ class MeprZxcvbnCtrl extends MeprBaseCtrl
     {
         // Weak is actually still relatively strong, so we're going to alter the mapping a bit.
         return  [
-            'script_url'  => MEPR_JS_URL . '/vendor/zxcvbn.js',
             'very_weak'   => __('Weak', 'memberpress'),
             'weak'        => __('Medium', 'memberpress'),
             'medium'      => __('Strong', 'memberpress'),
@@ -79,7 +79,7 @@ class MeprZxcvbnCtrl extends MeprBaseCtrl
         if ($mepr_options->global_styles || $is_prod_page || $is_acct_page) {
             $i18n = self::get_i18n_array();
 
-            wp_register_script('mepr-zxcvbn', MEPR_JS_URL . '/zxcvbn-async.js');
+            wp_register_script('mepr-zxcvbn', MEPR_JS_URL . '/zxcvbn-async.js', ['zxcvbn-async']);
             wp_localize_script('mepr-zxcvbn', 'MeprZXCVBN', $i18n);
             wp_enqueue_style('mepr-zxcvbn-css', MEPR_CSS_URL . '/zxcvbn.css');
 
@@ -98,10 +98,11 @@ class MeprZxcvbnCtrl extends MeprBaseCtrl
     {
         $mepr_options = MeprOptions::fetch();
 
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only script loading condition.
         if (!$mepr_options->global_styles && isset($_GET['action']) && $_GET['action'] === 'reset_password') {
             $i18n = self::get_i18n_array();
 
-            wp_register_script('mepr-zxcvbn', MEPR_JS_URL . '/zxcvbn-async.js', ['jquery']);
+            wp_register_script('mepr-zxcvbn', MEPR_JS_URL . '/zxcvbn-async.js', ['jquery', 'zxcvbn-async']);
             wp_localize_script('mepr-zxcvbn', 'MeprZXCVBN', $i18n);
             wp_enqueue_script('mepr-zxcvbn');
             wp_enqueue_style('mepr-zxcvbn-css', MEPR_CSS_URL . '/zxcvbn.css');

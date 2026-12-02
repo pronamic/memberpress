@@ -1,11 +1,34 @@
 <?php
 
+use MemberPress\GroundLevel\Container\Concerns\InjectsDependencies;
+use MemberPress\GroundLevel\Mothership\Credentials;
+use MemberPress\GroundLevel\Mothership\Manager\LicenseManager;
+
 if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
+/**
+ * Authenticator controller.
+ *
+ * @property MemberPress\GroundLevel\Mothership\Credentials            $credentials
+ * @property MemberPress\GroundLevel\Mothership\Manager\LicenseManager $license_manager
+ */
 class MeprAuthenticatorCtrl extends MeprBaseCtrl
 {
+    use InjectsDependencies;
+
+    /**
+     * Defines the dependencies to be injected.
+     */
+    protected function inject(): array
+    {
+        return [
+            'credentials'     => Credentials::class,
+            'license_manager' => LicenseManager::class,
+        ];
+    }
+
     /**
      * Load the hooks.
      *
@@ -21,6 +44,7 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
         add_action('admin_init', [$this, 'clear_connection_data']);
         add_action('init', [$this, 'process_connect']);
         add_action('init', [$this, 'process_disconnect']);
+        add_action('admin_notices', [$this, 'connect_error_notice']);
     }
 
     /**
@@ -44,6 +68,7 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
             delete_option('mepr_authenticator_site_uuid');
             delete_option('mepr_authenticator_account_email');
             delete_option('mepr_authenticator_secret_token');
+            delete_option('mepr_authenticator_user_uuid');
             wp_safe_redirect(admin_url());
             exit;
         }
@@ -52,7 +77,7 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
         $nonce_url = wp_nonce_url(admin_url('?mp-clear-connection-data=1'), 'mp-clear-connection-data');
         wp_die(
             '<h1>' . esc_html__('Clear Connection Data', 'memberpress') . '</h1>' .
-            '<p>' . esc_html__('Are you sure you want to clear your MemberPress connection data? This will remove your site UUID, account email, and secret token.', 'memberpress') . '</p>' .
+            '<p>' . esc_html__('Are you sure you want to clear your MemberPress connection data? This will remove your site UUID, user UUID, account email, and secret token.', 'memberpress') . '</p>' .
             '<p><a class="button button-primary" href="' . esc_url($nonce_url) . '">' . esc_html__('Yes, Clear Connection Data', 'memberpress') . '</a> ' .
             '<a class="button" href="' . esc_url(admin_url()) . '">' . esc_html__('Cancel', 'memberpress') . '</a></p>',
             esc_html__('Confirm Action', 'memberpress'),
@@ -88,32 +113,35 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
 
         // GET request to obtain token.
         $response = wp_remote_get(MEPR_AUTH_SERVICE_URL . "/api/tokens/{$site_uuid}", [
-            'sslverify' => false,
-            'headers'   => [
+            'headers' => [
                 'accept' => 'application/json',
             ],
-            'body'      => [
+            'body'    => [
                 'auth_code' => $auth_code,
             ],
         ]);
 
         $body = json_decode(wp_remote_retrieve_body($response), true);
 
+        $connect_args = ['mepr-connect', 'nonce', 'site_uuid', 'user_uuid', 'auth_code', 'license_key'];
+
+        // A site UUID saved without its matching secret signs every later JWT with a stale key.
+        if (empty($site_uuid) || empty($body['secret_token'])) {
+            wp_safe_redirect(add_query_arg('mepr-connect-status', 'error', remove_query_arg($connect_args)));
+            exit;
+        }
+
         if (isset($body['account_email']) && ! empty($body['account_email'])) {
             $email_saved = update_option('mepr_authenticator_account_email', sanitize_text_field($body['account_email']));
         }
 
-        if (isset($body['secret_token']) && ! empty($body['secret_token'])) {
-            $token_saved = update_option('mepr_authenticator_secret_token', sanitize_text_field($body['secret_token']));
-        }
+        $token_saved = update_option('mepr_authenticator_secret_token', sanitize_text_field($body['secret_token']));
 
         if (isset($body['user_uuid']) && ! empty($body['user_uuid'])) {
             $user_uuid_saved = update_option('mepr_authenticator_user_uuid', sanitize_text_field($body['user_uuid']));
         }
 
-        if ($site_uuid) {
-            update_option('mepr_authenticator_site_uuid', $site_uuid);
-        }
+        update_option('mepr_authenticator_site_uuid', $site_uuid);
 
         if (isset($_GET['stripe_connect']) && 'true' === $_GET['stripe_connect'] && isset($_GET['method_id']) && ! empty($_GET['method_id'])) {
             wp_redirect(MeprStripeGateway::get_stripe_connect_url(sanitize_text_field(wp_unslash($_GET['method_id'])))); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect
@@ -172,15 +200,23 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
             }
         }
 
-        $redirect_url = remove_query_arg(['mepr-connect', 'nonce', 'site_uuid', 'user_uuid', 'auth_code', 'license_key']);
+        $redirect_url = remove_query_arg($connect_args);
 
         $license_key = isset($_GET['license_key']) ? sanitize_text_field(wp_unslash($_GET['license_key'])) : '';
 
-        if (! empty($license_key) && class_exists('MeprUpdateCtrl')) {
-            try {
-                MeprUpdateCtrl::activate_license($license_key);
-            } catch (Exception $e) {
-                $redirect_url = add_query_arg('license_error', urlencode($e->getMessage()), $redirect_url);
+        /*
+         * Licensing is the only part of this controller that needs Mothership.
+         * The rest of the Connect flow (the auth service token exchange and
+         * the Stripe/Square/PayPal handoffs above) runs on the site UUID
+         * alone, so a build without the package still connects gateways; it
+         * simply has no license to activate afterwards.
+         */
+        if (!empty($license_key) && class_exists(LicenseManager::class)) {
+            $domain = $this->credentials->getDomain();
+            $result = $this->license_manager->activateLicense($license_key, $domain);
+
+            if ($result->isFailure()) {
+                $redirect_url = add_query_arg('license_error', urlencode($result->getMessage()), $redirect_url);
             }
         }
 
@@ -188,6 +224,27 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
         exit;
     }
     // phpcs:enable Squiz.Commenting.FunctionCommentThrowTag.Missing
+
+    /**
+     * Displays an error notice when the Connect token exchange failed.
+     *
+     * @return void
+     */
+    public function connect_error_notice()
+    {
+        if (! isset($_GET['mepr-connect-status']) || 'error' !== $_GET['mepr-connect-status']) {  // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display-only flag.
+            return;
+        }
+
+        if (! MeprUtils::is_mepr_admin()) {
+            return;
+        }
+
+        printf(
+            '<div class="notice notice-error is-dismissible"><p>%s</p></div>',
+            esc_html__('Your site could not be connected. Please try connecting again.', 'memberpress')
+        );
+    }
 
     /**
      * Process a Disconnect
@@ -212,10 +269,14 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
             return;
         }
 
+        // Only a connected site can be disconnected.
+        if (! self::is_connected()) {
+            wp_safe_redirect(remove_query_arg(['mepr-disconnect', 'nonce']));
+            exit;
+        }
+
         $site_email = get_option('mepr_authenticator_account_email');
         $site_uuid  = get_option('mepr_authenticator_site_uuid');
-
-        MeprHooks::do_action('mepr_memberpress_com_pre_disconnect', $site_uuid, $site_email);
 
         // Create token payload.
         $payload = [
@@ -223,22 +284,28 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
             'site_uuid' => $site_uuid,
         ];
 
-        // Create JWT.
-        $jwt = self::generate_jwt($payload);
+        try {
+            $jwt = self::generate_jwt($payload);
+        } catch (MeprMissingSecretTokenException $e) {
+            wp_safe_redirect(remove_query_arg(['mepr-disconnect', 'nonce']));
+            exit;
+        }
+
+        MeprHooks::do_action('mepr_memberpress_com_pre_disconnect', $site_uuid, $site_email);
 
         // DELETE request to obtain token.
-        $response = wp_remote_request(MEPR_AUTH_SERVICE_URL . '/api/disconnect/memberpress', [
-            'method'    => 'DELETE',
-            'sslverify' => false,
-            'headers'   => MeprUtils::jwt_header($jwt, MEPR_AUTH_SERVICE_DOMAIN),
+        $response = wp_remote_request(MEPR_AUTH_SERVICE_URL . '/api/disconnect/' . self::get_auth_product(), [
+            'method'  => 'DELETE',
+            'headers' => MeprUtils::jwt_header($jwt, MEPR_AUTH_SERVICE_DOMAIN),
         ]);
 
         $body = json_decode(wp_remote_retrieve_body($response), true);
 
+        // The site UUID stays, so the next connect sends it and the same owner gets the same identity back.
         if (isset($body['disconnected']) && true === $body['disconnected']) {
             delete_option('mepr_authenticator_account_email');
             delete_option('mepr_authenticator_secret_token');
-            delete_option('mepr_authenticator_site_uuid', $site_uuid);
+            delete_option('mepr_authenticator_user_uuid');
         }
 
         wp_safe_redirect(remove_query_arg(['mepr-disconnect', 'nonce']));
@@ -246,17 +313,66 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Whether the site is connected to the authenticator.
+     *
+     * True only while the site UUID, secret token and account email are all stored. A site
+     * UUID stored without the other two is a disconnected site's identity, kept for its next
+     * connect, not a connection.
+     *
+     * @return boolean
+     */
+    public static function is_connected(): bool
+    {
+        return get_option('mepr_authenticator_site_uuid')
+            && get_option('mepr_authenticator_secret_token')
+            && get_option('mepr_authenticator_account_email');
+    }
+
+    /**
+     * Verifies that a service webhook body was signed with the stored secret token.
+     *
+     * A site without a secret token accepts no signature, since anyone can sign with an empty key.
+     *
+     * @param string $body      The raw request body.
+     * @param string $signature The signature header the service sent, empty when none was sent.
+     *
+     * @return void
+     * @throws MeprServiceSignatureException When the secret token or the signature is missing, or the signature does not match.
+     */
+    public static function verify_service_signature(string $body, string $signature): void
+    {
+        $secret = get_option('mepr_authenticator_secret_token');
+
+        if (!is_string($secret) || $secret === '') {
+            throw new MeprServiceSignatureException('Missing secret token');
+        }
+
+        if ($signature === '') {
+            throw new MeprServiceSignatureException('Missing signature header');
+        }
+
+        if (!hash_equals(hash_hmac('sha256', $body, $secret), $signature)) {
+            throw new MeprServiceSignatureException('Invalid signature');
+        }
+    }
+
+    /**
      * Generates a JWT, signed by the stored secret token
      *
-     * @param array  $payload Payload data.
-     * @param string $secret  Used to sign the JWT.
+     * @param array        $payload Payload data.
+     * @param string|false $secret  Used to sign the JWT, or false to use the stored secret token.
      *
      * @return string
+     * @throws MeprMissingSecretTokenException When there is no secret token to sign with.
      */
     public static function generate_jwt($payload, $secret = false)
     {
         if (false === $secret) {
             $secret = get_option('mepr_authenticator_secret_token');
+        }
+
+        if (!is_string($secret) || $secret === '') {
+            throw new MeprMissingSecretTokenException('Missing secret token');
         }
 
         // Create token header.
@@ -327,6 +443,21 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
             $connect_params = array_merge($connect_params, $additional_params);
         }
 
-        return add_query_arg($connect_params, MEPR_AUTH_SERVICE_URL . '/connect/memberpress');
+        return add_query_arg($connect_params, MEPR_AUTH_SERVICE_URL . '/connect/' . self::get_auth_product());
+    }
+
+    /**
+     * Resolves the product slug used on Authentication service routes
+     *
+     * The product segment identifies the brand the site registers as with the
+     * auth service. Generated brand builds that register under their own
+     * product slug filter this; the default keeps the existing MemberPress
+     * connect and disconnect routes unchanged.
+     *
+     * @return string
+     */
+    public static function get_auth_product()
+    {
+        return MeprHooks::apply_filters('mepr_auth_connect_product', 'memberpress');
     }
 }

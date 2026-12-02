@@ -34,17 +34,29 @@
                         $item['description']
                     ),
                     [
-                        'br' => [],
+                        'br'    => [],
                         'small' => [],
                     ]
                 );
             ?>
           </p>
-            <?php if ($item_index === 0) : ?>
+            <?php if ($item_index === 0 && ($prd->register_price_action !== 'hidden') && MeprHooks::apply_filters('mepr_checkout_show_terms', true, $prd)) : ?>
                 <?php if (isset($txn, $sub) && !$txn->is_one_time_payment() && $sub instanceof MeprSubscription && $sub->id > 0) : ?>
               <p class="desc"><?php echo esc_html(MeprAppHelper::format_price_string($sub, $sub->price, true, $mepr_coupon_code)); ?></p>
+                <?php elseif (isset($txn) && $txn->id > 0 && $txn->txn_type !== 'sub_account') : ?>
+              <p class="desc"><?php echo esc_html(MeprAppHelper::format_price_string($txn, $txn->amount)); ?></p>
                 <?php elseif (!(isset($txn) && $txn->txn_type === 'sub_account')) : ?>
-              <p class="desc"><?php MeprProductsHelper::display_invoice($prd, $mepr_coupon_code); ?></p>
+              <p class="desc">
+                    <?php
+                    MeprProductsHelper::display_invoice(
+                        $prd,
+                        $mepr_coupon_code,
+                        false,
+                        $txn ?? null,
+                        isset($sub) && $sub instanceof MeprSubscription ? $sub : null
+                    );
+                    ?>
+              </p>
                 <?php endif; ?>
             <?php endif; ?>
         </td>
@@ -103,8 +115,6 @@
         <th class="bt"><?php echo esc_html_x('Total', 'ui', 'memberpress'); ?></th>
         <th class="mp-currency-cell bt total_cell"><?php echo esc_html(MeprAppHelper::format_currency($total, true, false)); ?>
         </th>
-        <input type="hidden" name="mepr_stripe_txn_amount"
-          value="<?php echo esc_attr(MeprUtils::format_stripe_currency($total)); ?>" />
       </tr>
     </tfoot>
   </table>

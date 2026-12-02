@@ -8,6 +8,26 @@ if (!defined('ABSPATH')) {
 class MeprArtificialGateway extends MeprBaseRealGateway
 {
     /**
+     * Generate a unique offline transaction number.
+     *
+     * @return string
+     */
+    private static function generate_trans_num()
+    {
+        return 't_' . uniqid();
+    }
+
+    /**
+     * Generate a unique offline subscription ID.
+     *
+     * @return string
+     */
+    public static function generate_subscr_id()
+    {
+        return 'ts_' . uniqid();
+    }
+
+    /**
      * Used in the view to identify the gateway
      */
     public function __construct()
@@ -65,6 +85,7 @@ class MeprArtificialGateway extends MeprBaseRealGateway
                 'use_icon'                => true,
                 'desc'                    => '',
                 'use_desc'                => true,
+                'enable_for_cart'         => false,
                 'manually_complete'       => false,
                 'always_send_welcome'     => false,
                 'no_cancel_up_down_grade' => false,
@@ -98,13 +119,13 @@ class MeprArtificialGateway extends MeprBaseRealGateway
     }
 
     /**
-     * Returns the payment fields description for the SPC form.
+     * Returns the payment fields description for the SPC form, sanitized because the checkout prints it as built.
      *
      * @return string The payment fields description.
      */
     public function spc_payment_fields()
     {
-        return $this->settings->desc;
+        return wp_kses_post($this->settings->desc);
     }
 
     /**
@@ -123,10 +144,12 @@ class MeprArtificialGateway extends MeprBaseRealGateway
             return;
         }
 
-        if ($gateway !== false && isset($gateway->settings->gateway) && $gateway->settings->gateway === 'MeprArtificialGateway') {
-            MeprEvent::record('offline-payment-' . $txn->status, $txn);
+        $event_status = self::offline_event_status($txn);
 
-            if ($txn->status === MeprTransaction::$complete_str) {
+        if ($gateway !== false && isset($gateway->settings->gateway) && $gateway->settings->gateway === 'MeprArtificialGateway') {
+            MeprEvent::record('offline-payment-' . $event_status, $txn);
+
+            if ($event_status === MeprTransaction::$complete_str) {
                 $sub = $txn->subscription();
                 if ($sub && $sub instanceof MeprSubscription) {
                     $sub->limit_payment_cycles();
@@ -136,6 +159,32 @@ class MeprArtificialGateway extends MeprBaseRealGateway
                 MeprUtils::send_transaction_receipt_notices($txn);
             }
         }
+    }
+
+    /**
+     * Status an offline event reads off a row.
+     *
+     * A cart free trial settles as a confirmation rather than a complete payment,
+     * so without this it would record an 'offline-payment-confirmed' event that is
+     * not registered and skip the completion side effects. Limited to cart-written
+     * rows: no legacy path puts the artificial gateway on a confirmation today, and
+     * reading one as complete there would newly send a receipt and cancel an old sub.
+     *
+     * @param MeprTransaction $txn The transaction object.
+     *
+     * @return string
+     */
+    private static function offline_event_status($txn)
+    {
+        if (
+            $txn->status === MeprTransaction::$confirmed_str
+            && $txn->is_confirmation()
+            && (int) $txn->get_meta('_mepr_cart_origin', true) === 1
+        ) {
+            return MeprTransaction::$complete_str;
+        }
+
+        return (string) $txn->status;
     }
 
     /**
@@ -153,7 +202,7 @@ class MeprArtificialGateway extends MeprBaseRealGateway
         return $wpdb->get_results(
             $wpdb->prepare(
                 "SELECT * FROM {$wpdb->mepr_events} WHERE event = %s AND evt_id = %d AND evt_id_type = 'transactions'",
-                "offline-payment-{$txn->status}",
+                'offline-payment-' . self::offline_event_status($txn),
                 $txn->id
             )
         );
@@ -166,6 +215,7 @@ class MeprArtificialGateway extends MeprBaseRealGateway
      * @param MeprTransaction $txn The transaction to process.
      *
      * @return MeprTransaction|void The processed transaction.
+     * @throws Exception When submit-stage pricing fails (the attempt aborts).
      */
     public function process_payment($txn)
     {
@@ -175,6 +225,12 @@ class MeprArtificialGateway extends MeprBaseRealGateway
         } else {
             return;
         }
+
+        // One fresh submit-stage quote prices the signup before the row
+        // books: the stored figures are the receipt, reporting, and filing
+        // source, and a pricing failure propagates, so the attempt aborts
+        // rather than booking a number no surface displayed.
+        (new MeprOrderQuoteBuilder())->price_order($txn, null, []);
 
         $upgrade   = $txn->is_upgrade();
         $downgrade = $txn->is_downgrade();
@@ -190,7 +246,7 @@ class MeprArtificialGateway extends MeprBaseRealGateway
         }
 
         $txn->gateway   = $this->id;
-        $txn->trans_num = 't_' . uniqid();
+        $txn->trans_num = self::generate_trans_num();
         $txn->store();
 
         if (!$this->settings->manually_complete) {
@@ -304,6 +360,7 @@ class MeprArtificialGateway extends MeprBaseRealGateway
      * @param MeprTransaction $txn The transaction to process.
      *
      * @return void
+     * @throws Exception When submit-stage pricing fails (the attempt aborts).
      */
     public function process_create_subscription($txn)
     {
@@ -318,7 +375,7 @@ class MeprArtificialGateway extends MeprBaseRealGateway
 
         // Not super thrilled about this but there are literally
         // no automated recurring profiles when paying offline.
-        $sub->subscr_id  = 'ts_' . uniqid();
+        $sub->subscr_id  = self::generate_subscr_id();
         $sub->status     = MeprSubscription::$active_str;
         $sub->created_at = MeprUtils::db_now();
         $sub->gateway    = $this->id;
@@ -332,6 +389,12 @@ class MeprArtificialGateway extends MeprBaseRealGateway
             $expires_ts      = time() + MeprUtils::days($sub->trial_days);
             $txn->expires_at = gmdate('c', $expires_ts);
         }
+
+        // One fresh submit-stage quote prices the signup after the trial
+        // derivation above, so the booked row and the trial trio carry the
+        // quote's allocation; a pricing failure propagates, so the attempt
+        // aborts before the subscription activates.
+        (new MeprOrderQuoteBuilder())->price_order($txn, $sub instanceof MeprSubscription ? $sub : null, []);
 
         // This will only work before maybe_cancel_old_sub is run.
         $upgrade   = $sub->is_upgrade();
@@ -350,7 +413,7 @@ class MeprArtificialGateway extends MeprBaseRealGateway
         $sub->store();
 
         $txn->gateway   = $this->id;
-        $txn->trans_num = 't_' . uniqid();
+        $txn->trans_num = self::generate_trans_num();
         $txn->store();
 
         if (!$this->settings->manually_complete) {
@@ -473,7 +536,7 @@ class MeprArtificialGateway extends MeprBaseRealGateway
      */
     public function record_cancel_subscription()
     {
-        $sub = new MeprSubscription(intval(wp_unslash($_REQUEST['sub_id'] ?? 0)));
+        $sub = new MeprSubscription(intval(wp_unslash($_REQUEST['sub_id'] ?? 0))); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway cancellation flows set these in-process, there is no form submission.
 
         if (!$sub) {
             return false;
@@ -487,11 +550,11 @@ class MeprArtificialGateway extends MeprBaseRealGateway
         $sub->status = MeprSubscription::$cancelled_str;
         $sub->store();
 
-        if (isset($_REQUEST['expire'])) {
+        if (isset($_REQUEST['expire'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway cancellation flows set these in-process, there is no form submission.
             $sub->limit_reached_actions();
         }
 
-        if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) {
+        if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway cancellation flows set these in-process, there is no form submission.
             MeprUtils::send_cancelled_sub_notices($sub);
         }
 
@@ -566,31 +629,33 @@ class MeprArtificialGateway extends MeprBaseRealGateway
             $prd->price = $amount;
         }
 
-        ob_start();
+        $view_vars = get_defined_vars();
+        $form_html = MeprView::capture(function () use ($txn, $txn_id, $view_vars) {
+            $invoice = MeprTransactionsHelper::get_invoice($txn);
+            echo wp_kses($invoice, MeprAppHelper::kses_form_tags());
+            echo wp_kses(MeprOptionsHelper::payment_method_description($this), MeprAppHelper::kses_form_tags());
 
-        $invoice = MeprTransactionsHelper::get_invoice($txn);
-        echo $invoice; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-        echo MeprOptionsHelper::payment_method_description($this); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-
-        ?>
+            ?>
       <div class="mp_wrapper mp_payment_form_wrapper">
         <form action="" method="post" id="payment-form" class="mepr-form" novalidate>
           <input type="hidden" name="mepr_process_payment_form" value="Y" />
           <input type="hidden" name="mepr_transaction_id" value="<?php echo esc_attr($txn_id); ?>" />
+            <?php MeprTransactionsHelper::checkout_token_field($txn_id); ?>
 
           <div class="mepr_spacer">&nbsp;</div>
 
           <input type="submit" class="mepr-submit" value="<?php esc_attr_e('Submit', 'memberpress'); ?>" />
           <img src="<?php echo esc_url(admin_url('images/loading.gif')); ?>" alt="<?php esc_attr_e('Loading...', 'memberpress'); ?>" style="display: none;" class="mepr-loading-gif" />
-          <?php MeprView::render('/shared/has_errors', get_defined_vars()); ?>
+            <?php MeprView::render('/shared/has_errors', get_defined_vars() + $view_vars); ?>
 
           <noscript><p class="mepr_nojs"><?php esc_html_e('JavaScript is disabled in your browser. You will not be able to complete your purchase until you either enable JavaScript in your browser, or switch to a browser that supports it.', 'memberpress'); ?></p></noscript>
         </form>
       </div>
-        <?php
+            <?php
+        });
 
-        $output = MeprHooks::apply_filters('mepr_artificial_gateway_payment_form', ob_get_clean(), $txn);
-        echo $output; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        $output = MeprHooks::apply_filters('mepr_artificial_gateway_payment_form', $form_html, $txn);
+        echo wp_kses($output, MeprAppHelper::kses_form_tags());
     }
 
     /**
@@ -637,7 +702,7 @@ class MeprArtificialGateway extends MeprBaseRealGateway
           <textarea name="<?php echo esc_attr($mepr_options->integrations_str); ?>[<?php echo esc_attr($this->id);?>][desc]" rows="3" cols="45"><?php echo esc_textarea(stripslashes($this->settings->desc)); ?></textarea>
         </td>
       </tr>
-        <?php echo MeprHooks::do_action('mepr_artificial_gateway_settings_after', $this); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+        <?php MeprHooks::do_action('mepr_artificial_gateway_settings_after', $this); ?>
     </table>
         <?php
     }
@@ -736,7 +801,7 @@ class MeprArtificialGateway extends MeprBaseRealGateway
         // If we are marking the transacton as complete, and the admin must manually complete, and old subscriptions
         // are not canceled when the admin must manually complete, then we need to check to see if the old sub needs to
         // be cancelled here.
-        if ($txn->status === MeprTransaction::$complete_str && $gateway->settings->manually_complete && $gateway->settings->no_cancel_up_down_grade) {
+        if (self::offline_event_status($txn) === MeprTransaction::$complete_str && $gateway->settings->manually_complete && $gateway->settings->no_cancel_up_down_grade) {
             $sub = $txn->subscription();
             if ($sub) {
                 $sub->maybe_cancel_old_sub(true); // Pass true here to by pass the artificial gateway check.

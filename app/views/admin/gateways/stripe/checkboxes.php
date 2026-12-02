@@ -1,6 +1,6 @@
 <?php
 defined('ABSPATH') || exit;
-$hide_webhook_url = ! isset($_GET['display-keys']) && ! isset($_COOKIE['mepr_stripe_display_keys']) && ! defined('MEPR_DISABLE_STRIPE_CONNECT');
+$hide_webhook_url = ! isset($_GET['display-keys']) && ! isset($_COOKIE['mepr_stripe_display_keys']) && ! defined('MEPR_DISABLE_STRIPE_CONNECT'); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display flag.
 ?>
 
 <table class="form-table">

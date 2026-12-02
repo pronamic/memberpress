@@ -45,6 +45,10 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
                 'parent_transaction_id' => 0,
                 'order_id'              => 0,
                 'refunded_at'           => null, // Date when transaction was refunded.
+                'currency'              => '',
+                'amount_primary'        => 0.00,
+                'product_type'          => MeprProduct::TYPE_MEMBERSHIP,
+                'flow_type'             => self::$flow_type_legacy_str,
             ],
             $obj
         );
@@ -56,7 +60,7 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
      *
      * @var string
      */
-    public static $payment_str                   = 'payment';
+    public static $payment_str = 'payment';
     /**
      * Subscription confirmation transaction type.
      *
@@ -68,19 +72,52 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
      *
      * @var string
      */
-    public static $sub_account_str               = 'sub_account';
+    public static $sub_account_str = 'sub_account';
     /**
      * WooCommerce transaction type.
      *
      * @var string
      */
-    public static $woo_txn_str                   = 'wc_transaction';
+    public static $woo_txn_str = 'wc_transaction';
     /**
      * Fallback transaction type.
      *
      * @var string
      */
-    public static $fallback_str                  = 'fallback';
+    public static $fallback_str = 'fallback';
+
+    // Flow types.
+    /**
+     * Cart checkout flow type.
+     *
+     * @var string
+     */
+    public static $flow_type_cart_str = 'cart';
+    /**
+     * Legacy signup flow type.
+     *
+     * @var string
+     */
+    public static $flow_type_legacy_str = 'legacy';
+
+    /**
+     * Returns a human-readable label for a transaction type.
+     *
+     * @param  string $txn_type One of the txn_type string constants.
+     * @return string
+     */
+    public static function get_txn_type_label(string $txn_type): string
+    {
+        $labels = [
+            self::$payment_str                   => __('One-time Payment', 'memberpress'),
+            self::$subscription_confirmation_str => __('Subscription', 'memberpress'),
+            self::$sub_account_str               => __('Sub-account', 'memberpress'),
+            self::$woo_txn_str                   => __('WooCommerce', 'memberpress'),
+            self::$fallback_str                  => __('Fallback', 'memberpress'),
+        ];
+
+        return $labels[$txn_type] ?? ucwords(str_replace('_', ' ', $txn_type));
+    }
 
     // Statuses.
     /**
@@ -88,19 +125,19 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
      *
      * @var string
      */
-    public static $pending_str   = 'pending';
+    public static $pending_str = 'pending';
     /**
      * Failed transaction status.
      *
      * @var string
      */
-    public static $failed_str    = 'failed';
+    public static $failed_str = 'failed';
     /**
      * Complete transaction status.
      *
      * @var string
      */
-    public static $complete_str  = 'complete';
+    public static $complete_str = 'complete';
     /**
      * Confirmed transaction status.
      *
@@ -112,7 +149,14 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
      *
      * @var string
      */
-    public static $refunded_str  = 'refunded';
+    public static $refunded_str = 'refunded';
+
+    /**
+     * Cancelled transaction status.
+     *
+     * @var string
+     */
+    public static $cancelled_str = 'cancelled';
 
     // Static Gateways.
     /**
@@ -120,13 +164,13 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
      *
      * @var string
      */
-    public static $free_gateway_str     = 'free';
+    public static $free_gateway_str = 'free';
     /**
      * Manual gateway identifier.
      *
      * @var string
      */
-    public static $manual_gateway_str   = 'manual';
+    public static $manual_gateway_str = 'manual';
     /**
      * Fallback gateway identifier.
      *
@@ -149,6 +193,7 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
             self::$complete_str,
             self::$confirmed_str,
             self::$refunded_str,
+            self::$cancelled_str,
         ];
 
         $gateways = array_merge(
@@ -167,10 +212,94 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
     }
 
     /**
+     * Resolve the currency this row should carry.
+     *
+     * A stamped row wins, so a caller that knows the charged currency keeps it. Otherwise
+     * the subscription's, which is what recurring charges are billed in, then its first
+     * transaction's, then the site's primary.
+     *
+     * Resolution belongs to create(), not update(): the unstamped branch reads the
+     * subscription, which is one query per payment event here but would be one per write
+     * on the update path.
+     *
+     * Not checked against the enabled currencies: that list governs what a buyer may pick
+     * at checkout, not what already-charged money is denominated in. A subscription still
+     * bills its own currency after the code is disabled, so overriding it here would label
+     * the row with a currency the amount is not in.
+     *
+     * @return string The ISO 4217 currency code.
+     */
+    public function resolve_currency(): string
+    {
+        if (!empty($this->currency)) {
+            return strtoupper($this->currency);
+        }
+
+        if ((int) $this->subscription_id > 0) {
+            $sub = new MeprSubscription($this->subscription_id);
+
+            if (!empty($sub->currency)) {
+                return strtoupper($sub->currency);
+            }
+
+            $first_txn = $sub->first_txn();
+
+            if ($first_txn instanceof MeprTransaction && !empty($first_txn->currency)) {
+                return strtoupper($first_txn->currency);
+            }
+        }
+
+        return MeprCurrencyService::get_primary_currency();
+    }
+
+    /**
+     * Set amount_primary from amount, converting when the row is not in the primary currency.
+     *
+     * Zeroed when the rate table cannot answer the pair. convert() returns the amount
+     * unconverted in that case, and a foreign figure stored here reads as an authoritative
+     * primary-currency total; at 0 the MeprReports fallback covers the row and it stays
+     * repairable. Zeroed rather than left alone so a recompute on an existing row cannot
+     * keep a figure that no longer matches its amount or currency.
+     *
+     * @return void
+     */
+    public function set_amount_primary(): void
+    {
+        $primary  = MeprCurrencyService::get_primary_currency();
+        $currency = strtoupper((string) $this->currency);
+
+        if ($currency === $primary) {
+            $this->amount_primary = (float) $this->amount;
+            return;
+        }
+
+        // The same three conditions convert() treats as unconvertible.
+        $rates = MeprExchangeRateService::get_rates();
+
+        if (!isset($rates[$currency], $rates[$primary]) || (float) $rates[$currency] <= 0) {
+            $this->amount_primary = 0.00;
+
+            MeprUtils::debug_log(
+                sprintf('No %1$s to %2$s rate: amount_primary left unset on transaction %3$d.', $currency, $primary, (int) $this->id)
+            );
+
+            return;
+        }
+
+        $this->amount_primary = round(
+            MeprExchangeRateService::convert((float) $this->amount, $currency, $primary),
+            2
+        );
+    }
+
+    /**
      * STATIC CRUD METHODS
      **/
     /**
      * Create a new transaction record in the database.
+     *
+     * An amount_primary of 0.0 is treated as unset and filled from amount. A non-zero
+     * precomputed figure is kept.
      *
      * @param MeprTransaction $txn The transaction object to create.
      *
@@ -203,6 +332,15 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         if (is_null($txn->prorated)) {
             $prd           = new MeprProduct($txn->product_id);
             $txn->prorated = ( $prd->is_one_time_payment() && $prd->is_prorated() );
+        }
+
+        $txn->currency = $txn->resolve_currency();
+
+        // 0.0 is the model default ("not yet set"), so a caller that already computed
+        // a non-zero figure keeps it. Compared against === 0.0 rather than <= 0, which
+        // would restamp a precomputed negative.
+        if ((float) $txn->amount_primary === 0.0) {
+            $txn->set_amount_primary();
         }
 
         $args = (array)$txn->get_values();
@@ -261,7 +399,7 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         MeprHooks::do_action('mepr_post_delete_transaction', $id, $user, $result, $this);
 
         if ($user && $user->ID > 0) {
-            $user->update_member_data(['txn_count', 'active_txn_count', 'memberships', 'inactive_memberships', 'expired_txn_count']);
+            $user->update_member_data();
         }
 
         return $result;
@@ -366,6 +504,12 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
     /**
      * Get all transactions with the given order ID
      *
+     * An order is created with one gateway and every row in it is prepared
+     * with that gateway id, so an order's rows never belong to another
+     * gateway and the order id alone scopes them. Free items record under
+     * the reserved free gateway, and this read gathers them with the
+     * order's paying rows.
+     *
      * @param  integer      $order_id       The order ID.
      * @param  integer|null $exclude_txn_id Optionally exclude this transaction ID.
      * @return MeprTransaction[]
@@ -380,13 +524,18 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
             return $transactions;
         }
 
-        $query = $wpdb->prepare("SELECT id FROM {$wpdb->mepr_transactions} WHERE order_id = %d", $order_id);
+        // Transaction IDs start at 1, so excluding ID 0 excludes nothing.
+        $exclude_txn_id = is_numeric($exclude_txn_id) ? (int) $exclude_txn_id : 0;
 
-        if (is_numeric($exclude_txn_id)) {
-            $query .= $wpdb->prepare(' AND id <> %d', $exclude_txn_id);
-        }
-
-        $results = $wpdb->get_col($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $results = $wpdb->get_col(
+            $wpdb->prepare(
+                'SELECT id FROM %i WHERE order_id = %d AND id <> %d',
+                $wpdb->mepr_transactions,
+                $order_id,
+                $exclude_txn_id
+            )
+        );
 
         foreach ($results as $txn_id) {
             $txn = new MeprTransaction($txn_id);
@@ -400,7 +549,71 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
     }
 
     /**
+     * Drop a confirmation when this list also has a non-confirmation row for that subscription.
+     *
+     * A free trial's only row is a confirmation and stays. A confirmation next to
+     * any other row for the same subscription is the duplicate — the sibling only
+     * has to be a non-confirmation, so a pending or failed line counts too.
+     *
+     * @param  MeprTransaction[]|array $transactions Transactions to filter.
+     * @return MeprTransaction[]
+     */
+    public static function exclude_subscription_confirmations($transactions)
+    {
+        $transactions = array_values((array) $transactions);
+        $paid_sub_ids = [];
+
+        foreach ($transactions as $txn) {
+            if (
+                $txn instanceof self
+                && $txn->txn_type !== self::$subscription_confirmation_str
+                && (int) $txn->subscription_id > 0
+            ) {
+                $paid_sub_ids[(int) $txn->subscription_id] = true;
+            }
+        }
+
+        return array_values(array_filter(
+            $transactions,
+            function ($t) use ($paid_sub_ids) {
+                if (!($t instanceof self) || $t->txn_type !== self::$subscription_confirmation_str) {
+                    return true;
+                }
+
+                return !isset($paid_sub_ids[(int) $t->subscription_id]);
+            }
+        ));
+    }
+
+    /**
+     * Order transactions for customer/admin line-item display.
+     *
+     * A confirmation is omitted when a payment row for the same subscription is present.
+     *
+     * @param  integer      $order_id       The order ID.
+     * @param  integer|null $exclude_txn_id Optionally exclude this transaction ID.
+     * @return MeprTransaction[]
+     */
+    public static function get_all_by_order_id_for_display($order_id, $exclude_txn_id = null)
+    {
+        return self::exclude_subscription_confirmations(
+            self::get_all_by_order_id($order_id, $exclude_txn_id)
+        );
+    }
+
+    /**
      * Get all transactions with the given order ID and gateway
+     *
+     * An order's free items record under the free gateway, so they are
+     * gathered alongside the paying gateway's rows; a read scoped to the
+     * paying gateway alone would drop them and the items would vanish
+     * from the surfaces that render an order.
+     *
+     * @deprecated Use {@see self::get_all_by_order_id()} instead. An order
+     *             carries a single gateway, so the order id alone scopes its
+     *             rows; passing a row's own gateway narrows the read to that
+     *             row's kind, and a free primary then hides the order's paid
+     *             items.
      *
      * @param  integer      $order_id       The order ID.
      * @param  string       $gateway        The gateway ID.
@@ -417,13 +630,20 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
             return $transactions;
         }
 
-        $query = $wpdb->prepare("SELECT id FROM {$wpdb->mepr_transactions} WHERE order_id = %d AND gateway = %s", $order_id, $gateway);
+        // Transaction IDs start at 1, so excluding ID 0 excludes nothing.
+        $exclude_txn_id = is_numeric($exclude_txn_id) ? (int) $exclude_txn_id : 0;
 
-        if (is_numeric($exclude_txn_id)) {
-            $query .= $wpdb->prepare(' AND id <> %d', $exclude_txn_id);
-        }
-
-        $results = $wpdb->get_col($query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $results = $wpdb->get_col(
+            $wpdb->prepare(
+                'SELECT id FROM %i WHERE order_id = %d AND gateway IN (%s, %s) AND id <> %d',
+                $wpdb->mepr_transactions,
+                $order_id,
+                $gateway,
+                self::$free_gateway_str,
+                $exclude_txn_id
+            )
+        );
 
         foreach ($results as $txn_id) {
             $txn = new MeprTransaction($txn_id);
@@ -450,7 +670,8 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         return $wpdb->get_row(
             $wpdb->prepare(
-                "SELECT * FROM {$wpdb->mepr_transactions} WHERE subscription_id=%s ORDER BY created_at LIMIT 1",
+                'SELECT * FROM %i WHERE subscription_id=%s ORDER BY created_at LIMIT 1',
+                $wpdb->mepr_transactions,
                 $subscription_id
             )
         );
@@ -557,15 +778,16 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
 
         $fields = $count ? 'COUNT(*)' : 't.*, p.post_title, m.meta_value AS access_url';
 
-        if (!empty($order_by)) {
-            $order_by = "ORDER BY {$order_by}";
-        }
+        $order_by = MeprUtils::sanitize_order_by($order_by);
+        $order_by = $order_by ? "ORDER BY {$order_by}" : '';
+        $limit    = empty($limit) ? '' : MeprUtils::sanitize_limit($limit);
+        $limit    = $limit !== '' ? "LIMIT {$limit}" : '';
 
-        if (!empty($limit)) {
-            $limit = "LIMIT {$limit}";
-        }
-
-        $where = $exclude_expired ? "AND (t.expires_at > '" . MeprUtils::db_now() . "' OR t.expires_at = '" . MeprUtils::db_lifetime() . "' OR t.expires_at IS NULL) " : '';
+        $where = $exclude_expired ? $wpdb->prepare(
+            'AND (t.expires_at > %s OR t.expires_at = %s OR t.expires_at IS NULL) ',
+            MeprUtils::db_now(),
+            MeprUtils::db_lifetime()
+        ) : '';
 
         if ($include_confirmations) {
             // Also include sub_account transactions if there are any.
@@ -592,20 +814,30 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         }
 
         $query = "SELECT {$fields}
-                FROM {$wpdb->mepr_transactions} AS t
-                  JOIN {$wpdb->posts} AS p
+                FROM %i AS t
+                  JOIN %i AS p
                     ON t.product_id = p.ID
-                  LEFT JOIN {$wpdb->postmeta} AS m
+                  LEFT JOIN %i AS m
                     ON t.product_id = m.post_id AND m.meta_key = %s
                 WHERE user_id = %d
               {$where}
               {$order_by}
               {$limit}";
 
+        // $query holds literals, %i table placeholders, prepared fragments and the validated order and limit clauses.
+        $prepared = $wpdb->prepare(
+            $query, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See comment above.
+            $wpdb->mepr_transactions,
+            $wpdb->posts,
+            $wpdb->postmeta,
+            MeprProduct::$access_url_str,
+            $user_id
+        );
+
         if ($count) {
-            return $wpdb->get_var($wpdb->prepare($query, MeprProduct::$access_url_str, $user_id)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            return $wpdb->get_var($prepared); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared above.
         } else {
-            return $wpdb->get_results($wpdb->prepare($query, MeprProduct::$access_url_str, $user_id)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            return $wpdb->get_results($prepared); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared above.
         }
     }
 
@@ -622,11 +854,17 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
     {
         global $wpdb;
 
+        $order_by = MeprUtils::sanitize_order_by($order_by);
+        $order_by = $order_by ? " ORDER BY {$order_by}" : '';
+        $limit    = MeprUtils::sanitize_limit($limit);
+        $limit    = $limit !== '' ? " LIMIT {$limit}" : '';
+
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
         return $wpdb->get_col(
             $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT id FROM {$wpdb->mepr_transactions} WHERE user_id=%d {$order_by}{$limit}",
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $order_by and $limit are validated above.
+                "SELECT id FROM %i WHERE user_id=%d{$order_by}{$limit}",
+                $wpdb->mepr_transactions,
                 $user_id
             )
         );
@@ -753,8 +991,8 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
             $wpdb->prepare(
                 "
                 SELECT txn.*
-                FROM {$wpdb->mepr_transactions} AS txn
-                LEFT JOIN {$wpdb->mepr_events} AS e
+                FROM %i AS txn
+                LEFT JOIN %i AS e
                 ON e.evt_id = txn.id
                 AND e.event = 'transaction-expired'
                 AND e.evt_id_type = 'transactions'
@@ -763,6 +1001,8 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
                 AND txn.expires_at BETWEEN DATE_SUB(%s,INTERVAL 2 DAY) AND %s
                 AND e.id IS NULL
                 ",
+                $wpdb->mepr_transactions,
+                $wpdb->mepr_events,
                 MeprUtils::db_now(),
                 MeprUtils::ts_to_mysql_date(Time::now())
             )
@@ -794,7 +1034,24 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         global $wpdb;
         $mepr_db = new MeprDb();
         if (is_null($params)) {
-            $params = $_GET;
+            $params = MeprUtils::list_params([
+                'month'                 => ['absint'],
+                'day'                   => ['absint'],
+                'year'                  => ['absint'],
+                'prd_id'                => ['absint'],
+                'membership'            => ['absint'],
+                'status'                => ['sanitize_key'],
+                'subscription'          => ['absint'],
+                'transaction'           => ['absint'],
+                'member'                => ['sanitize_text_field'],
+                'gateway'               => ['sanitize_text_field'],
+                'coupon_id'             => ['absint'],
+                'date_range_filter'     => ['sanitize_text_field'],
+                'date_field'            => ['sanitize_text_field'],
+                'date_start'            => ['sanitize_text_field'],
+                'date_end'              => ['sanitize_text_field'],
+                'include-confirmations' => ['flag'],
+            ]);
         }
 
         $args = [];
@@ -820,8 +1077,16 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
             'expires_at'      => 'tr.expires_at',
             'user_login'      => 'm.user_login',
             'user_email'      => 'm.user_email',
-            'first_name'      => "(SELECT um_fname.meta_value FROM {$wpdb->usermeta} AS um_fname WHERE um_fname.user_id = m.ID AND um_fname.meta_key = 'first_name' LIMIT 1)",
-            'last_name'       => "(SELECT um_lname.meta_value FROM {$wpdb->usermeta} AS um_lname WHERE um_lname.user_id = m.ID AND um_lname.meta_key = 'last_name' LIMIT 1)",
+            'first_name'      => $wpdb->prepare(
+                '(SELECT um_fname.meta_value FROM %i AS um_fname WHERE um_fname.user_id = m.ID ' .
+                "AND um_fname.meta_key = 'first_name' LIMIT 1)",
+                $wpdb->usermeta
+            ),
+            'last_name'       => $wpdb->prepare(
+                '(SELECT um_lname.meta_value FROM %i AS um_lname WHERE um_lname.user_id = m.ID ' .
+                "AND um_lname.meta_key = 'last_name' LIMIT 1)",
+                $wpdb->usermeta
+            ),
             'user_id'         => 'm.ID',
             'product_id'      => 'tr.product_id',
             'product_name'    => 'p.post_title',
@@ -840,6 +1105,8 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
             'coupon_id'       => 'tr.coupon_id',
             'coupon'          => 'c.post_title',
             'order_trans_num' => 'ord.trans_num',
+            'currency'        => 'tr.currency',
+            'flow_type'       => 'tr.flow_type',
         ];
         $cols = MeprHooks::apply_filters('mepr_admin_transaction_list_table_columns', $cols);
 
@@ -898,7 +1165,10 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
 
         // Don't include any subscription confirmation or sub account transactions in the list table.
         if (!isset($params['include-confirmations'])) {
-            $args[] = $wpdb->prepare('tr.txn_type = %s', self::$payment_str);
+            $args[] = $wpdb->prepare(
+                'tr.txn_type = %s',
+                self::$payment_str
+            );
             $args[] = $wpdb->prepare('tr.status <> %s', self::$confirmed_str);
         }
 
@@ -912,14 +1182,27 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         }
 
         $joins = [
-            "/* IMPORTANT */ LEFT JOIN {$wpdb->users} AS m ON tr.user_id = m.ID",
-            "/* IMPORTANT */ LEFT JOIN {$wpdb->posts} AS p ON tr.product_id = p.ID",
-            "/* IMPORTANT */ LEFT JOIN {$wpdb->posts} AS c ON tr.coupon_id = c.ID",
-            "/* IMPORTANT */ LEFT JOIN {$mepr_db->subscriptions} AS sub ON tr.subscription_id=sub.id",
-            "/* IMPORTANT */ LEFT JOIN {$mepr_db->orders} AS ord ON tr.order_id=ord.id",
+            $wpdb->prepare('/* IMPORTANT */ LEFT JOIN %i AS m ON tr.user_id = m.ID', $wpdb->users),
+            $wpdb->prepare('/* IMPORTANT */ LEFT JOIN %i AS p ON tr.product_id = p.ID', $wpdb->posts),
+            $wpdb->prepare('/* IMPORTANT */ LEFT JOIN %i AS c ON tr.coupon_id = c.ID', $wpdb->posts),
+            $wpdb->prepare('/* IMPORTANT */ LEFT JOIN %i AS sub ON tr.subscription_id=sub.id', $mepr_db->subscriptions),
+            $wpdb->prepare('/* IMPORTANT */ LEFT JOIN %i AS ord ON tr.order_id=ord.id', $mepr_db->orders),
         ];
 
-        return MeprDb::list_table($cols, "{$mepr_db->transactions} AS tr", $joins, $args, $order_by, $order, $paged, $search, $search_field, $perpage);
+        $from = $wpdb->prepare('%i AS tr', $mepr_db->transactions);
+
+        return MeprDb::list_table(
+            $cols,
+            $from,
+            $joins,
+            $args,
+            $order_by,
+            $order,
+            $paged,
+            $search,
+            $search_field,
+            $perpage
+        );
     }
 
     /**
@@ -934,7 +1217,7 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         if ($post_type === MeprProduct::$cpt) {
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             $wpdb->query(
-                $wpdb->prepare("UPDATE {$wpdb->mepr_transactions} SET product_id = 0 WHERE product_id = %d", $id)
+                $wpdb->prepare('UPDATE %i SET product_id = 0 WHERE product_id = %d', $wpdb->mepr_transactions, $id)
             );
         }
     }
@@ -952,7 +1235,7 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $wpdb->query(
-            $wpdb->prepare("UPDATE {$wpdb->mepr_transactions} SET user_id = 0 WHERE user_id = %d", $id)
+            $wpdb->prepare('UPDATE %i SET user_id = 0 WHERE user_id = %d', $wpdb->mepr_transactions, $id)
         );
     }
 
@@ -1103,13 +1386,31 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
             return false;
         }
 
-        $coupon = new MeprCoupon($this->coupon_id);
+        $coupon = false;
 
-        if (!isset($coupon->ID) || $coupon->ID <= 0) {
-            return false;
+        /*
+         * Data-at-rest read: the stored coupon_id must stay readable in
+         * brand builds that strip only the coupons feature tier, so the
+         * lookup rides on the model's availability, not the module's.
+         */
+        if (MeprFeatures::class_usable('MeprCoupon')) {
+            $found = new MeprCoupon($this->coupon_id);
+
+            if (isset($found->ID) && $found->ID > 0) {
+                $coupon = $found;
+            }
         }
 
-        return $coupon;
+        /**
+         * Filters the coupon resolved from the transaction's stored coupon_id.
+         *
+         * The default is the guarded lookup above; builds that also strip
+         * the MeprCoupon model degrade to "no coupon" instead of fataling.
+         *
+         * @param false|MeprCoupon $coupon      The resolved coupon (false when unresolvable).
+         * @param MeprTransaction  $transaction The transaction.
+         */
+        return MeprHooks::apply_filters('mepr_transaction_coupon', $coupon, $this);
     }
 
     /**
@@ -1216,8 +1517,8 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         $txn->trans_num  = is_null($trans_num) ? MeprTransaction::generate_trans_num() : $trans_num;
         $txn->status     = self::$pending_str; // This needs to remain as "pending" until we've called maybe_cancel_old_subscription() below.
         $txn->txn_type   = self::$payment_str;
-        $txn->gateway    = self::$free_gateway_str;
         $txn->expires_at = $expires_at;
+        $txn->gateway    = self::$free_gateway_str;
 
         // This will only work before maybe_cancel_old_sub is run.
         $upgrade   = $txn->is_upgrade();
@@ -1315,6 +1616,181 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
     }
 
     /**
+     * Whether this transaction originated from the shopping cart flow.
+     *
+     * @return boolean
+     */
+    public function is_cart_order()
+    {
+        return $this->flow_type === self::$flow_type_cart_str;
+    }
+
+    /**
+     * Amount already refunded against this cart line (_mepr_amount_refunded meta).
+     *
+     * @return float
+     */
+    public function get_amount_refunded()
+    {
+        return (float) ($this->get_meta('_mepr_amount_refunded', true) ?: 0);
+    }
+
+    /**
+     * Gross remaining refundable on this line (txn total minus prior refunds), to 2 decimals as
+     * core stores amounts in every currency. A JPY line can hold a fraction of a yen; see
+     * get_refundable_now() for what a refund would send.
+     *
+     * @return float
+     */
+    public function get_refundable_remaining(): float
+    {
+        return max(0.0, round((float) $this->total - $this->get_amount_refunded(), 2));
+    }
+
+    /**
+     * What's left of what this line was charged, in the currency's unit (whole yen for JPY, cents
+     * otherwise): its share of its PaymentIntent's charge (MeprOrder::get_line_charges()) minus what
+     * it has refunded. Outside a cart order, its total rounded to the unit. Order-level partial
+     * refunds are recorded on the order only, so they don't reduce this.
+     *
+     * @param  array<int, float>|null $line_charges The order's line charges when the caller already has
+     *                                              them (one lookup for many lines), else null.
+     * @return float
+     */
+    public function get_charged_remaining(?array $line_charges = null): float
+    {
+        $order = $line_charges === null && $this->is_cart_order() ? $this->order() : false;
+
+        return $this->charged_remaining($order, $line_charges);
+    }
+
+    /**
+     * What refunding this cart line now would send to the gateway: what's left of its charge
+     * (get_charged_remaining()), capped at what's left on the order. 0 when it is already refunded,
+     * or nothing is left (meta still blocks re-refund after a local status flip back to complete).
+     *
+     * @return float
+     */
+    public function get_refundable_now(): float
+    {
+        if ($this->status === self::$refunded_str) {
+            return 0.0;
+        }
+
+        $order     = $this->is_cart_order() ? $this->order() : false;
+        $remaining = $this->charged_remaining($order);
+
+        return $order ? min($remaining, $order->get_refundable_remaining()) : $remaining;
+    }
+
+    /**
+     * What's left of this line's charge, given its order (false outside a cart order) or the
+     * order's line charges.
+     *
+     * @param  MeprOrder|false        $order        The line's cart order.
+     * @param  array<int, float>|null $line_charges The order's line charges, if already looked up.
+     * @return float
+     */
+    private function charged_remaining($order, ?array $line_charges = null): float
+    {
+        $currency = (string) $this->currency;
+        if ($currency === '' && $order) {
+            $currency = (string) $order->currency;
+        }
+        if ($currency === '') {
+            $currency = MeprCurrencyService::get_primary_currency();
+        }
+        $charged = MeprCurrencyService::round_amount((float) $this->total, $currency);
+
+        // In a 2-decimal currency the line's share of the charge is its total. Only a zero-decimal
+        // charge, rounded once per PaymentIntent, needs the other lines to find this one's share.
+        if (MeprCurrencyService::is_zero_decimal($currency) && ($line_charges !== null || $order)) {
+            $line_charges = $line_charges ?? $order->get_line_charges();
+            $charged      = $line_charges[(int) $this->id] ?? $charged;
+        }
+
+        return max(0.0, MeprCurrencyService::round_amount($charged - $this->get_amount_refunded(), $currency));
+    }
+
+    /**
+     * Whether this cart line has no meaningful refundable balance left: nothing would be refunded
+     * now (see get_refundable_now()).
+     *
+     * @return boolean
+     */
+    public function is_fully_refunded_amount(): bool
+    {
+        return $this->get_refundable_now() <= 0.0;
+    }
+
+    /**
+     * Canonical per-line pricing for a cart transaction, snapshot-first.
+     *
+     * Prefers the price snapshot captured at order completion (_mepr_cart_price_snapshot) so order
+     * detail, invoices and receipts reflect what was charged at purchase time — not the live product
+     * price. Legacy rows without a snapshot fall back to live derivation (list price minus charged).
+     *
+     * @return array{unit_price: float, line_discount: float, qty: int, amount: float, currency: string, prorated: bool, source: string}
+     */
+    public function cart_line_pricing()
+    {
+        $qty  = max(1, (int) ($this->get_meta('_mepr_quantity', true) ?: 1));
+        $snap = $this->get_meta('_mepr_cart_price_snapshot', true);
+
+        if (is_array($snap) && isset($snap['unit_price'])) {
+            $unit_price    = (float) $snap['unit_price'];
+            $line_discount = (float) ($snap['line_discount'] ?? 0);
+            $currency      = (string) (!empty($snap['currency']) ? $snap['currency'] : $this->currency);
+
+            // Inclusive Approach A: same net as checkout Stripe block / complete_cart_order().
+            // Frozen Stripe tax can differ from tax_amounts_for_rate() by 1p — do not
+            // paint that remainder as the line price or a discount.
+            $order     = $this->order();
+            $inclusive = !empty($snap['tax_inclusive'])
+                || ($order instanceof MeprOrder && $order->is_tax_inclusive());
+            $rate      = (float) ($snap['tax_rate'] ?? $this->tax_rate);
+            if ($inclusive && $rate > 0 && empty($snap['prorated'])) {
+                $listed_gross  = $unit_price * $qty;
+                $post_net      = (float) $this->amount;
+                $disc_gross    = $line_discount;
+                $listed_after  = $listed_gross - $disc_gross;
+                $line_net_disc = 0.0;
+                if ($disc_gross > 0.0 && $listed_after > 0.0) {
+                    $line_net_disc = round($disc_gross * ($post_net / $listed_after), 2);
+                }
+                $pre_net       = $post_net + $line_net_disc;
+                $unit_price    = $qty > 0 ? round($pre_net / $qty, 2) : $pre_net;
+                $line_discount = $line_net_disc;
+            }
+
+            return [
+                'unit_price'    => $unit_price,
+                'line_discount' => $line_discount,
+                'qty'           => $qty,
+                'amount'        => (float) $this->amount,
+                'currency'      => $currency,
+                'prorated'      => !empty($snap['prorated']),
+                'source'        => 'snapshot',
+            ];
+        }
+
+        // Legacy fallback: no snapshot (pending / pre-snapshot order) — derive from the live
+        // product using the shared basis (trial amount, or the price for a first-payment coupon).
+        $line_coupon = (int) $this->coupon_id > 0 ? new MeprCoupon((int) $this->coupon_id) : null;
+        $list        = MeprCartCheckoutService::line_unit_price($this->product(), (string) $this->currency, $line_coupon);
+
+        return [
+            'unit_price'    => $list,
+            'line_discount' => max(0.0, ($list * $qty) - (float) $this->amount),
+            'qty'           => $qty,
+            'amount'        => (float) $this->amount,
+            'currency'      => (string) $this->currency,
+            'prorated'      => false,
+            'source'        => 'derived',
+        ];
+    }
+
+    /**
      * Expire the transaction.
      *
      * @return void
@@ -1361,6 +1837,7 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
                         $evt_txn = $old_sub->latest_txn();
                         $old_sub->expire_txns(); // Expire associated transactions for the old subscription.
                         $_REQUEST['silent'] = true; // Don't want to send cancellation notices.
+                        unset($_REQUEST['expire'], $_REQUEST['limit_payment_cycles']); // An upgrade is a plain cancel.
                         // PT #157053195 skip cancelled subs.
                         if ($old_sub->status !== MeprSubscription::$cancelled_str) {
                             $old_sub->cancel();
@@ -1383,7 +1860,7 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
                 }
             }
         } catch (Exception $e) {
-            // Nothing for now.
+            MeprUtils::debug_log("Could not cancel the previous subscription for transaction $this->id: {$e->getMessage()}");
         }
 
         if (!empty($evt_txn)) {
@@ -1508,7 +1985,7 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $txn_count = $wpdb->get_var(
-            $wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->mepr_transactions} AS tr WHERE tr.trans_num=%s", $trans_num)
+            $wpdb->prepare('SELECT COUNT(*) FROM %i AS tr WHERE tr.trans_num=%s', $wpdb->mepr_transactions, $trans_num)
         );
 
         return ((int) $txn_count > 0);
@@ -1527,11 +2004,11 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         return $wpdb->get_results(
             $wpdb->prepare(
                 "
-                SELECT tr.id, IF(tr.subscription_id = 0, 'none', sub.status) AS sub_status
-                    FROM {$wpdb->mepr_transactions} AS tr
-                LEFT JOIN {$wpdb->mepr_subscriptions} sub
+                SELECT tr.id, CASE WHEN tr.subscription_id = 0 THEN 'none' ELSE sub.status END AS sub_status
+                    FROM %i AS tr
+                LEFT JOIN %i sub
                     ON sub.id = tr.subscription_id
-                LEFT JOIN {$wpdb->mepr_events} ev
+                LEFT JOIN %i ev
                     ON ev.evt_id = tr.id
                     AND ev.evt_id_type = 'transactions'
                     AND (ev.event = 'expired' OR ev.event = 'transaction-expired')
@@ -1543,6 +2020,9 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
                     AND tr.user_id > 0
                 ORDER BY tr.expires_at
                 ",
+                $wpdb->mepr_transactions,
+                $wpdb->mepr_subscriptions,
+                $wpdb->mepr_events,
                 MeprUtils::db_lifetime(),
                 MeprTransaction::$confirmed_str,
                 MeprTransaction::$complete_str,
@@ -1579,7 +2059,15 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         if ($prd->tax_exempt) { // Don't do taxes here yo.
             list($this->amount, $this->total, $this->tax_rate, $this->tax_amount, $this->tax_desc, $this->tax_class, $this->tax_reversal_amount) = [$gross, $gross, 0.00, 0.00, '', 'standard', 0.00];
         } elseif ($calculate_taxes) {
-            list($this->amount, $this->total, $this->tax_rate, $this->tax_amount, $this->tax_desc, $this->tax_class, $this->tax_reversal_amount) = $usr->calculate_tax($subtotal, $num_decimals, $prd->ID);
+            // A gross differing from the subtotal means the caller knows the
+            // tax-inclusive amount (an advertised price or a recorded
+            // charge); the gross-preserving math keeps the total equal to
+            // it, never a recomposition from rounded parts.
+            if ($gross > 0 && (float) $gross !== (float) $subtotal) {
+                list($this->amount, $this->total, $this->tax_rate, $this->tax_amount, $this->tax_desc, $this->tax_class, $this->tax_reversal_amount) = $usr->calculate_tax_from_gross((float) $gross, (int) $num_decimals, (int) $prd->ID);
+            } else {
+                list($this->amount, $this->total, $this->tax_rate, $this->tax_amount, $this->tax_desc, $this->tax_class, $this->tax_reversal_amount) = $usr->calculate_tax($subtotal, $num_decimals, $prd->ID);
+            }
         } else { // If all else fails, let's blank out the tax info.
             list($this->amount, $this->total, $this->tax_rate, $this->tax_amount, $this->tax_desc, $this->tax_class, $this->tax_reversal_amount) = [$subtotal, $subtotal, 0.00, 0.00, '', 'standard', 0.00];
         }
@@ -1600,8 +2088,15 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         $mepr_options = MeprOptions::fetch();
 
         if ($mepr_options->attr('tax_calc_type') === 'inclusive') {
+            // The inclusive price is the gross the customer sees; keep it as
+            // the authoritative amount so the total stays exactly that.
+            $gross    = $subtotal;
             $usr      = $this->user();
-            $subtotal = $usr->calculate_subtotal($subtotal, null, 2, $this->product());
+            $subtotal = $usr->calculate_subtotal($gross, null, 2, $this->product());
+
+            $this->apply_tax($subtotal, 2, $gross);
+
+            return;
         }
 
         $this->apply_tax($subtotal, 2, $subtotal);
@@ -1623,24 +2118,75 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
             'trial'      => 0,
         ];
 
-        if (empty($cpn_code) || !MeprCoupon::is_valid_coupon_code($cpn_code, $prd->ID)) {
+        /*
+         * The coupons module resolves and validates the code against the
+         * product; with no listener (stripped builds) the mock coupon keeps
+         * downstream pricing intact.
+         */
+        $cpn = empty($cpn_code)
+            ? false
+            : MeprHooks::apply_filters('mepr_coupon_from_code', false, $cpn_code, ['product_id' => $prd->ID]);
+
+        if ($cpn === false) {
             $cpn = $mock_cpn;
-        } else {
-            $cpn = MeprCoupon::get_one_from_code($cpn_code);
-            if (!$cpn) {
-                $cpn = $mock_cpn;
-            }
         }
 
         $this->product_id = $prd->ID;
         $this->coupon_id  = $cpn->ID;
 
         if ($set_subtotal) {
+            // The instanceof check never autoloads. mepr:coupon-surface.
             $coupon_code = $cpn instanceof MeprCoupon ? $cpn->post_title : null;
             $this->set_subtotal(MeprUtils::maybe_round_to_minimum_amount($prd->adjusted_price($coupon_code)));
         }
 
         MeprHooks::do_action('mepr_transaction_applied_product_vars', $this);
+    }
+
+    /**
+     * Apply a pre-resolved breakdown of the charged total to the
+     * transaction's amount and tax fields.
+     *
+     * Used when the charging gateway's own records (an invoice, a Checkout
+     * session) already carry the authoritative split, so the fields copy
+     * reality instead of deriving it from a rate lookup.
+     *
+     * @param  array{amount:float,total:float,tax_amount:float,tax_rate:float,tax_desc:string,tax_class:string,tax_reversal_amount:float} $amount_breakdown The breakdown of the charged total.
+     * @return void
+     */
+    public function apply_amount_breakdown(array $amount_breakdown): void
+    {
+        $this->amount              = $amount_breakdown['amount'];
+        $this->total               = $amount_breakdown['total'];
+        $this->tax_amount          = $amount_breakdown['tax_amount'];
+        $this->tax_rate            = $amount_breakdown['tax_rate'];
+        $this->tax_desc            = $amount_breakdown['tax_desc'];
+        $this->tax_class           = $amount_breakdown['tax_class'];
+        $this->tax_reversal_amount = $amount_breakdown['tax_reversal_amount'];
+    }
+
+    /**
+     * The transaction's charged breakdown as the array
+     * {@see self::apply_amount_breakdown()} consumes.
+     *
+     * The inverse of that method: it reads the stored amount and tax
+     * fields back out, so a row stamped at submission can seed another
+     * row (the recorded payment) with the same figures without a rate
+     * lookup or a gateway round trip.
+     *
+     * @return array{amount:float,total:float,tax_amount:float,tax_rate:float,tax_desc:string,tax_class:string,tax_reversal_amount:float}
+     */
+    public function amount_breakdown(): array
+    {
+        return [
+            'amount'              => (float) $this->amount,
+            'total'               => (float) $this->total,
+            'tax_amount'          => (float) $this->tax_amount,
+            'tax_rate'            => (float) $this->tax_rate,
+            'tax_desc'            => (string) $this->tax_desc,
+            'tax_class'           => (string) $this->tax_class,
+            'tax_reversal_amount' => (float) $this->tax_reversal_amount,
+        ];
     }
 
     /**
@@ -1657,7 +2203,7 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         $usr      = $this->user();
         $prd      = $this->product();
         $tax_rate = $usr->tax_rate($prd->ID);
-        $subtotal = $usr->calculate_subtotal($gross, $tax_rate->reversal ? 0 : null, 2, $prd);
+        $subtotal = $usr->calculate_subtotal($gross, $tax_rate->reverse_charge ? 0 : null, 2, $prd);
 
         $this->apply_tax($subtotal, 2, $gross);
     }
@@ -1675,7 +2221,8 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         $payment_url  = get_permalink($this->product_id);
         $delim        = MeprAppCtrl::get_param_delimiter_char($payment_url);
         $encoded_id   = urlencode(MeprUtils::base36_encode($this->id));
-        $payment_url  = "{$payment_url}{$delim}action=checkout&txn={$encoded_id}"; // Base64 encoding or something?
+        $token        = urlencode($this->checkout_token());
+        $payment_url  = "{$payment_url}{$delim}action=checkout&txn={$encoded_id}&mepr_checkout_token={$token}"; // Base64 encoding or something?
 
         $pm = $mepr_options->payment_method($this->gateway);
         if ($pm && $pm instanceof MeprBaseRealGateway && $pm->force_ssl()) {
@@ -1687,6 +2234,46 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         }
 
         return $payment_url;
+    }
+
+    /**
+     * Get the token that authorizes the two-page checkout for this transaction,
+     * generating and storing one if it doesn't exist yet.
+     *
+     * @return string The checkout token, or an empty string if the transaction isn't saved.
+     */
+    public function checkout_token()
+    {
+        if ((int) $this->id <= 0) {
+            return '';
+        }
+
+        $token = $this->get_meta('_mepr_checkout_token', true);
+
+        if (!is_string($token) || $token === '') {
+            $token = bin2hex(random_bytes(32));
+            $this->update_meta('_mepr_checkout_token', $token);
+        }
+
+        return $token;
+    }
+
+    /**
+     * Verify a checkout token supplied with a request against the stored token.
+     *
+     * @param string $token The token supplied with the request.
+     *
+     * @return boolean True if the token matches the stored token.
+     */
+    public function verify_checkout_token($token)
+    {
+        if ((int) $this->id <= 0 || !is_string($token) || $token === '') {
+            return false;
+        }
+
+        $stored = $this->get_meta('_mepr_checkout_token', true);
+
+        return is_string($stored) && $stored !== '' && hash_equals($stored, $token);
     }
 
     /**
@@ -1720,6 +2307,41 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
     }
 
     /**
+     * Whether this row should show its subscription's first period rather
+     * than figures of its own.
+     *
+     * Two kinds of row describe a first period, and they answer for
+     * different reasons.
+     *
+     * A trialing subscription's row before any payment exists is prepared
+     * with the renewal price. That is money the trial will never have
+     * charged, so whatever the row carries describes nothing that happened,
+     * and the subscription's first period is the only truthful figure.
+     *
+     * A confirmation row instead carries the first period's own figures once
+     * they are baked, so it shows them. Only one recorded without money, or
+     * an unsaved row, has nothing of its own to show.
+     *
+     * The fill is idempotent where the first period is genuinely free: a
+     * free trial's breakdown is 0.00, so such a row keeps showing 0.00.
+     *
+     * Callers apply the breakdown themselves and must not store the row
+     * afterward: this describes a RENDER, and the stored figures stand.
+     *
+     * @param  MeprSubscription $sub The row's subscription.
+     * @return boolean
+     */
+    public function needs_first_period_figures(MeprSubscription $sub): bool
+    {
+        if ($sub->trial && $sub->trial_days > 0 && $sub->txn_count < 1) {
+            return true;
+        }
+
+        return $this->txn_type === self::$subscription_confirmation_str
+            && (empty($this->id) || (float) $this->total === 0.00);
+    }
+
+    /**
      * Check if the transaction is a rebill transaction.
      *
      * @return boolean True if it is a rebill transaction, false otherwise.
@@ -1750,23 +2372,25 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             return (int) $wpdb->get_var(
                 $wpdb->prepare(
-                    "
+                    '
                     SELECT COUNT(*)
-                        FROM {$wpdb->mepr_transactions} AS t
+                        FROM %i AS t
                     WHERE
                         (
                             (t.txn_type = %s AND t.status IN (%s, %s))
                             OR (t.status = %s AND (SELECT sub.prorated_trial
-                            FROM {$wpdb->mepr_subscriptions} AS sub
+                            FROM %i AS sub
                             WHERE sub.id = t.subscription_id AND sub.trial_amount = 0.00 AND sub.trial = 1) = 1)
                         )
                         AND t.subscription_id=%d
                         AND t.created_at <= %s
-                    ",
+                    ',
+                    $wpdb->mepr_transactions,
                     self::$payment_str,
                     self::$complete_str,
                     self::$refunded_str,
                     self::$confirmed_str,
+                    $wpdb->mepr_subscriptions,
                     $this->subscription_id,
                     $this->created_at
                 )
@@ -1795,6 +2419,13 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         switch ($mgm) {
             case 'get':
                 if ($this->rec->txn_type === MeprTransaction::$subscription_confirmation_str) {
+                    // A confirmation row carrying the first period's charged
+                    // figures reports them; the subscription derivation
+                    // serves legacy zeroed rows.
+                    if ((float) $this->rec->total > 0) {
+                        return $this->rec->amount;
+                    }
+
                     $sub = new MeprSubscription($this->rec->subscription_id);
 
                     if ($sub->trial) {
@@ -1822,6 +2453,13 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         switch ($mgm) {
             case 'get':
                 if ($this->rec->txn_type === MeprTransaction::$subscription_confirmation_str) {
+                    // A confirmation row carrying the first period's charged
+                    // figures reports them; the subscription derivation
+                    // serves legacy zeroed rows.
+                    if ((float) $this->rec->total > 0) {
+                        return $this->rec->total;
+                    }
+
                     $sub = new MeprSubscription($this->rec->subscription_id);
 
                     if ($sub->trial) {
@@ -1849,6 +2487,13 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         switch ($mgm) {
             case 'get':
                 if ($this->rec->txn_type === MeprTransaction::$subscription_confirmation_str) {
+                    // A confirmation row carrying the first period's charged
+                    // figures reports them; the subscription derivation
+                    // serves legacy zeroed rows.
+                    if ((float) $this->rec->total > 0) {
+                        return $this->rec->tax_amount;
+                    }
+
                     $sub = new MeprSubscription($this->rec->subscription_id);
 
                     if ($sub->trial) {
@@ -1876,6 +2521,13 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         switch ($mgm) {
             case 'get':
                 if ($this->rec->txn_type === MeprTransaction::$subscription_confirmation_str) {
+                    // A confirmation row carrying the first period's charged
+                    // figures reports them; the subscription derivation
+                    // serves legacy zeroed rows.
+                    if ((float) $this->rec->total > 0) {
+                        return $this->rec->tax_rate;
+                    }
+
                     $sub = new MeprSubscription($this->rec->subscription_id);
                     return $sub->tax_rate;
                 } else {
@@ -1943,18 +2595,18 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
 
             // Convert start date from site timezone to UTC (start of day).
             $start_datetime = new DateTime($start_date . ' 00:00:00', $site_timezone);
-            $start_utc = $start_datetime->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+            $start_utc      = $start_datetime->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
 
             // Convert end date from site timezone to UTC (end of day).
             $end_datetime = new DateTime($end_date . ' 23:59:59', $site_timezone);
-            $end_utc = $end_datetime->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+            $end_utc      = $end_datetime->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
         } catch (Exception $e) {
             MeprUtils::debug_log('Error converting dates for transaction date filter: ' . $e->getMessage());
             return '';
         }
 
         return $wpdb->prepare(
-            "tr.{$date_field} BETWEEN %s AND %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            "tr.{$date_field} BETWEEN %s AND %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $date_field is checked against the allowed fields above.
             $start_utc,
             $end_utc
         ) ?: '';

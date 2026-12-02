@@ -129,6 +129,8 @@
                                 method: 'post',
                                 body: formData
                             }).then(function (response) {
+                                $(document).trigger('meprNonceHeaders', [response.headers]);
+
                                 return response.json();
                             }).then(function (response) {
                                 if (response && typeof response.success === 'boolean') {
@@ -143,7 +145,7 @@
 
                                 throw new Error('Invalid response');
                             }).catch(function (e) {
-                                self.$form.find('.mepr-paypal-card-errors').html(e.message);
+                                MeprSafeMessage.render(self.$form.find('.mepr-paypal-card-errors')[0], e.message);
                                 throw e;
                             });
                       };

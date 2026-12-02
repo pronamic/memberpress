@@ -4,13 +4,8 @@ if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
-include_once(ABSPATH . 'wp-admin/includes/plugin.php');
-
-// Deactivate the standalone plugin.
-if (is_plugin_active('memberpress-userroles/main.php')) {
-    deactivate_plugins('memberpress-userroles/main.php', true);
+// Skip the built-in copy while the standalone plugin is active.
+if (!MeprUtils::standalone_addon_notice('memberpress-userroles/main.php', 'User Roles')) {
+    require_once 'MeprUserRoles.php';
+    new MeprUserRoles();
 }
-
-// Load Addon.
-require_once 'MeprUserRoles.php';
-new MeprUserRoles();

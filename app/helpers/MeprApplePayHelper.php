@@ -23,8 +23,7 @@ class MeprApplePayHelper
      */
     public static function get_recurring_payment_request(MeprProduct $prd, MeprSubscription $sub, $amount): array
     {
-        // Translators: %d: product ID.
-        $product_label  = !empty($prd->post_title) ? $prd->post_title : sprintf(__('Product %d', 'memberpress'), $prd->ID);
+        $product_label  = $prd->display_name();
         $interval_count = (int) $prd->period;
 
         // Apple Pay doesn't support a "week" interval unit, so convert weeks to days.

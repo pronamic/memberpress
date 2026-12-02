@@ -159,17 +159,22 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
     /**
      * Validate the request using the MD5 hash
      *
+     * Authorize.net deprecated MD5 hash validation for Silent Posts and there is
+     * no longer any way to authenticate a Silent Post request, so this always
+     * returned true — meaning the Silent Post listener accepted forged,
+     * unauthenticated POSTs and could be abused to mark transactions as failed.
+     *
+     * The Silent Post listener only ever captured failed payments, which are now
+     * handled by the SHA-512-signature-validated webhook path
+     * (webhook_listener() -> MeprAuthorizeWebhooks). We therefore reject all
+     * Silent Posts rather than trust an unauthenticated request.
+     *
      * @deprecated 1.3.49 will be removed in future release
      * @see        https://developer.authorize.net/support/hash_upgrade/
      */
     public function validate_sp_md5()
     {
-        // $md5_input = $this->hash . $this->settings->login_name . $_REQUEST['x_trans_id'] . $_REQUEST['x_amount'];
-        // $md5 = md5($md5_input);
-        // return strtoupper($md5) === strtoupper($_REQUEST['x_MD5_Hash']);
-        // AUTHORIZE.NET HAS DEPRECATED MD5, BUT SILENT POST IS STILL AROUND
-        // WE'RE GOING TO USE SP TO CAPTURE FAILED PAYMENTS STILL
-        return true;
+        return false;
     }
 
     /**
@@ -203,7 +208,7 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
 
                 return $result;
             }
-            $i++;
+            ++$i;
         }
     }
 
@@ -343,7 +348,7 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
 
         $sub->status   = MeprSubscription::$active_str;
         $sub->cc_last4 = substr(sanitize_text_field(wp_unslash($_POST['x_account_number'] ?? '')), -4); // Don't get the XXXX part of the string.
-        $sub->gateway = $this->id;
+        $sub->gateway  = $this->id;
         $sub->store();
 
         // Not waiting for a silent post here bro ... just making it happen even
@@ -1115,9 +1120,8 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
         $coupon                 = false;
         $mepr_options           = MeprOptions::fetch();
 
-        $txn    = new MeprTransaction($txn_id);
-        $usr    = $txn->user();
-        $errors = isset($_POST['errors']) ? wp_unslash($_POST['errors']) : []; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+        $txn = new MeprTransaction($txn_id);
+        $usr = $txn->user();
 
         // Artifically set the price of the $prd in case a coupon was used.
         if ((float) $prd->price !== (float) $amount) {
@@ -1148,16 +1152,19 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
         }
 
         if (count($order_bumps)) {
-            echo MeprTransactionsHelper::get_invoice_order_bumps($txn, '', $order_bumps); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            echo wp_kses(
+                MeprTransactionsHelper::get_invoice_order_bumps($txn, '', $order_bumps),
+                MeprAppHelper::kses_form_tags()
+            );
         } else {
-            echo MeprTransactionsHelper::get_invoice($txn); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            echo wp_kses(MeprTransactionsHelper::get_invoice($txn), MeprAppHelper::kses_form_tags());
         }
         ?>
     <div class="mp_wrapper mp_payment_form_wrapper">
-        <?php MeprView::render('/shared/errors', get_defined_vars()); ?>
       <form action="" method="post" id="mepr_authorize_net_payment_form" class="mepr-checkout-form mepr-form mepr-card-form" novalidate>
         <input type="hidden" name="mepr_process_payment_form" value="Y" />
         <input type="hidden" name="mepr_transaction_id" value="<?php echo esc_attr($txn_id); ?>" />
+        <?php MeprTransactionsHelper::checkout_token_field($txn_id); ?>
         <?php // Authorize requires a firstname / lastname so if it's hidden on the signup form ...
         // guess what, the user will still have to fill it out here. ?>
           <?php if (empty($usr->first_name) or empty($usr->last_name)) : ?>
@@ -1184,14 +1191,9 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
           </div>
           <input type="tel" class="mepr-form-input cc-number validation" pattern="\d*" autocomplete="cc-number" required />
           <input type="hidden" class="mepr-cc-num" name="mepr_cc_num"/>
-          <script>
-              jQuery(document).ready(function($) {
-                  $('input.cc-number').on('change blur', function (e) {
-                      var num = $(this).val().replace(/ /g, '');
-                      $('input.mepr-cc-num').val( num );
-                  });
-              });
-          </script>
+            <?php
+            MeprUtils::print_cc_number_script('mepr-authorize');
+            ?>
         </div>
 
         <input type="hidden" name="mepr-cc-type" class="cc-type" value="" />
@@ -1211,15 +1213,9 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
                 <?php
             }
             ?>
-          <script>
-              jQuery(document).ready(function($) {
-                  $('input.cc-exp').on('change blur', function (e) {
-                      var exp = $(this).payment('cardExpiryVal');
-                      $( 'input.cc-exp-month' ).val( exp.month );
-                      $( 'input.cc-exp-year' ).val( exp.year );
-                  });
-              });
-          </script>
+            <?php
+            MeprUtils::print_cc_exp_script('mepr-authorize');
+            ?>
         </div>
 
         <div class="mp-form-row">
@@ -1259,8 +1255,8 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
     {
         // We're just here to update the user's name if they changed it.
         $user       = $txn->user();
-        $first_name = MeprUtils::sanitize_name_field(wp_unslash($_POST['mepr_first_name'] ?? '')); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-        $last_name  = MeprUtils::sanitize_name_field(wp_unslash($_POST['mepr_last_name'] ?? '')); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+        $first_name = MeprUtils::sanitize_name_field(sanitize_text_field(wp_unslash($_POST['mepr_first_name'] ?? '')));
+        $last_name  = MeprUtils::sanitize_name_field(sanitize_text_field(wp_unslash($_POST['mepr_last_name'] ?? '')));
 
         if (empty($user->first_name)) {
             update_user_meta($user->ID, 'first_name', $first_name);
@@ -1290,9 +1286,9 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
         }
 
         // IF SPC is enabled, we need to bail on validation if 100% off forever coupon was used.
-        $txn = new MeprTransaction((int)$_POST['mepr_transaction_id']);
-        if ($txn->coupon_id) {
-            $coupon  = new MeprCoupon($txn->coupon_id);
+        $txn    = new MeprTransaction((int)$_POST['mepr_transaction_id']);
+        $coupon = $txn->coupon();
+        if ($coupon !== false) {
             $product = $txn->product();
             // TODO - need to check if 'dollar' amount discounts also make the price free forever
             // but those are going to be much less likely to be used than 100 'percent' type discounts.
@@ -1463,14 +1459,9 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
             <label><?php esc_html_e('Credit Card Number', 'memberpress'); ?></label>
             <input type="text" class="mepr-form-input cc-number validation" pattern="\d*" autocomplete="cc-number" placeholder="<?php echo esc_attr(MeprUtils::cc_num($last4)); ?>" required />
             <input type="hidden" class="mepr-cc-num" name="update_cc_num"/>
-            <script>
-                jQuery(document).ready(function($) {
-                    $('input.cc-number').on('change blur', function (e) {
-                        var num = $(this).val().replace(/ /g, '');
-                        $('input.mepr-cc-num').val( num );
-                    });
-                });
-            </script>
+            <?php
+            MeprUtils::print_cc_number_script('mepr-authorize-update');
+            ?>
           </div>
 
           <input type="hidden" name="mepr-cc-type" class="cc-type" value="" />
@@ -1483,15 +1474,9 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
             <input type="text" class="mepr-form-input cc-exp validation" value="<?php echo esc_attr($exp); ?>" pattern="\d*" autocomplete="cc-exp" placeholder="mm/yy" required>
             <input type="hidden" class="cc-exp-month" name="update_cc_exp_month"/>
             <input type="hidden" class="cc-exp-year" name="update_cc_exp_year"/>
-            <script>
-                jQuery(document).ready(function($) {
-                    $('input.cc-exp').on('change blur', function (e) {
-                        var exp = $(this).payment('cardExpiryVal');
-                        $( 'input.cc-exp-month' ).val( exp.month );
-                        $( 'input.cc-exp-year' ).val( exp.year );
-                    });
-                });
-            </script>
+            <?php
+            MeprUtils::print_cc_exp_script('mepr-authorize-update');
+            ?>
           </div>
 
           <div class="mp-form-row">
@@ -1752,7 +1737,7 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
             ));
         } else {
             $xml_data = simplexml_load_string($response['body'], 'SimpleXMLElement', LIBXML_NOWARNING);
-            $answers = $this->simplexml2stdobject($xml_data !== false ? $xml_data : null);
+            $answers  = $this->simplexml2stdobject($xml_data !== false ? $xml_data : null);
 
             $this->email_status(
                 "Got this from AuthorizeNet when sending an arb request \n" .

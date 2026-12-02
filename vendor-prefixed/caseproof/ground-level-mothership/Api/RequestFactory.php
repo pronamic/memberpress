@@ -7,7 +7,7 @@ namespace MemberPress\GroundLevel\Mothership\Api;
 use InvalidArgumentException;
 
 /**
- * Factory for making {@see \GroundLevel\Mothership\Api\Request} calls.
+ * Factory for making {@see \MemberPress\GroundLevel\Mothership\Api\Request} calls.
  *
  * @method Response delete(string $endpoint, array $args = [])
  * @method Response get(string $endpoint, array $args = [])
@@ -18,7 +18,34 @@ use InvalidArgumentException;
 class RequestFactory
 {
     /**
-     * Executes a {@see \GroundLevel\Mothership\Api\Request}.
+     * The request instance.
+     *
+     * @var Request
+     */
+    private Request $request;
+
+    /**
+     * Constructor.
+     *
+     * @param Request $request The request instance.
+     */
+    public function __construct(Request $request)
+    {
+        $this->request = $request;
+    }
+
+    /**
+     * Gets the underlying request instance.
+     *
+     * @return Request
+     */
+    public function getRequest(): Request
+    {
+        return $this->request;
+    }
+
+    /**
+     * Executes a {@see \MemberPress\GroundLevel\Mothership\Api\Request}.
      *
      * @param  string $method The request method to execute. One of get, post, patch, put, or delete.
      * @param  array  $args   The arguments to pass to the request.
@@ -40,6 +67,6 @@ class RequestFactory
             );
         }
 
-        return Request::{$method}(...$args);
+        return $this->request->{$method}(...$args);
     }
 }

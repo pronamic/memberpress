@@ -2,6 +2,15 @@
 #mepr_trigger_length {
   border: none;
   box-shadow: none;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* The jQuery UI spinner draws the arrows, so hide the native ones. */
+#mepr_trigger_length::-webkit-outer-spin-button,
+#mepr_trigger_length::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 .mepr-emails-wrap label {

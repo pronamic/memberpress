@@ -185,6 +185,7 @@ body {
   position: relative;
   width: 100%;
   padding-bottom: 4rem;
+  box-sizing: border-box;
 }
 .mepr-checkout-container .form-wrapper input[type="submit"] {
   background: #1d1d1d;
@@ -452,7 +453,8 @@ fieldset.mepr-order-bumps {
   background-image: url(../../images/checkout/stripe.svg);
 }
 .mepr-payment-option-label.payment-option-paypal,
-.mepr-payment-option-label.payment-option-paypalcommerce {
+.mepr-payment-option-label.payment-option-paypalcommerce,
+.mepr-payment-option-label.payment-option-paypalvaulting {
   background-image: url(../../images/checkout/paypal.svg);
 }
 .mepr-payment-option-label.payment-option-authorizeprofile,
@@ -464,4 +466,461 @@ fieldset.mepr-order-bumps {
 }
 .mepr-pro-template .mepr-checkout-container .mepr-order-bump .mepr-custom-price{
   display: inline;
+}
+
+/*--------------------------------------------------------------
+# Thank-You Page — matches reference design
+--------------------------------------------------------------*/
+
+/* Shared thank-you heading */
+.mepr-checkout-container.thankyou .invoice-wrapper.mepr-thankyou-cart h1 {
+  font-size: 1.75rem;
+  font-weight: 400;
+  color: #1a1a1a;
+  margin-bottom: 1rem;
+  line-height: 1.3;
+}
+
+/* Checkmark icon */
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart > svg.thankyou {
+  color: var(--mepr-rl-accent-color, #06429e);
+  width: 3.5rem;
+  height: 3.5rem;
+  margin: 0 auto 0.5rem;
+  display: block;
+}
+
+/* Order number section */
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .mepr-order-no {
+  margin: 0.75rem 0 1rem;
+}
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .mepr-order-no p {
+  font-size: 0.9rem;
+  color: rgba(0, 0, 0, 0.56);
+  margin: 0 0 2px;
+}
+
+/* Amount display */
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .invoice-amount {
+  font-size: 2.25rem;
+  font-weight: 300;
+  color: #1a1a1a;
+  margin-bottom: 1.5rem;
+}
+
+/* Print button — blue filled. Self-contained (incl. anchor resets) so the thank-you
+   renders identically when the ReadyLaunch template is off and theme.css isn't loaded. */
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .mepr-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--mepr-rl-accent-color, #06429e);
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 10px 28px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+  margin-bottom: 1em;
+  text-decoration: none;
+  vertical-align: middle;
+  transition: opacity 0.15s ease;
+}
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .mepr-button:hover {
+  opacity: 0.9;
+}
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .mepr-button svg {
+  width: 1.2rem;
+  height: 1.2rem;
+  color: #fff;
+}
+
+/* Back to home link */
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart > p a {
+  color: var(--mepr-rl-accent-color, #06429e);
+  font-size: 0.9rem;
+  text-decoration: none;
+}
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart > p a:hover {
+  text-decoration: underline;
+}
+
+/* Invoice table in thank-you */
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart table {
+  margin: 0 auto 1.5rem;
+  max-width: 480px;
+  width: 100%;
+}
+
+/*--------------------------------------------------------------
+# Cart Thank-You Page specifics
+--------------------------------------------------------------*/
+
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart {
+  border-top: none;
+}
+
+/* Order Summary card — cart thank-you only (legacy checkout invoice untouched). */
+.mepr-thankyou-cart .mp_wrapper.mp_invoice {
+  box-sizing: border-box;
+  max-width: 480px;
+  width: 100%;
+  margin: 0 auto 1.5rem;
+  padding: var(--mepr-cart-space-5, 20px);
+  background: var(--mepr-cart-color-surface, #ffffff);
+  border: 1px solid #d4d4d4;
+  border-radius: var(--mepr-cart-radius-card, 12px);
+  box-shadow: var(--mepr-cart-shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.05));
+  text-align: left;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice table.mp-table {
+  width: 100% !important;
+  max-width: none;
+  margin: 0;
+  border-collapse: collapse;
+  border-spacing: 0;
+  table-layout: auto;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice table.mp-table,
+.mepr-thankyou-cart .mp_wrapper.mp_invoice table.mp-table th,
+.mepr-thankyou-cart .mp_wrapper.mp_invoice table.mp-table td {
+  border: 0;
+  border-width: 0 !important;
+}
+
+/* Line items */
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody > tr:not(.mepr-thankyou-item-message-row) > td {
+  padding: 12px 0;
+  vertical-align: top;
+  font-size: var(--mepr-cart-font-size-base, 14px);
+  line-height: 17px;
+  color: var(--mepr-cart-badge-neutral-text, #404040);
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody > tr.mepr-thankyou-item-message-row > td {
+  padding: 0 0 12px;
+  vertical-align: top;
+}
+
+/* Section divider: items block → subtotal/tax block */
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody > tr:last-child > td {
+  border-bottom: 1px solid var(--mepr-cart-neutral-200, #e5e5e5) !important;
+  padding-bottom: 16px;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody > tr:last-child > td:first-child {
+  padding-bottom: 16px !important;
+}
+
+/* Icon cell — 32×32 icon + 10px gap to title (Figma: icon x=20, title x=62) */
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody > tr:not(.mepr-thankyou-item-message-row) > td:first-child,
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody > tr.mepr-thankyou-item-message-row > td:first-child {
+  box-sizing: border-box;
+  width: 42px !important;
+  max-width: 42px !important;
+  padding: 12px 10px 12px 0 !important;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody > tr:not(.mepr-thankyou-item-message-row) > td:nth-child(2) {
+  padding-left: 0;
+  text-align: left;
+}
+
+.mepr-thankyou-cart .mepr-thankyou-line-icon {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px !important;
+  height: 32px !important;
+  background: #f5f5f5;
+  border-radius: var(--mepr-cart-radius-sm, 6px);
+}
+
+.mepr-thankyou-cart .mepr-thankyou-line-icon--onetime {
+  border: 1px solid #d4d4d4;
+  border-radius: 50%;
+}
+
+.mepr-thankyou-cart .mepr-thankyou-line-icon svg {
+  display: block;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  color: var(--mepr-cart-color-text-muted, #737373);
+}
+
+.mepr-thankyou-cart .mepr-thankyou-line-icon--onetime svg {
+  width: 14px;
+  height: 14px;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody td small {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--mepr-cart-font-size-sm, 13px);
+  line-height: 1.3;
+  color: var(--mepr-cart-color-text-muted, #737373);
+  font-weight: var(--mepr-cart-font-weight-regular, 400);
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody td p {
+  margin: 0;
+  color: inherit;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody .mp-currency-cell,
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody .mepr-thankyou-qty {
+  padding-left: 12px;
+  white-space: nowrap;
+  margin-left: 0;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tfoot .mp-currency-cell {
+  margin-left: 0;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody .mp-currency-cell {
+  text-align: right;
+  font-size: var(--mepr-cart-font-size-base, 14px);
+  line-height: 17px;
+  font-weight: var(--mepr-cart-font-weight-regular, 400);
+  color: var(--mepr-cart-badge-neutral-text, #404040);
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody .mepr-thankyou-qty {
+  font-size: var(--mepr-cart-font-size-sm, 13px);
+  color: var(--mepr-cart-color-text-muted, #737373);
+}
+
+/* Gift add-on hooks (badge / link under line title) */
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody td a[class*="mpgft"],
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody td [class*="mpgft"] a {
+  font-size: var(--mepr-cart-font-size-sm, 13px);
+  color: var(--mepr-cart-color-primary, #06429e);
+  text-decoration: none;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody td a[class*="mpgft"]:hover,
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tbody td [class*="mpgft"] a:hover {
+  text-decoration: underline;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice .mepr-thankyou-item-message {
+  font-size: var(--mepr-cart-font-size-sm, 13px);
+  line-height: 1.4;
+  color: var(--mepr-cart-color-text-muted, #737373);
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice .mepr-thankyou-item-message p {
+  margin: 0 0 0.5em;
+  color: inherit;
+}
+
+/* Totals — no borders between subtotal/tax/discount/shipping rows */
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tfoot tr:first-child th {
+  padding-top: 16px;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tfoot th {
+  padding: 8px 0;
+  font-size: var(--mepr-cart-font-size-base, 14px);
+  font-weight: var(--mepr-cart-font-weight-regular, 400);
+  line-height: 17px;
+  color: #525252;
+  text-transform: none;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tfoot .mp-currency-cell {
+  text-align: right;
+  white-space: nowrap;
+  padding-left: 12px;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tfoot .mepr-tax-invoice small {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--mepr-cart-font-size-sm, 13px);
+  line-height: 1.3;
+  color: var(--mepr-cart-color-text-muted, #737373);
+  font-weight: var(--mepr-cart-font-weight-regular, 400);
+}
+
+/* Gap above Total divider — mirrors padding-top on Total row */
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tfoot tr:has(+ tr .total_cell) th {
+  padding-bottom: 20px;
+}
+
+/* Section divider: subtotal/tax block → total */
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tfoot tr:has(.total_cell) th {
+  border-top: 1px solid var(--mepr-cart-neutral-200, #e5e5e5) !important;
+  padding-top: 20px;
+  padding-bottom: 12px;
+  font-size: 15px;
+  font-weight: var(--mepr-cart-font-weight-semibold, 600);
+  line-height: 18px;
+  color: #171717;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tfoot .total_cell {
+  color: #171717;
+}
+
+.mepr-thankyou-cart .mp_wrapper.mp_invoice tfoot .total_cell strong {
+  font-weight: inherit;
+}
+
+/* Success hero — icon, title, order no., amount (Figma; payment-success only) */
+.mepr-checkout-container .invoice-wrapper.mepr-thankyou-cart:not(:has(.mepr-thankyou-pending-note)) > svg.thankyou {
+  box-sizing: border-box;
+  display: block;
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 18px;
+  padding: 11px;
+  background: var(--mepr-cart-badge-success-bg, #f0fdf4);
+  border: 2px solid var(--mepr-cart-color-success, #16a34a);
+  border-radius: 50%;
+  color: var(--mepr-cart-color-success, #16a34a);
+}
+
+.mepr-checkout-container .invoice-wrapper.mepr-thankyou-cart:not(:has(.mepr-thankyou-pending-note)) .mepr-order-no {
+  margin: 0 0 10px;
+}
+
+.mepr-checkout-container .invoice-wrapper.mepr-thankyou-cart:not(:has(.mepr-thankyou-pending-note)) .mepr-order-no > p:first-child {
+  font-weight: var(--mepr-cart-font-weight-semibold, 600);
+  font-size: 24px;
+  line-height: 32px;
+  text-align: center;
+  color: #171717;
+  margin: 0;
+}
+
+.mepr-checkout-container .invoice-wrapper.mepr-thankyou-cart:not(:has(.mepr-thankyou-pending-note)) .mepr-order-no > p:nth-child(2) {
+  font-weight: var(--mepr-cart-font-weight-regular, 400);
+  font-size: var(--mepr-cart-font-size-base, 14px);
+  line-height: 20px;
+  text-align: center;
+  color: #737373;
+  margin: 8px 0 0;
+}
+
+.mepr-checkout-container .invoice-wrapper.mepr-thankyou-cart:not(:has(.mepr-thankyou-pending-note)) .invoice-amount {
+  font-weight: var(--mepr-cart-font-weight-semibold, 600);
+  font-size: 36px;
+  line-height: 44px;
+  text-align: center;
+  color: #171717;
+  margin: 0 0 24px;
+}
+
+.mepr-thankyou-cart .mepr-thankyou-credentials-notice {
+  background: #e8f0fe;
+  border-radius: 6px;
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  color: #1a56db;
+  margin-bottom: 1.5rem;
+  text-align: left;
+}
+
+.mepr-thankyou-cart .mepr-thankyou-note {
+  background: #f9f9f9;
+  border-left: 3px solid #ddd;
+  padding: 12px 16px;
+  margin-top: 24px;
+  border-radius: 0 4px 4px 0;
+}
+
+.mepr-thankyou-cart .mepr-thankyou-note h4 {
+  margin: 0 0 6px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #555;
+}
+
+/* Print / View Order — equal-width row aligned to invoice card (480px). */
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .mepr-thankyou-actions {
+  display: flex;
+  gap: var(--mepr-cart-space-3, 12px);
+  max-width: 480px;
+  width: 100%;
+  margin: 0 auto 0;
+}
+
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .mepr-thankyou-actions .mepr-button {
+  flex: 1;
+  justify-content: center;
+  margin-bottom: 0;
+  gap: var(--mepr-cart-space-2, 8px);
+  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--mepr-cart-radius-md, 8px);
+  box-shadow: var(--mepr-cart-shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.05));
+  font-size: var(--mepr-cart-font-size-base, 0.875rem);
+  font-weight: var(--mepr-cart-font-weight-semibold, 600);
+  line-height: 20px;
+  text-decoration: none;
+  vertical-align: middle;
+  transition: background-color var(--mepr-cart-transition, 0.15s ease),
+    border-color var(--mepr-cart-transition, 0.15s ease),
+    color var(--mepr-cart-transition, 0.15s ease);
+}
+
+/* Print — primary */
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .mepr-thankyou-actions button.mepr-button {
+  background: var(--mepr-cart-color-primary, #06429e);
+  color: var(--mepr-cart-color-on-primary, #fff);
+}
+
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .mepr-thankyou-actions button.mepr-button:hover {
+  background: var(--mepr-cart-color-primary-hover, #043278);
+  opacity: 1;
+}
+
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .mepr-thankyou-actions button.mepr-button svg {
+  display: none;
+}
+
+/* View Order — secondary */
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .mepr-thankyou-actions a.mepr-button {
+  background: var(--mepr-cart-color-surface, #fff);
+  border-color: var(--mepr-cart-color-border, #ddd);
+  color: var(--mepr-cart-color-text-secondary, #3a4a58);
+}
+
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart .mepr-thankyou-actions a.mepr-button:hover {
+  background: var(--mepr-cart-color-surface-hover, #f8f9fa);
+  color: var(--mepr-cart-color-text, #091d2e);
+  opacity: 1;
+}
+
+/* Back to home — centered under CTAs, aligned to invoice width (480px). */
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart > p {
+  box-sizing: border-box;
+  max-width: 480px;
+  width: 100%;
+  margin: 16px auto 0;
+  padding-top: 0;
+  text-align: center;
+}
+
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart > p a {
+  color: var(--mepr-cart-color-primary, #06429e);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 17px;
+  text-decoration: underline;
+}
+
+.mepr-checkout-container .invoice-wrapper.thankyou.mepr-thankyou-cart > p a:hover {
+  text-decoration: underline;
 }

@@ -78,12 +78,7 @@
         <p><?php esc_html_e('Managing Members(users) and their subscriptions to memberships.', 'memberpress');?></p>
       </a>
     </div>
-    <div class="mepr-support-help-topic">
-      <a target="_blank" href="<?php echo esc_url(MeprUtils::get_link_url('docs_coupons')); ?>">
-        <h3><?php esc_html_e('Creating and Managing Coupons', 'memberpress');?></h3>
-        <p><?php esc_html_e('Create and manage coupons for discounts and promotions.', 'memberpress');?></p>
-      </a>
-    </div>
+    <?php MeprHooks::do_action('mepr_admin_support_help_topics'); ?>
     <div class="mepr-support-help-topic">
       <a target="_blank" href="<?php echo esc_url(MeprUtils::get_link_url('docs_reminders')); ?>">
         <h3><?php esc_html_e('Creating and Managing Reminder Emails', 'memberpress');?></h3>

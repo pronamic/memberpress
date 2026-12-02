@@ -30,6 +30,7 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
         });
 
         add_action('admin_init', [$this, 'admin_init']);
+        add_action('admin_print_footer_scripts', [$this, 'enqueue_footer_scripts']);
         add_action('mepr_transaction_expired', [$this, 'check_for_renewal_transactions'], 10, 2);
         add_action('mepr_saved_options', [$this, 'mepr_saved_options']);
         $this->add_ajax_endpoints();
@@ -64,7 +65,7 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
             return;
         }
 
-        $date     = new DateTime();
+        $date      = new DateTime();
         $next_date = new DateTime();
 
         if ($txn->txn_type === MeprTransaction::$subscription_confirmation_str) {
@@ -74,7 +75,7 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
             $next_date->add(new DateInterval('P1D'));
             $date->sub(new DateInterval('P5D'));
         } else {
-            $date     = null;
+            $date      = null;
             $next_date = null;
         }
 
@@ -128,22 +129,40 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
             return;
         }
 
+        // The admin_init action fires on every wp-admin request (including
+        // admin-ajax.php and profile.php), so gate this on the options-management
+        // capability. Without it any subscriber could create integration entries.
+        if (! current_user_can('manage_options')) {
+            return;
+        }
+
         if (! isset($_GET['paypal']) || ! isset($_GET['method-id'])) {
             return;
         }
 
-        if (isset($_GET['sandbox']) & ! empty($_GET['sandbox'])) {
+        // Verify the nonce carried by the "Save settings & Connect" save URL
+        // (see app/views/admin/gateways/paypal/connect-migrate-prompt.php). This
+        // prevents a cross-site request from tricking an admin into creating a
+        // gateway integration entry.
+        if (
+            ! isset($_GET['_wpnonce']) ||
+            ! wp_verify_nonce(sanitize_text_field(wp_unslash($_GET['_wpnonce'])), 'mepr_paypal_connect_save')
+        ) {
+            return;
+        }
+
+        if (isset($_GET['sandbox']) && ! empty($_GET['sandbox'])) {
             $sandbox = true;
         } else {
             $sandbox = false;
         }
 
-        $method_id     = filter_input(INPUT_GET, 'method-id');
+        $method_id    = filter_input(INPUT_GET, 'method-id');
         $mepr_options = MeprOptions::fetch();
         $integrations = $mepr_options->integrations;
 
         if (! isset($integrations[ $method_id ])) {
-            $integrations[ $method_id ]  = [
+            $integrations[ $method_id ] = [
                 'label'   => esc_html__('PayPal', 'memberpress'),
                 'id'      => $method_id,
                 'gateway' => 'MeprPayPalCommerceGateway',
@@ -274,6 +293,26 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Enqueue the PayPal merchant-onboarding lightbox script on the options page.
+     *
+     * @return void
+     */
+    public function enqueue_footer_scripts()
+    {
+        global $hook_suffix;
+
+        $mepr_options = MeprOptions::fetch();
+        if ($hook_suffix === 'memberpress_page_memberpress-options' && isset($mepr_options->integrations)) {
+            foreach ($mepr_options->integrations as $integration) {
+                if (isset($integration['gateway']) && $integration['gateway'] === 'MeprPayPalCommerceGateway') {
+                    wp_enqueue_script('paypal-sdk-js', 'https://www.paypal.com/webapps/merchantboarding/js/lib/lightbox/partner.js', [], null, true);
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
      * Add ajax endpoints
      *
      * @return void
@@ -365,28 +404,29 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
                 ];
             }
 
-            $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
+            try {
+                $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
 
-            $options = [
-                'headers' => MeprUtils::jwt_header($jwt, MEPR_PAYPAL_SERVICE_DOMAIN),
-            ];
+                $options = [
+                    'headers' => MeprUtils::jwt_header($jwt, MEPR_PAYPAL_SERVICE_DOMAIN),
+                ];
 
-            $response = wp_remote_get($endpoint, $options);
-            $creds    = wp_remote_retrieve_body($response);
-            self::debug_log($endpoint);
-            self::debug_log($options);
-            $creds = json_decode($creds, true);
-            self::debug_log($creds);
+                $response = wp_remote_get($endpoint, $options);
+                $creds    = json_decode(wp_remote_retrieve_body($response), true);
+                self::debug_log($endpoint);
 
-            if (isset($creds['primary_email_confirmed']) && ! empty($creds['primary_email_confirmed'])) {
-                if ($sandbox) {
-                    $integrations[ $method_id ]['test_email_confirmed'] = true;
-                } else {
-                    $integrations[ $method_id ]['live_email_confirmed'] = true;
+                if (! empty($creds['primary_email_confirmed'])) {
+                    if ($sandbox) {
+                        $integrations[ $method_id ]['test_email_confirmed'] = true;
+                    } else {
+                        $integrations[ $method_id ]['live_email_confirmed'] = true;
+                    }
+
+                    $mepr_options->integrations = $integrations;
+                    $mepr_options->store(false);
                 }
-
-                $mepr_options->integrations = $integrations;
-                $mepr_options->store(false);
+            } catch (MeprMissingSecretTokenException $e) {
+                self::debug_log($e->getMessage());
             }
         }
         if (isset($_GET['paypal-connect']) && $_GET['paypal-connect'] === '1') {
@@ -550,12 +590,42 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Verify that the current request is an authorized admin gateway action.
+     *
+     * These handlers are reached over admin-ajax.php, which is available to any
+     * logged-in user, and they write directly to the payment gateway settings.
+     * Bail out unless the user administers MemberPress and the request carries a
+     * valid nonce.
+     *
+     * The capability is the filterable MemberPress admin capability rather than
+     * `manage_options`, because that is what gates the Settings screen these
+     * buttons live on (see MeprOptionsCtrl::process_form()). Anyone who passes
+     * it can already rewrite the same gateway credentials through the settings
+     * form, and hard-coding `manage_options` here would `wp_die` on a site that
+     * filters `mepr_admin_capability`.
+     *
+     * @return void
+     */
+    private function verify_gateway_action_request()
+    {
+        if (! MeprUtils::is_logged_in_and_an_admin()) {
+            wp_die(esc_html__('You do not have sufficient permission to perform this operation', 'memberpress'));
+        }
+
+        if (! wp_verify_nonce(sanitize_text_field(wp_unslash($_REQUEST['_wpnonce'] ?? '')), 'mepr_paypal_connect_action')) {
+            wp_die(esc_html__('Security check failed.', 'memberpress'));
+        }
+    }
+
+    /**
      * Upgrade the standard gateway
      *
      * @return void
      */
     public function upgrade_standard_gateway()
     {
+        $this->verify_gateway_action_request();
+
         $mepr_options              = MeprOptions::fetch();
         $id                        = filter_input(INPUT_GET, 'method-id', FILTER_SANITIZE_STRING);
         $standard_gateway_settings = $mepr_options->integrations[ $id ];
@@ -578,6 +648,8 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
      */
     public function process_remove_creds()
     {
+        $this->verify_gateway_action_request();
+
         $mepr_options = MeprOptions::fetch();
         $site_uuid    = get_option('mepr_authenticator_site_uuid');
         $method_id    = sanitize_text_field(wp_unslash($_REQUEST['method-id'] ?? ''));
@@ -589,10 +661,10 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
         $retry   = filter_var(isset($_GET['retry']) ? wp_unslash($_GET['retry']) : 0);
 
         if ($retry) {
-            $integrations                                = $mepr_options->integrations;
+            $integrations                                 = $mepr_options->integrations;
             $integrations[ $method_id ]['live_auth_code'] = '';
             $integrations[ $method_id ]['test_auth_code'] = '';
-            $mepr_options->integrations                  = $integrations;
+            $mepr_options->integrations                   = $integrations;
             $mepr_options->store(false);
             $message = esc_html__('You have disconnected your PayPal. You should login to your PayPal account and go to Developer settings to delete the app created by this gateway unless you have active recurring subscriptions that were created with this gateway', 'memberpress');
             $url     = admin_url('admin.php?page=memberpress-options&paypal-gateway-message-success=' . $message . '#mepr-integration');
@@ -607,21 +679,26 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
             $endpoint = MEPR_PAYPAL_SERVICE_URL . "/credentials/{$method_id}";
         }
 
-        $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
+        try {
+            $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
 
-        // Make sure the request came from the Connect service.
-        $options = [
-            'body'    => [
-                'method-id' => $method_id,
-            ],
-            'method'  => 'DELETE',
-            'headers' => MeprUtils::jwt_header($jwt, MEPR_PAYPAL_SERVICE_DOMAIN),
-        ];
+            // Ask the PayPal service to delete the stored credentials.
+            $options = [
+                'body'    => [
+                    'method-id' => $method_id,
+                ],
+                'method'  => 'DELETE',
+                'headers' => MeprUtils::jwt_header($jwt, MEPR_PAYPAL_SERVICE_DOMAIN),
+            ];
 
-        $response      = wp_remote_request($endpoint, $options);
-        $response_code = wp_remote_retrieve_response_code($response);
-        $body          = wp_remote_retrieve_body($response);
-        $integrations  = $mepr_options->integrations;
+            $response = wp_remote_request($endpoint, $options);
+            $body     = wp_remote_retrieve_body($response);
+        } catch (MeprMissingSecretTokenException $e) {
+            $body = '';
+            self::debug_log($e->getMessage());
+        }
+
+        $integrations = $mepr_options->integrations;
 
         if (empty($sandbox)) {
             $integrations[ $method_id ]['live_webhook_id'] = '';
@@ -718,29 +795,34 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
 
         $pm->load($integrations[ $method_id ]);
 
-        if ($sandbox) {
-            if (isset($integrations[ $method_id ]['test_auth_code']) && ! empty($integrations[ $method_id ]['test_auth_code'])) {
-                wp_die(esc_html__('An auth code is being processed', 'memberpress'));
-            }
-            $integrations[ $method_id ]['test_auth_code'] = $auth_code;
-            $mepr_options->integrations                  = $integrations;
-            $mepr_options->store(false);
-        } else {
-            if (isset($integrations[ $method_id ]['live_auth_code']) && ! empty($integrations[ $method_id ]['live_auth_code'])) {
-                wp_die(esc_html__('An auth code is being processed', 'memberpress'));
-            }
-            $integrations[ $method_id ]['live_auth_code'] = $auth_code;
-            $mepr_options->integrations                  = $integrations;
-            $mepr_options->store(false);
-        }
-
         $site_uuid = get_option('mepr_authenticator_site_uuid');
 
         $payload = [
             'site_uuid' => $site_uuid,
         ];
 
-        $jwt     = MeprAuthenticatorCtrl::generate_jwt($payload);
+        try {
+            $jwt = MeprAuthenticatorCtrl::generate_jwt($payload);
+        } catch (MeprMissingSecretTokenException $e) {
+            wp_die(esc_html__('Your site is not connected yet. Please reconnect and try again.', 'memberpress'));
+        }
+
+        if ($sandbox) {
+            if (isset($integrations[ $method_id ]['test_auth_code']) && ! empty($integrations[ $method_id ]['test_auth_code'])) {
+                wp_die(esc_html__('An auth code is being processed', 'memberpress'));
+            }
+            $integrations[ $method_id ]['test_auth_code'] = $auth_code;
+            $mepr_options->integrations                   = $integrations;
+            $mepr_options->store(false);
+        } else {
+            if (isset($integrations[ $method_id ]['live_auth_code']) && ! empty($integrations[ $method_id ]['live_auth_code'])) {
+                wp_die(esc_html__('An auth code is being processed', 'memberpress'));
+            }
+            $integrations[ $method_id ]['live_auth_code'] = $auth_code;
+            $mepr_options->integrations                   = $integrations;
+            $mepr_options->store(false);
+        }
+
         $options = [
             'body'    => [
                 'auth_code' => $auth_code,
@@ -855,9 +937,8 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
         $checkout_ctrl                 = MeprCtrlFactory::fetch('checkout');
         $checkout_ctrl->process_signup_form();
 
-        if (isset($_REQUEST['errors'])) {
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-            wp_send_json_error(['errors' => wp_unslash($_REQUEST['errors'])]);
+        if (MeprRequestErrors::has('checkout')) {
+            wp_send_json_error(['errors' => MeprAppHelper::kses_checkout_errors(MeprRequestErrors::get('checkout'))]);
         }
 
         wp_send_json($_REQUEST);
@@ -886,6 +967,8 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
      */
     public function rollback_paypal_to_standard()
     {
+        $this->verify_gateway_action_request();
+
         $mepr_options = MeprOptions::fetch();
         $id           = filter_input(INPUT_GET, 'method-id', FILTER_SANITIZE_STRING);
 

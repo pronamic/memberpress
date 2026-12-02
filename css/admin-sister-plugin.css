@@ -190,3 +190,169 @@ body[data-mepr-chosen-tab="courses"] p.submit {
   left: 0;
   top: 4px;
 }
+
+/*
+ * Membership MCP page. Every rule is scoped to .mepr-sister-plugin-membership-mcp, so the shared rules above stay as
+ * the other sister-plugin pages (Courses, CoachKit, Easy Affiliate) use them.
+ */
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info .mp-icon {
+  color: var(--wp-admin-theme-color, #2271b1);
+}
+/* A short line under the checklist: where to see more. */
+.mepr-sister-plugin-membership-mcp .mepr-mcp-note {
+  font-size: 15px;
+  margin: 12px 0 0 30px;
+}
+.mepr-sister-plugin-membership-mcp .mepr-mcp-note a {
+  color: var(--wp-admin-theme-color, #2271b1);
+}
+/* The top row is one picture: MemberPress, a heart, Membership MCP. */
+.mepr-sister-plugin-membership-mcp .mepr-mcp-logos img {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  height: auto;
+}
+/* Left column: the picture, then the install card under it. Right column: the checklist, from the top. */
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info {
+  display: flex;
+  align-items: flex-start;
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info > div {
+  float: none;
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info > .mepr-sister-plugin-info-image {
+  padding: 0;
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info > .mepr-sister-plugin-info-features {
+  padding-left: 35px;
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info-features ul li {
+  position: relative;
+  padding-left: 30px;
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info-features img {
+  width: 19px;
+  height: auto;
+  position: absolute;
+  left: 0;
+  top: 4px;
+}
+/* The hero sits on a tile the size of its art: the picture's own pale blue, no empty band around it. */
+.mepr-sister-plugin-membership-mcp .mepr-mcp-hero {
+  margin-bottom: 16px;
+  padding: 0;
+  box-shadow: none;
+  background-color: #f4f9ff;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.mepr-sister-plugin-membership-mcp .mepr-mcp-hero img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+/* The install card is narrow here: a slimmer number column, a smaller title, a button as wide as its label. */
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-step {
+  margin-bottom: 0;
+  padding: 20px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+/*
+ * The shared `.mepr-sister-plugin-info-image div` tile (white, padded, shadowed) is meant for the image's own
+ * wrapper. The install card sits inside the image column here, so each div in the card gets its own look back.
+ */
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info-image .mepr-sister-plugin-step-left {
+  background-color: #fafafa;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info-image .mepr-sister-plugin-step-number {
+  background-color: #ccc;
+  border-radius: 50%;
+  box-shadow: none;
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info-image .mepr-sister-plugin-step-detail,
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info-image .mepr-sister-plugin-step-title,
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info-image .mepr-sister-plugin-step-button {
+  background-color: transparent;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info-image .notice {
+  background-color: #fff;
+  border-radius: 0;
+  padding: 1px 12px;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-step-left {
+  width: 66px;
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-step-number {
+  left: 13px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  margin-top: -20px;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info-image .mepr-sister-plugin-step-detail {
+  margin-left: 66px;
+  padding-left: 16px;
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-step-title {
+  font-size: 18px;
+}
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-step-button .button {
+  display: inline-block;
+  box-sizing: border-box;
+  width: auto;
+  padding: 0 28px;
+  text-align: center;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.mepr-sister-plugin-membership-mcp a.mepr-feature-plugin-connect,
+.mepr-sister-plugin-membership-mcp a.mepr-feature-plugin-connect:hover,
+.mepr-sister-plugin-membership-mcp a.mepr-feature-plugin-connect:focus {
+  color: #fff;
+  text-decoration: none;
+}
+/* "No thanks": a quiet text link under the button. */
+.mepr-sister-plugin-membership-mcp .mepr-feature-plugin-dismiss {
+  display: block;
+  margin: 12px 0 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: #6b7280;
+  font: inherit;
+  font-size: 13px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.mepr-sister-plugin-membership-mcp .mepr-feature-plugin-dismiss:hover,
+.mepr-sister-plugin-membership-mcp .mepr-feature-plugin-dismiss:focus {
+  color: var(--wp-admin-theme-color, #2271b1);
+}
+/* WordPress notices read left-aligned, even inside the centred install card. */
+.mepr-sister-plugin-membership-mcp .mepr-sister-plugin-step-detail .notice {
+  text-align: left;
+  margin: 20px 0 0;
+}
+@media (max-width: 782px) {
+  .mepr-sister-plugin-membership-mcp .mepr-sister-plugin-info {
+    display: block;
+  }
+}

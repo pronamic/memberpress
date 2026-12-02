@@ -22,6 +22,41 @@ class MeprLoginCtrl extends MeprBaseCtrl
         add_action('wp_logout', [$this,'logout_redirect_override'], 99999);
         add_filter('init', [$this,'override_wp_login_url_init']);
         add_action('init', [$this, 'process_reset_password_form']);
+
+        // Print each form's nonce from its hook so templates overridden by a theme still carry one.
+        add_action('mepr_login_form_before_submit', [$this, 'render_login_nonce_field']);
+        add_action('mepr_forgot_password_form', [$this, 'render_forgot_password_nonce_field']);
+        add_action('mepr_reset_password_after_password_fields', [$this, 'render_reset_password_nonce_field']);
+    }
+
+    /**
+     * Prints the login form nonce field.
+     *
+     * @return void
+     */
+    public function render_login_nonce_field()
+    {
+        wp_nonce_field('mepr_login', 'mepr_login_nonce');
+    }
+
+    /**
+     * Prints the forgot password form nonce field.
+     *
+     * @return void
+     */
+    public function render_forgot_password_nonce_field()
+    {
+        wp_nonce_field('mepr_forgot_password', 'mepr_forgot_password_nonce');
+    }
+
+    /**
+     * Prints the reset password form nonce field.
+     *
+     * @return void
+     */
+    public function render_reset_password_nonce_field()
+    {
+        wp_nonce_field('mepr_reset_password', 'mepr_reset_password_nonce');
     }
 
     /**
@@ -32,29 +67,29 @@ class MeprLoginCtrl extends MeprBaseCtrl
      */
     public function logout_link($atts)
     {
-        $mepr_options = MeprOptions::fetch();
-        $atts = shortcode_atts([
+        $mepr_options   = MeprOptions::fetch();
+        $atts           = shortcode_atts([
             'use_redirect' => 'false',
         ], $atts);
-        $permalink    = home_url(esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'] ?? '')));
+        $permalink      = home_url(esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'] ?? '')));
         $redirect_param = '';
         if ($atts['use_redirect'] !== 'true' && !empty($permalink)) {
             $redirect_param = 'redirect_to=' . urlencode($permalink);
         }
 
-        ob_start();
-
-        if (MeprUtils::is_user_logged_in()) {
-            ?>
+        $link = MeprView::capture(static function () use ($mepr_options, $redirect_param) {
+            if (MeprUtils::is_user_logged_in()) {
+                ?>
       <a href="<?php echo esc_url(MeprHooks::apply_filters('mepr_logout_url', wp_logout_url($mepr_options->login_page_url($redirect_param)))); ?>"><?php esc_html_e('Logout', 'memberpress'); ?></a>
-            <?php
-        } else {
-            ?>
+                <?php
+            } else {
+                ?>
       <a href="<?php echo esc_url($mepr_options->login_page_url($redirect_param)); ?>"><?php esc_html_e('Login', 'memberpress'); ?></a>
-            <?php
-        }
+                <?php
+            }
+        });
 
-        return ob_get_clean();
+        return $link;
     }
 
     /**
@@ -76,42 +111,62 @@ class MeprLoginCtrl extends MeprBaseCtrl
             $_REQUEST['redirect_to'] = wp_validate_redirect($atts['redirect_to'], apply_filters('wp_safe_redirect_fallback', home_url(), 302));
         }
 
-        ob_start();
-
-        if (
-            $shortcode && isset($_REQUEST['action']) &&
-            $_REQUEST['action'] !== 'mepr_unauthorized' &&
-            $_REQUEST['action'] !== 'bpnoaccess' && // BuddyPress fix.
-            !defined('DOING_AJAX')
-        ) {
-            // Don't do this if it's an ajax request. Probably loading up the form shortcode via AJAX
-            // Need to check for this POST first.
-            if ($_REQUEST['action'] === 'mepr_process_reset_password_form' && isset($_POST['errors']) && !empty($_POST['errors'])) {
-                $this->display_reset_password_form_errors(wp_unslash($_POST['errors'])); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-            } elseif ($_REQUEST['action'] === 'forgot_password') {
-                $this->display_forgot_password_form();
-            } elseif ($_REQUEST['action'] === 'reset_password') {
-                $this->display_reset_password_form(sanitize_text_field(wp_unslash($_REQUEST['mkey'] ?? '')), sanitize_text_field(wp_unslash($_REQUEST['u'] ?? '')));
+        $form = MeprView::capture(function () use ($shortcode, $atts) {
+            // phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only routing parameters; state changes verify their own nonce.
+            if (
+                $shortcode && isset($_REQUEST['action']) &&
+                $_REQUEST['action'] !== 'mepr_unauthorized' &&
+                $_REQUEST['action'] !== 'bpnoaccess' && // BuddyPress fix.
+                !defined('DOING_AJAX')
+            ) {
+                // Don't do this if it's an ajax request. Probably loading up the form shortcode via AJAX
+                // Need to check for this POST first.
+                if (
+                    $_REQUEST['action'] === 'mepr_process_reset_password_form'
+                    && MeprRequestErrors::has('reset_password')
+                ) {
+                    $this->display_reset_password_form_errors(MeprRequestErrors::get('reset_password'));
+                } elseif ($_REQUEST['action'] === 'forgot_password') {
+                    $this->display_forgot_password_form();
+                } elseif ($_REQUEST['action'] === 'reset_password') {
+                    $this->display_reset_password_form(sanitize_text_field(wp_unslash($_REQUEST['mkey'] ?? '')), sanitize_text_field(wp_unslash($_REQUEST['u'] ?? '')));
+                } else {
+                    $this->display_login_form(
+                        $shortcode,
+                        (isset($atts['use_redirect']) && $atts['use_redirect'] === 'true'),
+                        '',
+                        $atts
+                    );
+                }
             } else {
-                $this->display_login_form(
-                    $shortcode,
-                    (isset($atts['use_redirect']) && $atts['use_redirect'] === 'true'),
-                    '',
-                    $atts
-                );
+                if (! is_user_logged_in() || ! isset($atts['show_logged_in']) || $atts['show_logged_in'] !== 'false') {
+                    $this->display_login_form(
+                        $shortcode,
+                        (isset($atts['use_redirect']) && $atts['use_redirect'] === 'true'),
+                        '',
+                        $atts
+                    );
+                }
             }
-        } else {
-            if (! is_user_logged_in() || ! isset($atts['show_logged_in']) || $atts['show_logged_in'] !== 'false') {
-                $this->display_login_form(
-                    $shortcode,
-                    (isset($atts['use_redirect']) && $atts['use_redirect'] === 'true'),
-                    '',
-                    $atts
-                );
-            }
-        }
+            // phpcs:enable WordPress.Security.NonceVerification.Recommended
+        });
 
-        return ob_get_clean();
+        return $form;
+    }
+
+    /**
+     * Whether login, forgot-password, and reset-password views use ReadyLaunch markup (boxed layout, mepro-form).
+     *
+     * Aligns with {@see MeprLoginCtrl::display_login_form()} so FSE pages with the pro-login-form block
+     * (classic login template off) still use ReadyLaunch templates for forgot/reset flows, not only the main form.
+     *
+     * @return boolean
+     */
+    private function uses_readylaunch_login_chrome(): bool
+    {
+        return MeprReadyLaunchCtrl::template_enabled('login')
+            || MeprReadyLaunchCtrl::template_enabled('account')
+            || MeprAppHelper::has_block('memberpress/pro-login-form');
     }
 
     /**
@@ -130,9 +185,10 @@ class MeprLoginCtrl extends MeprBaseCtrl
         $is_login_page = (is_page($login_page_id) || $widget_use_redirect_urls);
 
         // Initially set redirect_to to the default.
-        $redirect_to = $mepr_options->login_redirect_url;
+        $redirect_to = $mepr_options->resolved_login_redirect_url();
 
         // If redirect_to is set then set it to the query param.
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only redirect target, validated before use.
         if (isset($_REQUEST['redirect_to']) && !empty($_REQUEST['redirect_to'])) {
             $redirect_to = esc_url_raw(wp_unslash($_REQUEST['redirect_to']));
             // Security fix. Restrict redirect_to param to safe URLs PT#154812459.
@@ -154,16 +210,17 @@ class MeprLoginCtrl extends MeprBaseCtrl
         if (isset($_REQUEST['mepr-unauth-page']) && !isset($_REQUEST['redirect_to'])) {
             $redirect_to = MeprUtils::get_permalink(intval(wp_unslash($_REQUEST['mepr-unauth-page'])));
         }
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended
 
         $redirect_to = MeprHooks::apply_filters('mepr_login_redirect_url', $redirect_to);
 
-        if ($login_page_id) {
+        if ($mepr_options->has_login_page()) {
             $login_url           = $mepr_options->login_page_url();
             $login_delim         = MeprAppCtrl::get_param_delimiter_char($login_url);
             $forgot_password_url = "{$login_url}{$login_delim}action=forgot_password";
         } else {
-            $login_url           = home_url('/wp-login.php');
-            $forgot_password_url = home_url('/wp-login.php?action=lostpassword');
+            $login_url           = wp_login_url();
+            $forgot_password_url = wp_lostpassword_url();
         }
 
         if (MeprUtils::is_user_logged_in()) {
@@ -175,7 +232,7 @@ class MeprLoginCtrl extends MeprBaseCtrl
             $redirect_to = MeprProductsCtrl::track_and_override_login_redirect_mepr($redirect_to, $wp_user, true, false);
             $redirect_to = urlencode($redirect_to);
 
-            if (MeprReadyLaunchCtrl::template_enabled('login')) {
+            if ($this->uses_readylaunch_login_chrome()) {
                 MeprView::render('/readylaunch/login/form', get_defined_vars());
             } else {
                 MeprView::render('/login/form', get_defined_vars());
@@ -183,8 +240,16 @@ class MeprLoginCtrl extends MeprBaseCtrl
             return;
         }
 
-        if (!empty($_REQUEST['mepr_process_login_form']) && !empty($_REQUEST['errors'])) {
-            $errors = array_map('wp_kses_post', wp_unslash($_REQUEST['errors']));
+        $uses_readylaunch_login_form = $this->uses_readylaunch_login_chrome();
+
+        // Classic login form has no error partial; ReadyLaunch form renders errors inside the template.
+        if (
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display condition.
+            !empty($_REQUEST['mepr_process_login_form'])
+            && MeprRequestErrors::has('login')
+            && !$uses_readylaunch_login_form
+        ) {
+            $errors = array_map('wp_kses_post', MeprRequestErrors::get('login'));
             if (MeprReadyLaunchCtrl::template_enabled('login')) {
                 MeprView::render('/readylaunch/shared/errors', get_defined_vars());
             } else {
@@ -192,11 +257,21 @@ class MeprLoginCtrl extends MeprBaseCtrl
             }
         }
 
-        if (MeprReadyLaunchCtrl::template_enabled('login') || MeprReadyLaunchCtrl::template_enabled('account') || MeprAppHelper::has_block('memberpress/pro-login-form')) {
+        if ($this->uses_readylaunch_login_chrome()) {
             MeprView::render('/readylaunch/login/form', get_defined_vars());
         } else {
             MeprView::render('/login/form', get_defined_vars());
         }
+    }
+
+    /**
+     * Returns the error shown when a form is submitted with a missing or invalid nonce.
+     *
+     * @return string
+     */
+    private function nonce_failure_message(): string
+    {
+        return __('Security check failed. Please try again.', 'memberpress');
     }
 
     /**
@@ -206,6 +281,13 @@ class MeprLoginCtrl extends MeprBaseCtrl
      */
     public function process_login_form()
     {
+        $nonce = sanitize_text_field(wp_unslash($_POST['mepr_login_nonce'] ?? ''));
+
+        if (!wp_verify_nonce($nonce, 'mepr_login')) {
+            MeprRequestErrors::set('login', [$this->nonce_failure_message()]);
+            return;
+        }
+
         $mepr_options = MeprOptions::fetch();
 
         $errors = MeprHooks::apply_filters(
@@ -226,18 +308,14 @@ class MeprLoginCtrl extends MeprBaseCtrl
         if (!empty($errors)) {
             $login_error = new WP_Error('mepr_login_failed', $errors[0]);
             do_action('wp_login_failed', $login, $login_error); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-            $_REQUEST['errors'] = $errors;
+            MeprRequestErrors::set('login', $errors);
             return;
-        }
-
-        if (!function_exists('wp_signon')) {
-            require_once(ABSPATH . WPINC . '/user.php');
         }
 
         $wp_user = wp_signon(
             [
                 'user_login'    => $login,
-                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
+                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- kept slashed like core wp_signon()/edit_user(), which hash the slashed value.
                 'user_password' => $_POST['pwd'] ?? '', // Do not need to sanitize here - it causes issues with passwords like test%12test (the %12 is stripped out).
                 'remember'      => isset($_POST['rememberme']),
             ],
@@ -245,18 +323,23 @@ class MeprLoginCtrl extends MeprBaseCtrl
         );
 
         if (is_wp_error($wp_user)) {
-            $_REQUEST['errors'] = $wp_user->get_error_messages();
+            MeprRequestErrors::set('login', $wp_user->get_error_messages());
             return;
         }
+
+        $redirect_to = '';
 
         if (isset($_POST['redirect_to'])) {
             $redirect_to = wp_sanitize_redirect(esc_url_raw(wp_unslash($_POST['redirect_to'])));
             // Security fix. Restrict redirect_to param to safe URLs PT#154812459.
             // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
             $redirect_to = wp_validate_redirect($redirect_to, apply_filters('wp_safe_redirect_fallback', home_url(), 302));
-        } else {
-            $redirect_to = $mepr_options->login_redirect_url;
         }
+
+        if (empty($redirect_to)) {
+            $redirect_to = $mepr_options->resolved_login_redirect_url();
+        }
+
         $redirect_to = MeprHooks::apply_filters(
             'mepr_process_login_redirect_url',
             $redirect_to,
@@ -303,8 +386,13 @@ class MeprLoginCtrl extends MeprBaseCtrl
         $mepr_options = MeprOptions::fetch();
         $redirect_to  = urldecode($redirect_to); // Might not be urlencoded, but let's do this just in case before we call urlencode below.
 
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-        if (is_admin() || !$mepr_options->force_login_page_url || strpos(wp_unslash($_SERVER['REQUEST_URI'] ?? ''), 'wp-login.php') !== false) {
+        if (
+            is_admin()
+            || !$mepr_options->force_login_page_url
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- only searched for a substring, never output.
+            || strpos(wp_unslash($_SERVER['REQUEST_URI'] ?? ''), 'wp-login.php') !== false
+            || !$mepr_options->has_login_page()
+        ) {
             return $url;
         }
 
@@ -327,12 +415,13 @@ class MeprLoginCtrl extends MeprBaseCtrl
         $mepr_options = MeprOptions::fetch();
         $mepr_blogurl = home_url();
 
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only prefill of the form field.
         $mepr_user_or_email = sanitize_text_field(wp_unslash($_REQUEST['user_or_email'] ?? ''));
 
         $process = MeprAppCtrl::get_param('mepr_process_forgot_password_form', '');
 
         if (empty($process)) {
-            if (MeprReadyLaunchCtrl::template_enabled('login')) {
+            if ($this->uses_readylaunch_login_chrome()) {
                 MeprView::render('/readylaunch/login/forgot_password', get_defined_vars());
             } else {
                 MeprView::render('/login/forgot_password', get_defined_vars());
@@ -350,11 +439,21 @@ class MeprLoginCtrl extends MeprBaseCtrl
     public function process_forgot_password_form()
     {
         $mepr_options = MeprOptions::fetch();
-        $errors       = MeprHooks::apply_filters('mepr_validate_forgot_password', MeprUser::validate_forgot_password($_POST, []));
 
-        extract($_POST, EXTR_SKIP);
+        $nonce = sanitize_text_field(wp_unslash($_POST['mepr_forgot_password_nonce'] ?? ''));
 
-        $mepr_user_or_email = wp_unslash($mepr_user_or_email);
+        if (!wp_verify_nonce($nonce, 'mepr_forgot_password')) {
+            $errors = [$this->nonce_failure_message()];
+        } else {
+            $errors = MeprHooks::apply_filters(
+                'mepr_validate_forgot_password',
+                MeprUser::validate_forgot_password($_POST, [])
+            );
+        }
+
+        $mepr_user_or_email = isset($_POST['mepr_user_or_email'])
+            ? sanitize_text_field(wp_unslash($_POST['mepr_user_or_email']))
+            : '';
 
         if (empty($errors)) {
             $is_email    = (is_email($mepr_user_or_email) and email_exists($mepr_user_or_email));
@@ -362,7 +461,7 @@ class MeprLoginCtrl extends MeprBaseCtrl
 
             // If the username & email are not found then let's display a generic message.
             if (!$is_email && !$is_username) {
-                if (MeprReadyLaunchCtrl::template_enabled('login')) {
+                if ($this->uses_readylaunch_login_chrome()) {
                     MeprView::render('/readylaunch/login/forgot_password_requested', get_defined_vars());
                 } else {
                     MeprView::render('/login/forgot_password_requested', get_defined_vars());
@@ -382,7 +481,7 @@ class MeprLoginCtrl extends MeprBaseCtrl
             if ($user->ID) {
                 $user->send_password_notification('reset');
 
-                if (MeprReadyLaunchCtrl::template_enabled('login')) {
+                if ($this->uses_readylaunch_login_chrome()) {
                     MeprView::render('/readylaunch/login/forgot_password_requested', get_defined_vars());
                 } else {
                     MeprView::render('/login/forgot_password_requested', get_defined_vars());
@@ -391,7 +490,7 @@ class MeprLoginCtrl extends MeprBaseCtrl
                 MeprView::render('/shared/unknown_error', get_defined_vars());
             }
         } else {
-            if (MeprReadyLaunchCtrl::template_enabled('login')) {
+            if ($this->uses_readylaunch_login_chrome()) {
                 MeprView::render('/readylaunch/shared/errors', get_defined_vars());
                 MeprView::render('/readylaunch/login/forgot_password', get_defined_vars());
             } else {
@@ -415,20 +514,19 @@ class MeprLoginCtrl extends MeprBaseCtrl
 
         $is_key_valid = $user->reset_form_key_is_valid($mepr_key);
         if ($user->ID && $is_key_valid) {
-            if (MeprReadyLaunchCtrl::template_enabled('login')) {
+            if ($this->uses_readylaunch_login_chrome()) {
                 MeprView::render('/readylaunch/login/reset_password', get_defined_vars());
             } else {
                 MeprView::render('/login/reset_password', get_defined_vars());
             }
         } elseif ($user->ID && ($user->reset_form_key_has_expired($mepr_key) || ! $is_key_valid)) {
-            if (MeprReadyLaunchCtrl::template_enabled('login')) {
+            if ($this->uses_readylaunch_login_chrome()) {
                 MeprView::render('/readylaunch/shared/expired_password_reset', get_defined_vars());
             } else {
                 MeprView::render('/shared/expired_password_reset', get_defined_vars());
             }
         } else {
-            $mepr_options = MeprOptions::fetch();
-            if (MeprReadyLaunchCtrl::template_enabled('login')) {
+            if ($this->uses_readylaunch_login_chrome()) {
                 MeprView::render('/readylaunch/shared/unauthorized', get_defined_vars());
             } else {
                 MeprView::render('/shared/unauthorized', get_defined_vars());
@@ -445,11 +543,12 @@ class MeprLoginCtrl extends MeprBaseCtrl
     public function display_reset_password_form_errors($errors)
     {
         if (!empty($errors)) {
+            // phpcs:disable WordPress.Security.NonceVerification.Missing -- read-only redisplay of submitted values.
             $mepr_screenname = sanitize_user(wp_unslash($_POST['mepr_screenname'] ?? ''));
             $mepr_key        = sanitize_text_field(wp_unslash($_POST['mepr_key'] ?? ''));
+            // phpcs:enable WordPress.Security.NonceVerification.Missing
 
-            if (MeprReadyLaunchCtrl::template_enabled('login')) {
-                MeprView::render('/readylaunch/shared/errors', get_defined_vars());
+            if ($this->uses_readylaunch_login_chrome()) {
                 MeprView::render('/readylaunch/login/reset_password', get_defined_vars());
             } else {
                 MeprView::render('/shared/errors', get_defined_vars());
@@ -465,28 +564,42 @@ class MeprLoginCtrl extends MeprBaseCtrl
      */
     public function process_reset_password_form()
     {
-        // Log user out when clicking reset password link.
+        // Log user out when clicking a reset password link whose key is valid.
         if (MeprUtils::is_user_logged_in()) {
             if (isset($_GET['action']) && $_GET['action'] === 'reset_password' && isset($_GET['mkey']) && !isset($_GET['loggedout'])) {
-                wp_destroy_current_session();
-                wp_clear_auth_cookie();
-                MeprUtils::wp_redirect(esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'] ?? '')) . '&loggedout=true'); // Redirect to same page to flush login cookies.
+                $reset_key  = sanitize_text_field(wp_unslash($_GET['mkey']));
+                $reset_user = new MeprUser();
+                $reset_user->load_user_data_by_login(sanitize_text_field(wp_unslash($_GET['u'] ?? '')));
+
+                if ($reset_user->ID && $reset_user->reset_form_key_is_valid($reset_key)) {
+                    wp_destroy_current_session();
+                    wp_clear_auth_cookie();
+
+                    // Redirect to same page to flush login cookies; an off-site target falls back to the login page.
+                    $redirect_to = esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'] ?? '')) . '&loggedout=true';
+                    MeprUtils::wp_redirect(wp_validate_redirect($redirect_to, MeprOptions::fetch()->login_page_url()));
+                }
             }
         }
 
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- routing key only; the nonce is verified below.
         if (isset($_POST['action']) && $_POST['action'] === 'mepr_process_reset_password_form') {
+            $nonce = sanitize_text_field(wp_unslash($_POST['mepr_reset_password_nonce'] ?? ''));
+
+            if (!wp_verify_nonce($nonce, 'mepr_reset_password')) {
+                MeprRequestErrors::set('reset_password', [$this->nonce_failure_message()]);
+                return;
+            }
+
             $mepr_options = MeprOptions::fetch();
 
-            if (isset($_POST['errors'])) {
-                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-                $errors = wp_unslash($_POST['errors']);
-            } else {
-                $errors = $_POST['errors'] = MeprHooks::apply_filters('mepr_validate_reset_password', MeprUser::validate_reset_password($_POST, []));
-            }
+            $errors = MeprUser::validate_reset_password($_POST, []);
+            $errors = MeprHooks::apply_filters('mepr_validate_reset_password', $errors);
+            MeprRequestErrors::set('reset_password', $errors);
 
             if (empty($errors)) {
                 $mepr_screenname    = isset($_POST['mepr_screenname']) ? sanitize_user(wp_unslash($_POST['mepr_screenname'])) : '';
-                $mepr_user_password = isset($_POST['mepr_user_password']) ? $_POST['mepr_user_password'] : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
+                $mepr_user_password = isset($_POST['mepr_user_password']) ? $_POST['mepr_user_password'] : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- kept slashed like core wp_signon()/edit_user(), which hash the slashed value.
                 $mepr_key           = isset($_POST['mepr_key']) ? sanitize_text_field(wp_unslash($_POST['mepr_key'])) : '';
 
                 $user = new MeprUser();
@@ -506,24 +619,21 @@ class MeprLoginCtrl extends MeprBaseCtrl
                             );
 
                             if (!is_wp_error($wp_user)) {
-                                          $redirect_to = $mepr_options->login_redirect_url;
-                                          $redirect_to = MeprHooks::apply_filters(
-                                              'mepr_process_login_redirect_url',
-                                              $redirect_to,
-                                              $wp_user
-                                          );
-
-                                          MeprUtils::wp_redirect($redirect_to);
+                                MeprUtils::wp_redirect(
+                                    MeprHooks::apply_filters(
+                                        'mepr_process_login_redirect_url',
+                                        $mepr_options->resolved_login_redirect_url(),
+                                        $wp_user
+                                    )
+                                );
                             } else {
-                                $_POST['errors'] = [$wp_user->get_error_message()];
+                                MeprRequestErrors::set('reset_password', [$wp_user->get_error_message()]);
                             }
                         }
                     }
                 } else {
-                    $_POST['errors'] = [__('An Unknown Error Occurred', 'memberpress')];
+                    MeprRequestErrors::set('reset_password', [__('An Unknown Error Occurred', 'memberpress')]);
                 }
-            } else {
-                $_POST['errors'] = $errors;
             }
         }
     }

@@ -19,7 +19,7 @@ abstract class MeprBaseDrm
      *
      * @var object|null
      */
-    protected $event      = null;
+    protected $event = null;
 
     /**
      * The name of the DRM event.
@@ -99,7 +99,7 @@ abstract class MeprBaseDrm
     {
         $drm  = new MeprDrm(1);
         $data = [
-            'id' => 1,
+            'id'     => 1,
             'domain' => MeprUtils::site_domain(),
         ];
 
@@ -264,7 +264,7 @@ abstract class MeprBaseDrm
     {
         $view = MeprView::get_string('/admin/drm/modal');
 
-        echo MeprHooks::apply_filters('mepr_drm_modal', $view); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo wp_kses(MeprHooks::apply_filters('mepr_drm_modal', $view), MeprAppHelper::kses_form_tags());
     }
 
     /**
@@ -296,7 +296,9 @@ abstract class MeprBaseDrm
 
             $is_dismissed = MeprDrmHelper::is_dismissed($event_data, $notice_user_key);
             if (! $is_dismissed) {
-                echo'<style>.drm-mepr-activation-warning{display:none;}</style>';
+                wp_register_style('mepr-drm-activation-warning', false, [], MEPR_VERSION);
+                wp_add_inline_style('mepr-drm-activation-warning', '.drm-mepr-activation-warning{display:none;}');
+                wp_print_styles(['mepr-drm-activation-warning']);
                 MeprView::render('/admin/drm/notices/notice', get_defined_vars());
             }
         }

@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace MemberPress\GroundLevel\Insights\Services;
 
 use Closure;
-use MemberPress\GroundLevel\Container\Container;
-use MemberPress\GroundLevel\Container\Contracts\LoadableDependency;
 use MemberPress\GroundLevel\InProductNotifications\Services\View as IPNView;
 use MemberPress\GroundLevel\Mothership\Api\Request\ProductInsights;
 use MemberPress\GroundLevel\Support\Concerns\Hookable;
@@ -16,14 +14,15 @@ use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
 
-class RestApi implements LoadableDependency
+class RestApi
 {
     use Hookable;
 
     /**
      * The base file path.
      *
-     * @var string
+     * @inject \MemberPress\GroundLevel\Insights\InsightsServiceProvider::PARAM_FILE
+     * @var    string
      */
     protected string $baseFilePath;
 
@@ -37,7 +36,8 @@ class RestApi implements LoadableDependency
     /**
      * The REST API namespace.
      *
-     * @var string
+     * @inject \MemberPress\GroundLevel\Insights\InsightsServiceProvider::PARAM_REST_NAMESPACE
+     * @var    string
      */
     protected string $namespace;
 
@@ -51,37 +51,49 @@ class RestApi implements LoadableDependency
     /**
      * The insights service prefix.
      *
-     * @var string
+     * @inject \MemberPress\GroundLevel\Insights\InsightsServiceProvider::PARAM_PREFIX
+     * @var    string
      */
     protected string $prefix;
 
     /**
+     * The ProductInsights API instance.
+     *
+     * @var \MemberPress\GroundLevel\Mothership\Api\Request\ProductInsights
+     */
+    protected ProductInsights $productInsights;
+
+    /**
      * The product slug.
      *
-     * @var string
+     * @inject \MemberPress\GroundLevel\InProductNotifications\IPNServiceProvider::PARAM_PRODUCT_SLUG
+     * @var    string
      */
     protected string $productSlug;
 
     /**
      * The user capability to check for.
      *
-     * @var string
+     * @inject \MemberPress\GroundLevel\InProductNotifications\IPNServiceProvider::PARAM_USER_CAPABILITY
+     * @var    string
      */
     protected string $userCapability;
 
     /**
      * Constructor.
      *
-     * @param \MemberPress\GroundLevel\Insights\Services\NetPromoterScore $netPromoterScore The NPS service.
-     * @param \Closure                                        $ipnViewInstance  The IPN view instance callback.
-     * @param string                                          $productSlug      The product slug.
-     * @param string                                          $namespace        The REST API namespace.
-     * @param string                                          $userCapability   The user capability.
-     * @param string                                          $prefix           The prefix.
-     * @param string                                          $baseFilePath     The base file path.
+     * @param \MemberPress\GroundLevel\Insights\Services\NetPromoterScore     $netPromoterScore The NPS service.
+     * @param \MemberPress\GroundLevel\Mothership\Api\Request\ProductInsights $productInsights  The ProductInsights API instance.
+     * @param \Closure                                            $ipnViewInstance  The IPN view instance callback.
+     * @param string                                              $productSlug      The product slug.
+     * @param string                                              $namespace        The REST API namespace.
+     * @param string                                              $userCapability   The user capability.
+     * @param string                                              $prefix           The prefix.
+     * @param string                                              $baseFilePath     The base file path.
      */
     public function __construct(
         NetPromoterScore $netPromoterScore,
+        ProductInsights $productInsights,
         Closure $ipnViewInstance,
         string $productSlug,
         string $namespace,
@@ -90,6 +102,7 @@ class RestApi implements LoadableDependency
         string $baseFilePath
     ) {
         $this->netPromoterScore = $netPromoterScore;
+        $this->productInsights  = $productInsights;
         $this->ipnViewInstance  = $ipnViewInstance;
         $this->productSlug      = $productSlug;
         $this->namespace        = $namespace;
@@ -277,15 +290,15 @@ class RestApi implements LoadableDependency
             $data['follow_up'] = (bool) $followUp;
         }
 
-        $response = ProductInsights::nps($this->productSlug, $data);
+        $response = $this->productInsights->nps($this->productSlug, $data);
 
         if ($response->isError()) {
             return new WP_REST_Response(
                 [
-                    'message' => $response->error,
-                    'errors'  => $response->errors,
+                    'message' => $response->getMessage(),
+                    'errors'  => $response->getErrors(),
                 ],
-                $response->errorCode
+                $response->statusCode
             );
         }
 
@@ -294,15 +307,5 @@ class RestApi implements LoadableDependency
         );
 
         return new WP_REST_Response(['success' => true], 200);
-    }
-
-    /**
-     * Load service dependencies.
-     *
-     * @param \MemberPress\GroundLevel\Container\Container $container The container.
-     */
-    public function load(Container $container): void
-    {
-        $this->addHooks();
     }
 }

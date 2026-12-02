@@ -101,8 +101,8 @@ class MeprProactiveSupportRepository
 
         return $wpdb->get_row(
             $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT * FROM {$table} WHERE admin_email = %s AND trigger_type = %s ORDER BY id DESC LIMIT 1",
+                'SELECT * FROM %i WHERE admin_email = %s AND trigger_type = %s ORDER BY id DESC LIMIT 1',
+                $table,
                 sanitize_email($admin_email),
                 sanitize_key($trigger)
             )
@@ -123,8 +123,8 @@ class MeprProactiveSupportRepository
 
         return $wpdb->get_row(
             $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT * FROM {$table} WHERE id = %d",
+                'SELECT * FROM %i WHERE id = %d',
+                $table,
                 $id
             )
         );
@@ -144,8 +144,8 @@ class MeprProactiveSupportRepository
 
         return (int) $wpdb->get_var(
             $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT COUNT(*) FROM {$table} WHERE admin_email = %s AND status = %s",
+                'SELECT COUNT(*) FROM %i WHERE admin_email = %s AND status = %s',
+                $table,
                 sanitize_email($admin_email),
                 'sent'
             )
@@ -166,8 +166,8 @@ class MeprProactiveSupportRepository
 
         $value = $wpdb->get_var(
             $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT MAX(email_sent_at) FROM {$table} WHERE admin_email = %s AND email_sent_at IS NOT NULL",
+                'SELECT MAX(email_sent_at) FROM %i WHERE admin_email = %s AND email_sent_at IS NOT NULL',
+                $table,
                 sanitize_email($admin_email)
             )
         );
@@ -197,8 +197,8 @@ class MeprProactiveSupportRepository
 
         return $wpdb->get_results(
             $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT * FROM {$table} ORDER BY id DESC LIMIT %d",
+                'SELECT * FROM %i ORDER BY id DESC LIMIT %d',
+                $table,
                 $limit
             )
         );
@@ -222,8 +222,8 @@ class MeprProactiveSupportRepository
 
         return $wpdb->get_results(
             $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT * FROM {$table} WHERE status IN (%s,%s) ORDER BY created_at DESC LIMIT %d",
+                'SELECT * FROM %i WHERE status IN (%s,%s) ORDER BY created_at DESC LIMIT %d',
+                $table,
                 'pending',
                 'sent',
                 $limit
@@ -256,30 +256,24 @@ class MeprProactiveSupportRepository
             $limit = 50;
         }
 
-        $clauses = [];
-
-        if (!empty($args['trigger'])) {
-            $clauses[] = $wpdb->prepare('trigger_type = %s', sanitize_key($args['trigger']));
-        }
-
-        if (!empty($args['status'])) {
-            $clauses[] = $wpdb->prepare('status = %s', sanitize_key($args['status']));
-        }
-
-        if (!empty($args['email_like'])) {
-            $like      = '%' . $wpdb->esc_like($args['email_like']) . '%';
-            $clauses[] = $wpdb->prepare('admin_email LIKE %s', $like);
-        }
-
-        $where_sql = '';
-        if (!empty($clauses)) {
-            $where_sql = 'WHERE ' . implode(' AND ', $clauses);
-        }
+        $trigger = empty($args['trigger']) ? '' : sanitize_key($args['trigger']);
+        $status  = empty($args['status']) ? '' : sanitize_key($args['status']);
+        $email   = empty($args['email_like']) ? '' : '%' . $wpdb->esc_like($args['email_like']) . '%';
 
         return $wpdb->get_results(
             $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT * FROM {$table} {$where_sql} ORDER BY id DESC LIMIT %d",
+                'SELECT * FROM %i
+                  WHERE (%d = 0 OR trigger_type = %s)
+                    AND (%d = 0 OR status = %s)
+                    AND (%d = 0 OR admin_email LIKE %s)
+                  ORDER BY id DESC LIMIT %d',
+                $table,
+                empty($args['trigger']) ? 0 : 1,
+                $trigger,
+                empty($args['status']) ? 0 : 1,
+                $status,
+                empty($args['email_like']) ? 0 : 1,
+                $email,
                 $limit
             )
         );

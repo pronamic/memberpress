@@ -1,6 +1,6 @@
 <?php
 defined('ABSPATH') || exit;
-$hide_refresh_button = ! isset($_GET['display-keys']) && ! isset($_COOKIE['mepr_stripe_display_keys']) && ! defined('MEPR_DISABLE_STRIPE_CONNECT');
+$hide_refresh_button = ! isset($_GET['display-keys']) && ! isset($_COOKIE['mepr_stripe_display_keys']) && ! defined('MEPR_DISABLE_STRIPE_CONNECT'); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display flag.
 ?>
 
 <?php if (MeprStripeGateway::stripe_connect_status($id) === 'connected') : ?>

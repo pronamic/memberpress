@@ -84,17 +84,17 @@ class MeprPostSetupChecklistCtrl extends MeprBaseCtrl
         wp_enqueue_script(
             'mepr-post-setup-checklist',
             MEPR_JS_URL . '/admin_post_setup_checklist.js',
-            [],
+            ['updates'],
             MEPR_VERSION,
             true
         );
 
         wp_localize_script('mepr-post-setup-checklist', 'MeprPostSetupChecklist', [
-            'ajax_url'     => admin_url('admin-ajax.php'),
-            'nonce'        => wp_create_nonce('mepr_post_setup_checklist'),
-            'addons_nonce' => wp_create_nonce('mepr_addons'),
-            'is_minimized' => MeprPostSetupChecklistHelper::is_minimized(),
-            'i18n'         => [
+            'ajax_url'                     => admin_url('admin-ajax.php'),
+            'nonce'                        => wp_create_nonce('mepr_post_setup_checklist'),
+            'affiliate_install_flag_nonce' => wp_create_nonce('mepr_set_affiliate_install_flag'),
+            'is_minimized'                 => MeprPostSetupChecklistHelper::is_minimized(),
+            'i18n'                         => [
                 'confirm'     => __('Are you sure you want to dismiss the setup checklist? You can always access setup options from the Settings menu.', 'memberpress'),
                 'skip'        => __('Skip', 'memberpress'),
                 'skipping'    => __('Skipping...', 'memberpress'),

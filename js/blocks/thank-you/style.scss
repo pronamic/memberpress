@@ -1,0 +1,30 @@
+.wp-block-memberpress-thank-you {
+    // Your custom width styling here
+    position: relative;
+
+    & > * {
+        max-width: 1000px;
+        margin-left: auto ;
+        margin-right: auto;
+        padding-top: var(--wp--preset--spacing--50);
+        padding-bottom: var(--wp--preset--spacing--50);
+    }
+}
+
+.wp-block-memberpress-thank-you-order-value{
+    text-align: center;
+}
+
+.wp-block-memberpress-thank-you-failure {
+    text-align: center;
+}
+
+.wp-block-memberpress-thank-you-icon{
+    svg{
+        width: 64px;
+        height: 64px;
+        margin: 0 auto;
+        display: block;
+        color: var(--wp--preset--color--readylaunch-primary, #06429e);
+    }
+}

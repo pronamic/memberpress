@@ -24,7 +24,7 @@ class MeprUserSubRenewsReminderEmail extends MeprBaseReminderEmail
             __('** Your %1$s', 'memberpress'),
             '{$reminder_description}'
         );
-        $body    = $this->body_partial();
+        $body = $this->body_partial();
 
         $this->defaults  = compact('enabled', 'subject', 'body', 'use_template');
         $this->variables = array_unique(

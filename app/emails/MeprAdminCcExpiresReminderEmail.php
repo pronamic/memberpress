@@ -28,7 +28,7 @@ class MeprAdminCcExpiresReminderEmail extends MeprBaseReminderEmail
             '{$reminder_name}',
             '{$username}'
         );
-        $body    = $this->body_partial();
+        $body = $this->body_partial();
 
         $this->defaults  = compact('enabled', 'subject', 'body', 'use_template');
         $this->variables = array_unique(

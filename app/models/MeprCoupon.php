@@ -11,231 +11,245 @@ class MeprCoupon extends MeprCptModel
      *
      * @var string
      */
-    public static $use_on_upgrades_downgrades_str     = '_mepr_coupons_use_on_upgrades_downgrades';
+    public static $use_on_upgrades_downgrades_str = '_mepr_coupons_use_on_upgrades_downgrades';
 
     /**
      * Meta key for storing whether the coupon can be used on upgrades and downgrades if already used in the same group.
      *
      * @var string
      */
-    public static $use_on_ud_if_already_used_str      = '_mepr_coupons_use_on_ud_if_already_used';
+    public static $use_on_ud_if_already_used_str = '_mepr_coupons_use_on_ud_if_already_used';
 
     /**
      * Meta key for storing the specific other coupons that will allow the coupon to be used.
      *
      * @var string
      */
-    public static $use_if_specific_coupons_str        = '_mepr_coupons_use_if_specific_coupons';
+    public static $use_if_specific_coupons_str = '_mepr_coupons_use_if_specific_coupons';
 
     /**
      * Meta key for storing whether the coupon can be used if other coupons were used.
      *
      * @var string
      */
-    public static $use_if_other_coupon_used_str       = '_mepr_coupons_use_if_other_coupon_used';
+    public static $use_if_other_coupon_used_str = '_mepr_coupons_use_if_other_coupon_used';
 
     /**
      * Meta key for storing whether the coupon has a start date.
      *
      * @var string
      */
-    public static $should_start_str                   = '_mepr_coupons_should_start';
+    public static $should_start_str = '_mepr_coupons_should_start';
 
     /**
      * Meta key for storing whether the coupon has an expiry date.
      *
      * @var string
      */
-    public static $should_expire_str                  = '_mepr_coupons_should_expire';
+    public static $should_expire_str = '_mepr_coupons_should_expire';
 
     /**
      * Meta key for storing the coupon start date timestamp.
      *
      * @var string
      */
-    public static $starts_on_str                      = '_mepr_coupons_starts_on';
+    public static $starts_on_str = '_mepr_coupons_starts_on';
 
     /**
      * Meta key for storing the coupon expiry date timestamp.
      *
      * @var string
      */
-    public static $expires_on_str                     = '_mepr_coupons_expires_on';
+    public static $expires_on_str = '_mepr_coupons_expires_on';
 
     /**
      * Meta key for storing the coupon usage count.
      *
      * @var string
      */
-    public static $usage_count_str                    = '_mepr_coupons_usage_count';
+    public static $usage_count_str = '_mepr_coupons_usage_count';
 
     /**
      * Meta key for storing the maximum usage amount for the coupon.
      *
      * @var string
      */
-    public static $usage_amount_str                   = '_mepr_coupons_usage_amount';
+    public static $usage_amount_str = '_mepr_coupons_usage_amount';
+
+    /**
+     * Meta key for the per-cart cap on discounted units (0 = all). Cart-only (#3647).
+     *
+     * @var string
+     */
+    public static $limit_usage_to_x_items_str = '_mepr_coupons_limit_usage_to_x_items';
+
+    /**
+     * Meta key for which items win a capped discount: lowest|highest value first. Cart-only (#3647).
+     *
+     * @var string
+     */
+    public static $multi_item_discount_order_str = '_mepr_coupons_multi_item_discount_order';
 
     /**
      * Meta key for storing the coupon discount type.
      *
      * @var string
      */
-    public static $discount_type_str                  = '_mepr_coupons_discount_type';
+    public static $discount_type_str = '_mepr_coupons_discount_type';
 
     /**
      * Meta key for storing the coupon discount mode.
      *
      * @var string
      */
-    public static $discount_mode_str                  = '_mepr_coupons_discount_mode';
+    public static $discount_mode_str = '_mepr_coupons_discount_mode';
 
     /**
      * Meta key for storing the coupon discount amount.
      *
      * @var string
      */
-    public static $discount_amount_str                = '_mepr_coupons_discount_amount';
+    public static $discount_amount_str = '_mepr_coupons_discount_amount';
 
     /**
      * Meta key for storing the products the coupon is valid.
      *
      * @var string
      */
-    public static $valid_products_str                 = '_mepr_coupons_valid_products';
+    public static $valid_products_str = '_mepr_coupons_valid_products';
 
     /**
      * Meta key for storing the trial period days for the coupon.
      *
      * @var string
      */
-    public static $trial_days_str                     = '_mepr_coupons_trial_days';
+    public static $trial_days_str = '_mepr_coupons_trial_days';
 
     /**
      * Meta key for storing the trial amount for the coupon.
      *
      * @var string
      */
-    public static $trial_amount_str                   = '_mepr_coupons_trial_amount';
+    public static $trial_amount_str = '_mepr_coupons_trial_amount';
 
     /**
      * Meta key for storing the last run time of coupon expiration check.
      *
      * @var string
      */
-    public static $last_run_str                       = 'mepr_coupons_expire_last_run';
+    public static $last_run_str = 'mepr_coupons_expire_last_run';
 
     /**
      * Meta key for the coupon nonce.
      *
      * @var string
      */
-    public static $nonce_str                          = 'mepr_coupons_nonce';
+    public static $nonce_str = 'mepr_coupons_nonce';
 
     /**
      * Meta key for storing the start month of the coupon.
      *
      * @var string
      */
-    public static $starts_on_month_str                = 'mepr_coupons_start_month';
+    public static $starts_on_month_str = 'mepr_coupons_start_month';
 
     /**
      * Meta key for storing the start day of the coupon.
      *
      * @var string
      */
-    public static $starts_on_day_str                  = 'mepr_coupons_start_day';
+    public static $starts_on_day_str = 'mepr_coupons_start_day';
 
     /**
      * Meta key for storing the start year of the coupon.
      *
      * @var string
      */
-    public static $starts_on_year_str                 = 'mepr_coupons_start_year';
+    public static $starts_on_year_str = 'mepr_coupons_start_year';
 
     /**
      * Meta key for storing the start hour of the coupon.
      *
      * @var string
      */
-    public static $starts_on_hour_str                 = 'mepr_coupons_start_hour';
+    public static $starts_on_hour_str = 'mepr_coupons_start_hour';
 
     /**
      * Meta key for storing the start minute of the coupon.
      *
      * @var string
      */
-    public static $starts_on_minute_str               = 'mepr_coupons_start_minute';
+    public static $starts_on_minute_str = 'mepr_coupons_start_minute';
 
     /**
      * Meta key for storing the expiry month of the coupon.
      *
      * @var string
      */
-    public static $expires_on_month_str               = 'mepr_coupons_ex_month';
+    public static $expires_on_month_str = 'mepr_coupons_ex_month';
 
     /**
      * Meta key for storing the expiry day of the coupon.
      *
      * @var string
      */
-    public static $expires_on_day_str                 = 'mepr_coupons_ex_day';
+    public static $expires_on_day_str = 'mepr_coupons_ex_day';
 
     /**
      * Meta key for storing the expiry year of the coupon.
      *
      * @var string
      */
-    public static $expires_on_year_str                = 'mepr_coupons_ex_year';
+    public static $expires_on_year_str = 'mepr_coupons_ex_year';
 
     /**
      * Meta key for storing the expiry hour of the coupon.
      *
      * @var string
      */
-    public static $expires_on_hour_str                = 'mepr_coupons_ex_hour';
+    public static $expires_on_hour_str = 'mepr_coupons_ex_hour';
 
     /**
      * Meta key for storing the expiry minute of the coupon.
      *
      * @var string
      */
-    public static $expires_on_minute_str              = 'mepr_coupons_ex_minute';
+    public static $expires_on_minute_str = 'mepr_coupons_ex_minute';
 
     /**
      * Meta key for storing the expiry timezone of the coupon.
      *
      * @var string
      */
-    public static $expires_on_timezone_str            = '_mepr_coupons_expire_timezone';
+    public static $expires_on_timezone_str = '_mepr_coupons_expire_timezone';
 
     /**
      * Meta key for storing the start timezone of the coupon.
      *
      * @var string
      */
-    public static $start_on_timezone_str              = '_mepr_coupons_start_timezone';
+    public static $start_on_timezone_str = '_mepr_coupons_start_timezone';
 
     /**
      * Meta key for storing the first payment discount type.
      *
      * @var string
      */
-    public static $first_payment_discount_type_str    = '_mepr_coupons_first_payment_discount_type';
+    public static $first_payment_discount_type_str = '_mepr_coupons_first_payment_discount_type';
 
     /**
      * Meta key for storing the first payment discount amount.
      *
      * @var string
      */
-    public static $first_payment_discount_amount_str  = '_mepr_coupons_first_payment_discount_amount';
+    public static $first_payment_discount_amount_str = '_mepr_coupons_first_payment_discount_amount';
 
     /**
      * Meta key for storing the per-user usage count limit.
      *
      * @var string
      */
-    public static $usage_per_user_count_str           = '_mepr_coupons_usage_per_user_count';
+    public static $usage_per_user_count_str = '_mepr_coupons_usage_per_user_count';
 
     /**
      * Meta key for storing the per-user usage count timeframe.
@@ -249,14 +263,14 @@ class MeprCoupon extends MeprCptModel
      *
      * @var string
      */
-    public static $is_membership_specific_str         = '_mepr_coupons_is_membership_specific';
+    public static $is_membership_specific_str = '_mepr_coupons_is_membership_specific';
 
     /**
      * Meta key for storing the membership specific discounts.
      *
      * @var string
      */
-    public static $membership_specific_str            = '_mepr_coupons_membership_specific';
+    public static $membership_specific_str = '_mepr_coupons_membership_specific';
 
     /**
      * Custom post type name for coupons.
@@ -287,13 +301,20 @@ class MeprCoupon extends MeprCptModel
     private static $cached_queries = [];
 
     /**
+     * Per-request code-lookup memo for get_one_from_code().
+     *
+     * @var array
+     */
+    private static $code_cache = [];
+
+    /**
      * Constructor for the MeprCoupon class.
      *
      * @param mixed $obj Optional. The object to initialize the coupon with.
      */
     public function __construct($obj = null)
     {
-        $this->discount_types  = ['percent', 'dollar'];
+        $this->discount_types                     = ['percent', 'dollar'];
         $this->usage_on_upgrades_downgrades_types = array_keys(MeprCouponsHelper::get_usage_on_upgrades_downgrades_types());
         $this->usage_if_other_coupon_used_types   = array_keys(MeprCouponsHelper::get_usage_if_other_coupon_used_types());
 
@@ -312,6 +333,8 @@ class MeprCoupon extends MeprCptModel
                 'expires_on'                     => null,
                 'usage_count'                    => 0,
                 'usage_amount'                   => 0,
+                'limit_usage_to_x_items'         => 0,
+                'multi_item_discount_order'      => 'lowest',
                 'discount_type'                  => 'percent',
                 'discount_amount'                => 0.00,
                 'first_payment_discount_type'    => 'percent',
@@ -376,6 +399,8 @@ class MeprCoupon extends MeprCptModel
 
         $this->validate_is_numeric($this->usage_per_user_count, 0, null, 'usage_per_user_count');
         $this->validate_is_in_array($this->usage_per_user_count_timeframe, array_keys($this->timeframe_types), 'usage_per_user_count_timeframe');
+        $this->validate_is_numeric($this->limit_usage_to_x_items, 0, null, 'limit_usage_to_x_items');
+        $this->validate_is_in_array($this->multi_item_discount_order, ['lowest', 'highest'], 'multi_item_discount_order');
     }
 
     /**
@@ -445,11 +470,23 @@ class MeprCoupon extends MeprCptModel
     {
         global $wpdb;
 
+        if (empty($code)) {
+            return false;
+        }
+
+        // Per-request memo: the same code is resolved many times during a
+        // single checkout recalc and post_title is not indexed in wp_posts.
+        $cache_key = (int) (bool) $ignore_status . '|' . $code;
+        if (array_key_exists($cache_key, self::$code_cache)) {
+            return self::$code_cache[$cache_key];
+        }
+
         if ($ignore_status) {
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             $id = $wpdb->get_var(
                 $wpdb->prepare(
-                    "SELECT ID FROM {$wpdb->posts} WHERE post_title = %s AND post_type = %s",
+                    'SELECT ID FROM %i WHERE post_title = %s AND post_type = %s',
+                    $wpdb->posts,
                     $code,
                     self::$cpt
                 )
@@ -458,18 +495,28 @@ class MeprCoupon extends MeprCptModel
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             $id = $wpdb->get_var(
                 $wpdb->prepare(
-                    "SELECT ID FROM {$wpdb->posts} WHERE post_title = %s AND post_type = %s AND post_status = 'publish'",
+                    "SELECT ID FROM %i WHERE post_title = %s AND post_type = %s AND post_status = 'publish'",
+                    $wpdb->posts,
                     $code,
                     self::$cpt
                 )
             );
         }
 
-        if (!$id) {
-            return false;
-        } else {
-            return new MeprCoupon($id);
-        }
+        $coupon = $id ? new MeprCoupon($id) : false;
+
+        self::$code_cache[$cache_key] = $coupon;
+        return $coupon;
+    }
+
+    /**
+     * Clear the code-lookup memo (tests roll the DB back under it).
+     *
+     * @return void
+     */
+    public static function reset_code_cache()
+    {
+        self::$code_cache = [];
     }
 
     /**
@@ -521,23 +568,30 @@ class MeprCoupon extends MeprCptModel
         global $wpdb;
         if (! isset(self::$cached_queries[$cache_key])) {
             self::$cached_queries[$cache_key] = (int) $wpdb->get_var($wpdb->prepare(
-                "
-                SELECT COUNT(DISTINCT(id)) FROM {$wpdb->mepr_transactions}
+                '
+                SELECT COUNT(DISTINCT(id)) FROM %i
                 WHERE user_id = %d
                 AND status in (%s, %s)
                 AND product_id IN (
-                    SELECT DISTINCT ID FROM {$wpdb->posts} JOIN {$wpdb->postmeta}
-                    ON {$wpdb->posts}.ID = {$wpdb->postmeta}.post_id AND {$wpdb->postmeta}.meta_key = %s
-                    WHERE {$wpdb->postmeta}.meta_value = %d
+                    SELECT DISTINCT ID FROM %i JOIN %i
+                    ON %i.ID = %i.post_id AND %i.meta_key = %s
+                    WHERE %i.meta_value = %d
                 )
                 AND coupon_id = %d
-                ",
+                ',
+                $wpdb->mepr_transactions,
                 $user_id,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
+                $wpdb->posts,
+                $wpdb->postmeta,
+                $wpdb->posts,
+                $wpdb->postmeta,
+                $wpdb->postmeta,
                 MeprProduct::$group_id_str,
+                $wpdb->postmeta,
                 $group_id,
-                $this->ID,
+                $this->ID
             ));
         }
 
@@ -568,6 +622,8 @@ class MeprCoupon extends MeprCptModel
             );
         }
 
+
+        $coupon_condition_sql = '';
 
         switch ($this->use_if_other_coupon_used) {
             // Results when negative constraints are applied, will be negated in the return statement.
@@ -619,22 +675,15 @@ class MeprCoupon extends MeprCptModel
 
         if (! isset(self::$cached_queries[$cache_key])) {
             global $wpdb;
-            $query_part = $wpdb->prepare(
-                "
-                SELECT id FROM {$wpdb->mepr_transactions}
-                WHERE user_id = %d
-                AND status in (%s, %s)
-                ",
-                $user_id,
-                MeprTransaction::$complete_str,
-                MeprTransaction::$confirmed_str,
-            );
-
             self::$cached_queries[$cache_key] = $wpdb->get_results(
-                sprintf(
-                    '%1$s%2$s;',
-                    $query_part, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Already prepared above.
-                    $coupon_condition_sql // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Already prepared above.
+                $wpdb->prepare(
+                    'SELECT id FROM %i WHERE user_id = %d AND status IN (%s, %s) ' .
+                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fragment holds literals and IDs already bound as integers.
+                    "{$coupon_condition_sql}",
+                    $wpdb->mepr_transactions,
+                    $user_id,
+                    MeprTransaction::$complete_str,
+                    MeprTransaction::$confirmed_str
                 )
             );
         }
@@ -925,7 +974,7 @@ class MeprCoupon extends MeprCptModel
      */
     public function maybe_apply_trial_override(&$obj)
     {
-        $product = $obj instanceof MeprSubscription ? $obj->product() : $obj;
+        $product       = $obj instanceof MeprSubscription ? $obj->product() : $obj;
         $discount_mode = $this->get_discount_mode($product);
 
         if ($this->get_discount_type($product) === 'percent' && (int) $this->get_discount_amount($product) === 100) {
@@ -965,39 +1014,46 @@ class MeprCoupon extends MeprCptModel
     public static function expire_old_coupons_and_cleanup_db()
     {
         global $wpdb;
-        $date     = time();
-        $last_run = get_option(self::$last_run_str, 0); // Prevents all this code from executing on every page load.
 
-        if (($date - $last_run) > 43200) { // Runs twice a day just to be sure.
-            update_option(self::$last_run_str, $date);
-            $coupons = self::get_all_active_coupons();
+        if (self::claim_cleanup_run(self::$last_run_str, MeprUtils::hours(12))) { // Runs twice a day just to be sure.
+            $date = time();
+            // Process expirable coupons in cursor-paginated batches to keep memory flat.
+            // Cursor (last seen ID) is stable even when mark_as_expired() trashes rows mid-pass.
+            $last_id    = 0;
+            $batch_size = 200;
+            do {
+                $batch = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+                    $wpdb->prepare(
+                        "SELECT p.ID FROM %i p
+                         INNER JOIN %i pm ON pm.post_id = p.ID AND pm.meta_key = %s AND pm.meta_value = '1'
+                         WHERE p.post_type = %s AND p.post_status = 'publish' AND p.ID > %d
+                         ORDER BY p.ID ASC
+                         LIMIT %d",
+                        $wpdb->posts,
+                        $wpdb->postmeta,
+                        self::$should_expire_str,
+                        self::$cpt,
+                        $last_id,
+                        $batch_size
+                    )
+                );
 
-            if (!empty($coupons)) {
-                foreach ($coupons as $coupon) {
+                foreach ($batch as $coupon_id) {
+                    $coupon    = new MeprCoupon((int) $coupon_id);
                     $expire_on = MeprCouponsHelper::convert_timestamp_to_tz($coupon->expires_on, $coupon->expires_on_timezone);
                     if ($coupon->should_expire && $date > $expire_on) {
                         $coupon->mark_as_expired();
                     }
+                    unset($coupon);
                 }
-            }
+
+                if (!empty($batch)) {
+                    $last_id = (int) end($batch);
+                }
+            } while (count($batch) === $batch_size);
 
             // While we're in here we should consider deleting auto-draft coupons, waste of db space.
-            $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-                $wpdb->prepare(
-                    "DELETE FROM {$wpdb->postmeta}
-                     WHERE post_id IN (SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_status = 'auto-draft')",
-                    self::$cpt
-                )
-            );
-
-            $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-                $wpdb->prepare(
-                    "DELETE FROM {$wpdb->posts}
-                     WHERE post_type = %s AND
-                           post_status = 'auto-draft'",
-                    self::$cpt
-                )
-            );
+            self::delete_auto_drafts();
         }
     }
 
@@ -1024,12 +1080,14 @@ class MeprCoupon extends MeprCptModel
     public function update_usage_count()
     {
         global $wpdb;
-        $tcount  = 0;
+        $tcount = 0;
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $sqcount = $wpdb->get_var(
             $wpdb->prepare(
-                "SELECT COUNT(DISTINCT subscription_id) FROM {$wpdb->mepr_transactions} WHERE coupon_id = %d AND subscription_id > 0 AND txn_type IN (%s,%s) AND status NOT IN (%s, %s);",
+                'SELECT COUNT(DISTINCT subscription_id) FROM %i WHERE coupon_id = %d AND subscription_id > 0 AND ' .
+                'txn_type IN (%s,%s) AND status NOT IN (%s, %s);',
+                $wpdb->mepr_transactions,
                 $this->ID,
                 MeprTransaction::$payment_str,
                 MeprTransaction::$subscription_confirmation_str,
@@ -1042,20 +1100,26 @@ class MeprCoupon extends MeprCptModel
             $tcount += $sqcount;
         }
 
-        // Query one-time payments next.
+        // Query one-time payments next — legacy rows count one use per transaction.
         $lqcount = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             $wpdb->prepare(
-                "SELECT COUNT(*) FROM {$wpdb->mepr_transactions} WHERE coupon_id = %d AND (subscription_id <= 0 OR subscription_id IS NULL) AND txn_type = %s AND status NOT IN (%s, %s)",
+                'SELECT COUNT(*) FROM %i WHERE coupon_id = %d AND (subscription_id <= 0 OR subscription_id IS ' .
+                'NULL) AND txn_type = %s AND status NOT IN (%s, %s) AND flow_type <> %s',
+                $wpdb->mepr_transactions,
                 $this->ID,
                 MeprTransaction::$payment_str,
                 MeprTransaction::$pending_str,
-                MeprTransaction::$failed_str
+                MeprTransaction::$failed_str,
+                MeprTransaction::$flow_type_cart_str
             )
         );
 
         if ($lqcount) {
             $tcount += $lqcount;
         }
+
+        // Cart one-time rows count one use per DISCOUNTED UNIT (#3647).
+        $tcount += $this->count_cart_discounted_units();
 
         // Update and store.
         $this->usage_count = $tcount;
@@ -1087,9 +1151,11 @@ class MeprCoupon extends MeprCptModel
         update_post_meta($this->ID, self::$trial_amount_str, $this->trial_amount);
         update_post_meta($this->ID, self::$first_payment_discount_type_str, $this->first_payment_discount_type);
         update_post_meta($this->ID, self::$first_payment_discount_amount_str, $this->first_payment_discount_amount);
-        update_post_meta($this->ID, self::$expires_on_timezone_str, $this->expire_timezone);
-        update_post_meta($this->ID, self::$start_on_timezone_str, $this->start_timezone);
+        update_post_meta($this->ID, self::$expires_on_timezone_str, $this->expires_on_timezone);
+        update_post_meta($this->ID, self::$start_on_timezone_str, $this->start_on_timezone);
         update_post_meta($this->ID, self::$usage_per_user_count_str, $this->usage_per_user_count);
+        update_post_meta($this->ID, self::$limit_usage_to_x_items_str, $this->limit_usage_to_x_items);
+        update_post_meta($this->ID, self::$multi_item_discount_order_str, $this->multi_item_discount_order);
         update_post_meta($this->ID, self::$usage_per_user_count_timeframe_str, $this->usage_per_user_count_timeframe);
         update_post_meta($this->ID, self::$is_membership_specific_str, $this->is_membership_specific);
         update_post_meta($this->ID, self::$membership_specific_str, $this->membership_specific);
@@ -1102,14 +1168,15 @@ class MeprCoupon extends MeprCptModel
      * @param  string           $discount_amount The coupon discount amount.
      * @param  boolean          $onetime         Whether the coupon is one-time use.
      * @param  MeprProduct|null $product         The product object.
+     * @param  string|null      $currency        ISO 4217 currency for amount_off (null = primary / legacy).
      * @return string|false The Stripe Coupon ID or false if not found.
      */
-    public function get_stripe_coupon_id($gateway_id, $discount_amount, $onetime, $product = null)
+    public function get_stripe_coupon_id($gateway_id, $discount_amount, $onetime, $product = null, $currency = null)
     {
-        $meta_key = sprintf('_mepr_stripe_coupon_id_%s_%s', $gateway_id, $this->terms_hash($discount_amount, $product));
+        $meta_key = sprintf('_mepr_stripe_coupon_id_%s_%s', $gateway_id, $this->terms_hash($discount_amount, $product, $currency));
 
         if ($onetime) {
-            $meta_key = sprintf('_mepr_stripe_onetime_coupon_id_%s_%s', $gateway_id, $this->terms_hash($discount_amount, $product));
+            $meta_key = sprintf('_mepr_stripe_onetime_coupon_id_%s_%s', $gateway_id, $this->terms_hash($discount_amount, $product, $currency));
         }
 
         return get_post_meta($this->ID, $meta_key, true);
@@ -1123,14 +1190,15 @@ class MeprCoupon extends MeprCptModel
      * @param  string           $coupon_id       The Stripe Coupon ID.
      * @param  boolean          $onetime         Whether the coupon is one-time use.
      * @param  MeprProduct|null $product         The product object.
+     * @param  string|null      $currency        ISO 4217 currency for amount_off (null = primary / legacy).
      * @return void
      */
-    public function set_stripe_coupon_id($gateway_id, $discount_amount, $coupon_id, $onetime, $product = null)
+    public function set_stripe_coupon_id($gateway_id, $discount_amount, $coupon_id, $onetime, $product = null, $currency = null)
     {
-        $meta_key = sprintf('_mepr_stripe_coupon_id_%s_%s', $gateway_id, $this->terms_hash($discount_amount, $product));
+        $meta_key = sprintf('_mepr_stripe_coupon_id_%s_%s', $gateway_id, $this->terms_hash($discount_amount, $product, $currency));
 
         if ($onetime) {
-            $meta_key = sprintf('_mepr_stripe_onetime_coupon_id_%s_%s', $gateway_id, $this->terms_hash($discount_amount, $product));
+            $meta_key = sprintf('_mepr_stripe_onetime_coupon_id_%s_%s', $gateway_id, $this->terms_hash($discount_amount, $product, $currency));
         }
 
         update_post_meta($this->ID, $meta_key, $coupon_id);
@@ -1143,9 +1211,10 @@ class MeprCoupon extends MeprCptModel
      *
      * @param  string           $discount_amount The coupon discount amount.
      * @param  MeprProduct|null $product         The product object.
+     * @param  string|null      $currency        ISO 4217 currency for amount_off (null = primary / legacy).
      * @return string
      */
-    private function terms_hash($discount_amount, $product = null)
+    private function terms_hash($discount_amount, $product = null, $currency = null)
     {
         $terms = [
             'type'   => $this->get_discount_type($product),
@@ -1154,7 +1223,8 @@ class MeprCoupon extends MeprCptModel
 
         if ($this->get_discount_type($product) !== 'percent') {
             $mepr_options      = MeprOptions::fetch();
-            $terms['currency'] = $mepr_options->currency_code;
+            // Null/empty keeps the legacy primary key; cart passes the plan currency.
+            $terms['currency'] = !empty($currency) ? strtoupper($currency) : $mepr_options->currency_code;
         }
 
         return md5(serialize($terms));
@@ -1175,7 +1245,8 @@ class MeprCoupon extends MeprCptModel
         global $wpdb;
 
         $meta_ids = $wpdb->get_col($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-            "SELECT meta_id FROM {$wpdb->postmeta} WHERE meta_key LIKE %s AND meta_value = %s",
+            'SELECT meta_id FROM %i WHERE meta_key LIKE %s AND meta_value = %s',
+            $wpdb->postmeta,
             $wpdb->esc_like('_mepr_stripe_coupon_id_' . $gateway_id) . '%',
             $coupon_id
         ));
@@ -1217,21 +1288,15 @@ class MeprCoupon extends MeprCptModel
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $subscription_query_count = $wpdb->get_var(
-            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
             $wpdb->prepare(
-                "
-                SELECT COUNT(id)
-                    FROM {$wpdb->mepr_subscriptions}
-                WHERE coupon_id = %d
-                    AND status <> %s
-                    AND user_id = %d
-                $date_query;
-                ",
+                'SELECT COUNT(id) FROM %i WHERE coupon_id = %d AND status <> %s AND user_id = %d ' .
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed fragment with an integer interval.
+                "{$date_query}",
+                $wpdb->mepr_subscriptions,
                 $this->ID,
                 MeprSubscription::$pending_str,
                 $user_id
             )
-            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         );
 
         if ($subscription_query_count) {
@@ -1241,31 +1306,79 @@ class MeprCoupon extends MeprCptModel
         // Query one-time payments next.
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $lifetime_query_count = $wpdb->get_var(
-            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
             $wpdb->prepare(
-                "
-                SELECT COUNT(*)
-                    FROM {$wpdb->mepr_transactions}
+                'SELECT COUNT(*) FROM %i
                 WHERE coupon_id = %d
                     AND (subscription_id <= 0 OR subscription_id IS NULL)
                     AND txn_type = %s
                     AND status NOT IN (%s, %s)
                     AND user_id = %d
-                $date_query;
-                ",
+                    AND flow_type <> %s ' .
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed fragment with an integer interval.
+                "{$date_query}",
+                $wpdb->mepr_transactions,
                 $this->ID,
                 MeprTransaction::$payment_str,
                 MeprTransaction::$pending_str,
                 MeprTransaction::$failed_str,
-                $user_id
+                $user_id,
+                MeprTransaction::$flow_type_cart_str
             )
-            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         );
 
         if ($lifetime_query_count) {
             $total_count += $lifetime_query_count;
         }
 
+        // Cart one-time rows count one use per DISCOUNTED UNIT (#3647), same rule as update_usage_count.
+        $total_count += $this->count_cart_discounted_units($user_id, $date_query);
+
         return MeprHooks::apply_filters('mepr_coupon_usage_per_user_count', $total_count, $user_id, $this);
+    }
+
+    /**
+     * Count cart-flow discounted units for this coupon (#3647) — the single counting site shared
+     * by update_usage_count() and get_user_coupon_usage(). One-time cart rows count one use per
+     * discounted unit via the _mepr_coupon_units txn meta (missing meta = 1, pre-cap rows).
+     *
+     * @param  integer|null $user_id    Optional. Restrict to one user's transactions.
+     * @param  string       $date_query Optional. Timeframe clause from get_date_query_from_time_frame().
+     * @return integer The discounted-unit count.
+     */
+    private function count_cart_discounted_units($user_id = null, $date_query = '')
+    {
+        global $wpdb;
+
+        $sql = "SELECT SUM(COALESCE(tm.meta_value, 1))
+                  FROM %i t
+             LEFT JOIN %i tm
+                    ON tm.transaction_id = t.id AND tm.meta_key = '_mepr_coupon_units'
+                 WHERE t.coupon_id = %d
+                   AND (t.subscription_id <= 0 OR t.subscription_id IS NULL)
+                   AND t.txn_type = %s
+                   AND t.status NOT IN (%s, %s)
+                   AND t.flow_type = %s";
+
+        $values = [
+            $wpdb->mepr_transactions,
+            $wpdb->mepr_transaction_meta,
+            $this->ID,
+            MeprTransaction::$payment_str,
+            MeprTransaction::$pending_str,
+            MeprTransaction::$failed_str,
+            MeprTransaction::$flow_type_cart_str,
+        ];
+
+        if (!empty($user_id)) {
+            $sql     .= ' AND t.user_id = %d';
+            $values[] = (int) $user_id;
+        }
+
+        if (!empty($date_query)) {
+            $sql .= ' ' . str_replace('created_at', 't.created_at', $date_query);
+        }
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $sql holds literals, %i table placeholders and a fixed date fragment; values are bound.
+        return (int) $wpdb->get_var($wpdb->prepare($sql, $values));
     }
 }

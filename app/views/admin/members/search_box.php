@@ -3,7 +3,7 @@
   <label><?php esc_html_e('Filter by', 'memberpress'); ?></label>
 
   <select class="mepr_filter_field" id="membership">
-    <option value="all" <?php selected($membership, false); ?>><?php esc_html_e('All Memberships', 'memberpress'); ?></option>
+    <option value="all" <?php selected($membership, false); ?>><?php esc_html_e('All Products', 'memberpress'); ?></option>
     <?php foreach ($prds as $p) : ?>
       <option value="<?php echo esc_attr($p->ID); ?>" <?php selected($p->ID, $membership); ?>><?php echo esc_html($p->post_title); ?></option>
     <?php endforeach; ?>
@@ -21,7 +21,7 @@
   <input type="submit" id="mepr_search_filter" class="button" value="<?php esc_attr_e('Go', 'memberpress'); ?>" />
 
   <?php
-    if (isset($_REQUEST['status']) || isset($_REQUEST['membership'])) {
+    if (MeprAppCtrl::get_param('status', null) !== null || MeprAppCtrl::get_param('membership', null) !== null) {
         $uri = esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'] ?? ''));
         $uri = preg_replace('/[\?&]status=[^&]*/', '', $uri);
         $uri = preg_replace('/[\?&]membership=[^&]*/', '', $uri);

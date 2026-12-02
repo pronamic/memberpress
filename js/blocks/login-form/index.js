@@ -8,6 +8,7 @@ import Edit from './edit';
 import './editor.scss';
 
 registerBlockType("memberpress/login-form", {
+  apiVersion: 3,
   title: __("Login Form", "memberpress"),
   icon: "admin-network", // https://developer.wordpress.org/resource/dashicons/
   category: "memberpress",

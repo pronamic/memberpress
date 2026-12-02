@@ -93,7 +93,8 @@ var MeprOnboarding = (function($) {
         }
       });
 
-      $('#mepr-wizard-activate-license-key').on('click', onboarding.activate_license_key);
+      $('#mepr-activate-license-key, #mepr-deactivate-license-key')
+        .closest('form').on('submit', onboarding.on_license_submit);
 
       $('.mepr-wizard-feature').on('click', function () {
         onboarding.toggle_feature($(this));
@@ -229,12 +230,6 @@ var MeprOnboarding = (function($) {
       });
 
       $(document.body).on('click', '#mepr-wizard-payment-gateway-delete', onboarding.remove_payment_method);
-
-      $(document.body).on('click', '#mepr-deactivate-license-key', onboarding.deactivate_license);
-
-      if( MeprOnboardingL10n.step == 1 ){
-          $('#mepr-wizard-license-wrapper').removeClass('mepr-hidden');
-      }
 
       if( MeprOnboardingL10n.step == 4 ){
         if( MeprOnboardingL10n.membership_id > 0 ){
@@ -992,8 +987,8 @@ var MeprOnboarding = (function($) {
         url: MeprOnboardingL10n.ajax_url,
         dataType: 'json',
         data: {
-          action: 'mepr_onboarding_install_correct_edition',
-          _ajax_nonce: MeprOnboardingL10n.install_correct_edition,
+          action: 'mepr_install_license_edition',
+          _ajax_nonce: MeprOnboardingL10n.install_license_edition_nonce,
         }
       })
       .done(function (response) {
@@ -1322,61 +1317,6 @@ var MeprOnboarding = (function($) {
       });
     },
 
-    add_paypal_payment_method: function(auth_code, shared_id) {
-      if(working){
-        return;
-      }
-
-      working = true;
-
-      var $button = $('#mepr-wizard-add-paypal'),
-        button_html = $button.html(),
-        button_width = $button.width(),
-        data = {
-          sandbox: $button.data('sandbox') === true,
-          auth_code: auth_code,
-          shared_id: shared_id,
-          gateway_id: $button.data('gateway-id')
-        };
-
-      $button.width(button_width).html('<i class="mp-icon mp-icon-spinner animate-spin"></i>');
-
-      $.ajax({
-        method: 'POST',
-        url: MeprOnboardingL10n.ajax_url,
-        dataType: 'json',
-        data: {
-          action: 'mepr_onboarding_add_paypal_payment_method',
-          _ajax_nonce: MeprOnboardingL10n.add_payment_method_nonce,
-          data: JSON.stringify(data)
-        }
-      })
-      .done(function (response) {
-        if(response && typeof response.success === 'boolean') {
-          if(response.success) {
-            $('#mepr-wizard-payments').hide();
-            $('#mepr-wizard-payment-selected').html(response.data);
-            $('#mepr-wizard-payments-skip').add($('#mepr-wizard-payments-skip-empty')).hide();
-            $('#mepr-wizard-payments-continue').show();
-          }
-          else {
-            console.log(response.data);
-            alert('Request failed');
-          }
-        }
-        else {
-          alert('Request failed');
-        }
-      })
-      .fail(function () {
-        alert('Request failed');
-      })
-      .always(function () {
-        $button.html(button_html).width('auto');
-        working = false;
-      });
-    },
-
     add_authorize_payment_method: function (automatic) {
       if(!automatic) {
         if(working) {
@@ -1615,106 +1555,23 @@ var MeprOnboarding = (function($) {
       });
     },
 
-    activate_license_key: function () {
-      var $button = $(this),
-        button_width = $button.width(),
-        button_html = $button.html(),
-        key = $('#mepr-wizard-license-key').val();
+    on_license_submit: function (e) {
+      if (working) {
+        e.preventDefault();
+        return;
+      }
 
-      if (working || !key) {
+      var $button = $(this).find('button[type="submit"]');
+
+      if ($button.attr('id') === 'mepr-deactivate-license-key' && !confirm(MeprOnboardingL10n.deactivate_confirm)) {
+        e.preventDefault();
         return;
       }
 
       working = true;
-      $button.width(button_width).html('<i class="mp-icon mp-icon-spinner animate-spin"></i>');
-      $('#mepr-wizard-activate-license-container').find('> .notice').remove();
-
-      $.ajax({
-        url: MeprOnboardingL10n.ajax_url,
-        method: 'POST',
-        dataType: 'json',
-        data: {
-          action: 'mepr_activate_license',
-          _ajax_nonce: MeprOnboardingL10n.activate_license_nonce,
-          key: key,
-          onboarding: 1
-        }
-      })
-      .done(function (response) {
-        if (!response || typeof response != 'object' || typeof response.success != 'boolean') {
-          onboarding.activate_license_error('Request failed');
-        } else if (!response.success) {
-          onboarding.activate_license_error(response.data);
-        } else if (response.data === true) {
-          window.location.reload();
-        } else {
-          $('#mepr-wizard-activate-license-container').html(response.data);
-          $('.mepr-wizard-nav-step-1').removeClass('mepr-hidden');
-        }
-      })
-      .fail(function () {
-        onboarding.activate_license_error('Request failed');
-      })
-      .always(function () {
-        working = false;
-        $button.html(button_html).width('auto');
-      });
-    },
-
-    activate_license_error: function (message) {
-      $('#mepr-wizard-activate-license-container').prepend(
-        $('<div class="notice notice-error">').append(
-          $('<p>').html(message)
-        )
-      );
-    },
-
-    deactivate_license: function () {
-      var $button = $(this),
-        button_width = $button.width(),
-        button_html = $button.html();
-
-      if (working || !confirm(MeprOnboardingL10n.deactivate_confirm)) {
-        return;
-      }
-
-      working = true;
-      $button.width(button_width).html('<i class="mp-icon mp-icon-spinner animate-spin"></i>');
-      $('#mepr-license-container').find('> .notice').remove();
-
-      $.ajax({
-        url: MeprOnboardingL10n.ajax_url,
-        method: 'POST',
-        dataType: 'json',
-        data: {
-          action: 'mepr_deactivate_license',
-          _ajax_nonce: MeprOnboardingL10n.deactivate_license_nonce
-        }
-      })
-      .done(function (response) {
-        if (!response || typeof response != 'object' || typeof response.success != 'boolean') {
-          onboarding.deactivate_license_error('Request failed');
-        } else if (!response.success) {
-          onboarding.deactivate_license_error(response.data);
-        } else {
-          window.location.reload();
-        }
-      })
-      .fail(function () {
-        onboarding.deactivate_license_error('Request failed');
-      })
-      .always(function () {
-        working = false;
-        $button.html(button_html).width('auto');
-      });
-    },
-
-    deactivate_license_error: function (message) {
-      $('#mepr-license-container').prepend(
-        $('<div class="notice notice-error">').append(
-          $('<p>').html(message)
-        )
-      );
+      $button.width($button.width()).html('<i class="mp-icon mp-icon-spinner animate-spin"></i>');
+      $('#mepr-license-container .notice').remove();
+      $('#mepr-wizard-activate-license-container .notice').remove();
     },
 
     enable_stripe_tax: function () {
@@ -1815,7 +1672,3 @@ var MeprOnboarding = (function($) {
 
   return onboarding;
 })(jQuery);
-
-function MeprOnboardingPayPalComplete(auth_code, shared_id) {
-  MeprOnboarding.add_paypal_payment_method(auth_code, shared_id);
-}

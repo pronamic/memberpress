@@ -4,12 +4,46 @@ if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
+use MemberPress\GroundLevel\Mothership\Api\Request;
 use MemberPress\GroundLevel\Support\Time;
 
 class MeprUtils
 {
     public const ADDON_COURSES        = 'courses';
     public const ADDON_COURSE_QUIZZES = 'course-quizzes';
+    public const ADDON_COACHKIT       = 'coachkit';
+    public const ADDON_MEMBERSHIP_MCP = 'membership-mcp';
+
+    /**
+     * Gets the shared configuration for international telephone inputs.
+     *
+     * @return array<string, mixed> The telephone input configuration.
+     */
+    public static function get_phone_input_config(): array
+    {
+        return [
+            'defaultCountry'  => strtolower((string) get_option('mepr_biz_country', '')),
+            'onlyCountries'   => '',
+            'i18n'            => [
+                'countryChangedTo' => __('Country changed to', 'memberpress'),
+                'countryCode'      => __('country code', 'memberpress'),
+                'phoneNumberInput' => __('Phone number input', 'memberpress'),
+                'noSearchResults'  => __('No results found', 'memberpress'),
+                'oneSearchResult'  => __('1 result found', 'memberpress'),
+                // Translators: %s: number of search results.
+                'searchResults'    => __('%s results found', 'memberpress'),
+            ],
+            'uiTranslations' => [
+                // Translators: ${countryName}: localized country name; ${dialCode}: country calling code.
+                'selectedCountryAriaLabel' => __('Change country for phone number, currently selected ${countryName} (${dialCode})', 'memberpress'),
+                'noCountrySelected'         => __('Select country for phone number', 'memberpress'),
+                'countryListAriaLabel'      => __('List of countries', 'memberpress'),
+                'searchPlaceholder'         => __('Search', 'memberpress'),
+                'clearSearchAriaLabel'      => __('Clear search', 'memberpress'),
+                'searchEmptyState'          => __('No results found', 'memberpress'),
+            ],
+        ];
+    }
 
     /**
      * Get the user ID by email.
@@ -39,7 +73,7 @@ class MeprUtils
     public static function format_stripe_currency($amount)
     {
         // Handle zero decimal currencies in Stripe.
-        $amount = (MeprStripeGateway::is_zero_decimal_currency())
+        $amount = (MeprStripeGateway::is_zero_decimal_currency(MeprOptions::fetch()->currency_code))
             ? MeprUtils::format_float($amount, 0)
             : MeprUtils::format_float(($amount * 100), 0);
 
@@ -308,7 +342,6 @@ class MeprUtils
      */
     public static function current_user_can($role)
     {
-        self::include_pluggables('wp_get_current_user');
         return current_user_can($role);
     }
 
@@ -358,6 +391,61 @@ class MeprUtils
     public static function weeks($n = 1)
     {
         return $n * self::days(7);
+    }
+
+    /**
+     * Raise the PHP execution time limit to a finite number of seconds.
+     *
+     * The limit restarts from the moment of the call, so call this only inside the routine that
+     * needs the extra time. A value below one second is replaced with one minute, so the limit is
+     * never lifted entirely. Nothing happens when set_time_limit() is unavailable.
+     *
+     * @param integer $seconds The number of seconds the current routine may run for.
+     *
+     * @return void
+     */
+    public static function extend_time_limit(int $seconds): void
+    {
+        if (!function_exists('set_time_limit')) {
+            return;
+        }
+
+        if ($seconds < 1) {
+            $seconds = self::minutes(1);
+        }
+
+        set_time_limit($seconds); // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
+    }
+
+    /**
+     * Schedule a recurring event, waiting for init when called before it.
+     *
+     * Scheduling looks the recurrence up through wp_get_schedules(), which fires the
+     * cron_schedules filter. Callbacks on that filter may translate their labels, and translating
+     * before init trips _load_textdomain_just_in_time(). Nothing is scheduled when the hook
+     * already has an event queued.
+     *
+     * @param integer $timestamp  Unix timestamp (UTC) for when to next run the event.
+     * @param string  $recurrence How often the event should recur.
+     * @param string  $hook       Action hook to run when the event is executed.
+     * @param array   $args       Arguments to pass to the hook callback.
+     *
+     * @return void
+     */
+    public static function schedule_event_on_init($timestamp, $recurrence, $hook, $args = [])
+    {
+        $schedule = function () use ($timestamp, $recurrence, $hook, $args) {
+            if (!wp_next_scheduled($hook, $args)) {
+                wp_schedule_event($timestamp, $recurrence, $hook, $args);
+            }
+        };
+
+        if (did_action('init')) {
+            $schedule();
+            return;
+        }
+
+        add_action('init', $schedule);
     }
 
     /**
@@ -452,6 +540,62 @@ class MeprUtils
 
         // If $backwards is true, this will most likely be a negative number so we'll use abs().
         return abs($calc_date->getTimestamp() - $base_ts);
+    }
+
+    /**
+     * Get the whole number of days in one period of the given length, measured from $base_ts.
+     *
+     * Months and years are measured with self::months() and self::years(), so the period lands on
+     * the same clamped day-of-month grid that MeprSubscription::get_expires_at() books access
+     * against: one month from January 31st is 28 days, not the 31 that overflowing date math gives.
+     *
+     * The count is only valid for the $base_ts it was computed from, since the length of a month
+     * depends on where it starts. Compute it at the point of use rather than caching it per product.
+     *
+     * Excludes the grace period, which belongs to the expiry booking rather than to the interval
+     * the processor is told to wait.
+     *
+     * The count matches the expiry MeprSubscription::get_expires_at() books for a payment only when
+     * $base_ts, the subscription's renewal_base_date, and the recorded payment all fall on the same
+     * UTC day. That holds for a checkout completed in one sitting, which is where this is used. When
+     * the subscription row predates the payment by a day or more, get_expires_at() derives its
+     * day-of-month from the older row, and the two can differ by a day.
+     *
+     * @param  integer $period      The number of periods.
+     * @param  string  $period_type One of days, weeks, months or years.
+     * @param  integer $base_ts     The timestamp the period starts from.
+     * @throws InvalidArgumentException If $period is not positive, or $period_type is not a
+     *                                  recurring period type.
+     * @return integer The number of whole days in the period.
+     */
+    public static function days_in_period(int $period, string $period_type, int $base_ts): int
+    {
+        if ($period < 1) {
+            throw new InvalidArgumentException(
+                sprintf('%d is not a positive number of periods.', (int) $period)
+            );
+        }
+
+        switch ($period_type) {
+            case 'days':
+                $period_seconds = self::days($period);
+                break;
+            case 'weeks':
+                $period_seconds = self::weeks($period);
+                break;
+            case 'months':
+                $period_seconds = self::months($period, $base_ts);
+                break;
+            case 'years':
+                $period_seconds = self::years($period, $base_ts);
+                break;
+            default:
+                throw new InvalidArgumentException(
+                    sprintf('%s is not a recurring period type.', esc_html($period_type))
+                );
+        }
+
+        return (int) round($period_seconds / self::days(1));
     }
 
     /**
@@ -661,6 +805,48 @@ class MeprUtils
     }
 
     /**
+     * Validates an ORDER BY clause for use in SQL.
+     *
+     * Accepts a comma separated list of columns, each optionally qualified with a table alias and
+     * followed by ASC or DESC, or RAND(). This is the same as sanitize_sql_orderby() plus the alias.
+     * A leading ORDER BY keyword is accepted and dropped.
+     *
+     * @param  mixed $order_by The ORDER BY clause, with or without the ORDER BY keyword.
+     * @return string The clause without the keyword when valid, otherwise an empty string.
+     */
+    public static function sanitize_order_by($order_by): string
+    {
+        if (!is_scalar($order_by)) {
+            return '';
+        }
+
+        $order_by = trim((string) preg_replace('/^\s*ORDER\s+BY\s+/i', '', (string) $order_by));
+        $column   = '(?:`?[a-z0-9_]+`?\.)?`?[a-z0-9_]+`?(?:\s+(?:ASC|DESC))?';
+
+        if (preg_match("/^{$column}(?:\s*,\s*{$column})*$/i", $order_by) || preg_match('/^RAND\(\s*\)$/i', $order_by)) {
+            return $order_by;
+        }
+
+        return '';
+    }
+
+    /**
+     * Validates a LIMIT clause for use in SQL.
+     *
+     * Accepts a row count or an offset and a row count, as digits only. A leading LIMIT keyword
+     * is accepted and dropped.
+     *
+     * @param  mixed $limit The LIMIT clause, with or without the LIMIT keyword.
+     * @return string The clause without the keyword when valid, otherwise an empty string.
+     */
+    public static function sanitize_limit($limit): string
+    {
+        $limit = trim((string) preg_replace('/^\s*LIMIT\s+/i', '', (string) $limit));
+
+        return preg_match('/^\d+(\s*,\s*\d+)?$/', $limit) ? $limit : '';
+    }
+
+    /**
      * Convert an array to a string.
      *
      * @param array   $my_array The array to convert.
@@ -836,12 +1022,25 @@ class MeprUtils
     }
 
     /**
-     * Converts number to US format
+     * Parses a user-entered or locale-formatted number into a US-format float.
      *
-     * @param mixed   $number       The number to format.
-     * @param integer $num_decimals The number of decimal places.
+     * Separator handling is locale-independent where possible:
+     * - All characters other than digits, ".", "," and "-" are stripped first
+     *   (spaces, non-breaking spaces, apostrophe-style thousands separators in
+     *   any form, backslashes from slashed input, currency symbols).
+     * - When both "." and "," are present, the right-most one is the decimal point.
+     * - A repeated separator marks thousands groups, unless the final group has
+     *   1-2 digits (malformed input like "1.234.56") - then it is a decimal point.
+     * - A single separator is a decimal point, unless it has exactly 3 trailing
+     *   digits, digits before it, and matches the locale's thousands separator
+     *   ("1,000" in en_US, "5.000" in hr) - the one genuinely ambiguous case,
+     *   which is resolved by the locale.
      *
-     * @return float|string
+     * @param mixed   $number       The number to parse.
+     * @param integer $num_decimals The number of decimal places (only used by the
+     *                              fallback when $wp_locale is unavailable).
+     *
+     * @return float|string Float, or a formatted string from the fallback path.
      */
     public static function format_currency_us_float($number, $num_decimals = 2)
     {
@@ -856,61 +1055,69 @@ class MeprUtils
             return (float) $number;
         }
 
-        $decimal_point = $wp_locale->number_format['decimal_point'];
         $thousands_sep = $wp_locale->number_format['thousands_sep'];
 
         // Convert to string and trim whitespace.
         $number = trim((string) $number);
 
-        // Detect misused separators: if the "thousands separator" appears with only 1-2 digits after it
-        // (and nothing after those digits), it's likely being misused as a decimal separator.
-        // This handles cases like entering "49,99" in an English locale or "49.99" in a European locale.
-        if (! empty($thousands_sep) && $thousands_sep !== ' ' && $thousands_sep !== '&nbsp;' && $thousands_sep !== "\xc2\xa0") {
-            // Look for the thousands separator followed by exactly 1-2 digits at the end of the string.
-            // This pattern specifically avoids matching 3-digit groups (legitimate thousands separators).
-            $pattern = '/' . preg_quote($thousands_sep, '/') . '(\d{1,2})$/';
-            if (preg_match($pattern, $number, $matches)) {
-                $digits_after = $matches[1];
-                $pos          = strrpos($number, $thousands_sep);
-                $before       = substr($number, 0, $pos);
+        // Strip everything that is not a digit, ".", "," or a sign. This removes
+        // whitespace and non-breaking spaces, apostrophe-style thousands separators
+        // in any form (typed ', typographic ’, or backslash-escaped input from
+        // slashed superglobals), currency symbols, etc. Only "." and "," can be
+        // decimal points, so anything else can never change the value.
+        $number = preg_replace('/[^0-9.,-]/', '', $number);
 
-                // This is likely a misused decimal separator.
-                // Convert it to the locale's actual decimal separator.
-                $number = $before . $decimal_point . $digits_after;
+        $last_dot   = strrpos($number, '.');
+        $last_comma = strrpos($number, ',');
+
+        if ($last_dot !== false && $last_comma !== false) {
+            // Both separators present: the last one is the decimal point, regardless of
+            // locale. Handles "1.234,56" and "1,234.56" in any locale.
+            $decimal_pos = max($last_dot, $last_comma);
+            $int_part    = str_replace(['.', ','], '', substr($number, 0, $decimal_pos));
+            $frac_part   = str_replace(['.', ','], '', substr($number, $decimal_pos + 1));
+            $number      = $int_part . '.' . $frac_part;
+        } elseif ($last_dot !== false || $last_comma !== false) {
+            $sep          = $last_dot !== false ? '.' : ',';
+            $pos          = $last_dot !== false ? $last_dot : $last_comma;
+            $digits_after = strlen($number) - $pos - 1;
+
+            if (substr_count($number, $sep) > 1) {
+                // Multiple occurrences are thousands separators, unless the last group
+                // has 1-2 digits (e.g. "1.234.56") - then the last one is a decimal point.
+                if ($digits_after >= 1 && $digits_after <= 2) {
+                    $number = str_replace($sep, '', substr($number, 0, $pos)) . '.' . substr($number, $pos + 1);
+                } else {
+                    $number = str_replace($sep, '', $number);
+                }
+            } else {
+                // A single occurrence is a decimal point, unless it reads as a thousands
+                // separator: exactly 3 digits after, digits before, and it is the
+                // locale's thousands separator ("1,000" in en_US, "5.000" in hr).
+                if ($digits_after === 3 && $pos > 0 && $sep === $thousands_sep) {
+                    $number = str_replace($sep, '', $number);
+                } elseif ($sep === ',') {
+                    $number = substr_replace($number, '.', $pos, 1);
+                }
             }
-        }
-
-        // Remove thousand separator.
-        $number = str_replace($thousands_sep, '', $number);
-
-        // Fix for locales where the thousand seperator is a space -
-        // need to check for the html code, (above) as well as the actual space (handled with preg_replace below) and ascii 160 (str_replace below)
-        // and for some reason str_replace doesn't always work on spaces but the preg_replace does.
-        if ($thousands_sep === '&nbsp;' || $thousands_sep === ' ' || $thousands_sep === "\xc2\xa0") {
-            $number = preg_replace('/\s+/', '', $number);
-            $number = str_replace("\xc2\xa0", '', $number);
-        }
-
-        // Replaces decimal separator.
-        $index = strrpos($number, $decimal_point);
-        if ($index !== false) {
-            $number[ $index ] = '.';
         }
 
         return (float) $number;
     }
 
     /**
-     * Check if the current currency is a zero decimal currency.
+     * Check if the given (or active) currency is a zero decimal currency.
      *
+     * @param  string|null $currency_code ISO 4217 currency code. Null uses active currency.
      * @return boolean True if zero decimal, false otherwise.
      */
-    public static function is_zero_decimal_currency()
+    public static function is_zero_decimal_currency($currency_code = null)
     {
-        $mepr_options  = MeprOptions::fetch();
-        $zero_decimals = ['BIF', 'DJF', 'JPY', 'KRW', 'PYG', 'VND', 'XAF', 'XPF', 'CLP', 'GNF', 'KMF', 'MGA', 'RWF', 'VUV', 'XOF', 'HUF'];
+        if ($currency_code === null) {
+            $currency_code = MeprCurrencyService::get_active_currency();
+        }
 
-        return in_array($mepr_options->currency_code, $zero_decimals, true);
+        return MeprCurrencyService::is_zero_decimal($currency_code);
     }
 
     /**
@@ -1017,6 +1224,20 @@ class MeprUtils
     }
 
     /**
+     * Turns text that may carry HTML entities into plain text.
+     *
+     * Exception messages are a mix of escaped and raw text, and a JSON response must carry plain text.
+     *
+     * @param string $text The possibly escaped text.
+     *
+     * @return string The text with its HTML entities decoded.
+     */
+    public static function decode_text($text)
+    {
+        return html_entity_decode((string) $text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    }
+
+    /**
      * Flush rewrite rules.
      *
      * @return void
@@ -1056,6 +1277,55 @@ class MeprUtils
         $last4 = substr($last4, -4);
 
         return "**** **** **** {$last4}";
+    }
+
+    /**
+     * Prints the credit card number capture script for a payment or update-account form.
+     *
+     * @param string $handle_prefix The handle prefix identifying the form this script belongs to.
+     *
+     * @return void
+     */
+    public static function print_cc_number_script($handle_prefix)
+    {
+        $handle = wp_unique_id($handle_prefix . '-cc-number-');
+
+        wp_register_script($handle, false, ['jquery'], MEPR_VERSION);
+        wp_add_inline_script(
+            $handle,
+            'jQuery(document).ready(function($) {' .
+            ' $(\'input.cc-number\').on(\'change blur\', function (e) {' .
+            '   var num = $(this).val().replace(/ /g, \'\');' .
+            '   $(\'input.mepr-cc-num\').val( num );' .
+            ' });' .
+            ' });'
+        );
+        wp_print_scripts(['jquery', $handle]);
+    }
+
+    /**
+     * Prints the credit card expiration capture script for a payment or update-account form.
+     *
+     * @param string $handle_prefix The handle prefix identifying the form this script belongs to.
+     *
+     * @return void
+     */
+    public static function print_cc_exp_script($handle_prefix)
+    {
+        $handle = wp_unique_id($handle_prefix . '-cc-exp-');
+
+        wp_register_script($handle, false, ['jquery'], MEPR_VERSION);
+        wp_add_inline_script(
+            $handle,
+            'jQuery(document).ready(function($) {' .
+            ' $(\'input.cc-exp\').on(\'change blur\', function (e) {' .
+            '   var exp = $(this).payment(\'cardExpiryVal\');' .
+            '   $( \'input.cc-exp-month\' ).val( exp.month );' .
+            '   $( \'input.cc-exp-year\' ).val( exp.year );' .
+            ' });' .
+            ' });'
+        );
+        wp_print_scripts(['jquery', $handle]);
     }
 
     /**
@@ -1356,7 +1626,7 @@ class MeprUtils
             header("Content-Disposition: attachment; filename=\"{$filename}.json\"");
         }
 
-        die(json_encode($struct));
+        die(wp_json_encode($struct));
     }
 
     /**
@@ -1376,7 +1646,7 @@ class MeprUtils
             header("Content-Disposition: attachment; filename=\"{$filename}.xml\"");
         }
 
-        die(self::to_xml($struct)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        die(self::to_xml($struct)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML document, node values are escaped for XML in to_xml().
     }
 
     /**
@@ -1400,7 +1670,7 @@ class MeprUtils
 
         header('Content-Type: text/plain');
 
-        die(self::to_csv($struct)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        die(self::to_csv($struct)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Plain text CSV, to_csv() always encloses headers and encloses data cells containing the delimiter, enclosure or whitespace, doubling quotes.
     }
 
     /**
@@ -1467,7 +1737,7 @@ class MeprUtils
                 self::to_xml($value, $root_node_name, $node, $key);
             } else {
                 // Add single node.
-                $value = htmlentities($value);
+                $value = htmlspecialchars((string) $value, ENT_XML1 | ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
                 $xml->addChild($key, $value);
             }
         }
@@ -1519,12 +1789,14 @@ class MeprUtils
                 $enclosure,
                 $enclose_all,
                 $telescope,
-                $null_to_mysql_null
+                $null_to_mysql_null,
+                $row
             );
         }
 
         // Always enclose headers.
-        $csv .= $enclosure . implode($enclosure . $delimiter . $enclosure, array_keys($headers)) . $enclosure . "\n";
+        $header_cells = str_replace($enclosure, $enclosure . $enclosure, array_keys($headers));
+        $csv         .= $enclosure . implode($enclosure . $delimiter . $enclosure, $header_cells) . $enclosure . "\n";
 
         foreach ($lines as $line) {
             $csv_line = array_merge($headers, $line);
@@ -1538,15 +1810,17 @@ class MeprUtils
      * Expects an associative array for a row of this data structure. Should
      * handle nested arrays by telescoping header values with the $telescope arg.
      *
-     * @param array   $row                The row data.
-     * @param array   $headers            The headers.
-     * @param string  $last_path          The last path.
-     * @param string  $path               The path.
-     * @param string  $delimiter          The delimiter.
-     * @param string  $enclosure          The enclosure.
-     * @param boolean $enclose_all        Whether to enclose all fields.
-     * @param string  $telescope          The telescope.
-     * @param boolean $null_to_mysql_null Whether to convert null values to MySQL null.
+     * @param array      $row                The row data.
+     * @param array      $headers            The headers.
+     * @param string     $last_path          The last path.
+     * @param string     $path               The path.
+     * @param string     $delimiter          The delimiter.
+     * @param string     $enclosure          The enclosure.
+     * @param boolean    $enclose_all        Whether to enclose all fields.
+     * @param string     $telescope          The telescope.
+     * @param boolean    $null_to_mysql_null Whether to convert null values to MySQL null.
+     * @param array|null $source_row         The unnested row, passed to the cell filter so a
+     *                                       callback can read the record a cell came from.
      *
      * @return array The processed row.
      */
@@ -1559,7 +1833,8 @@ class MeprUtils
         $enclosure = '"',
         $enclose_all = false,
         $telescope = '.',
-        $null_to_mysql_null = false
+        $null_to_mysql_null = false,
+        $source_row = null
     ) {
 
         $output = [];
@@ -1575,11 +1850,25 @@ class MeprUtils
                 continue;
             }
 
-            $field = MeprHooks::apply_filters('mepr_process_csv_cell', $field, $label);
+            $field = MeprHooks::apply_filters('mepr_process_csv_cell', $field, $label, $source_row);
 
             if (is_array($field)) {
-                $output += self::process_csv_row($field, $headers, $last_path, $new_path, $delimiter, $enclosure, $enclose_all, $telescope, $null_to_mysql_null);
+                $output += self::process_csv_row(
+                    $field,
+                    $headers,
+                    $last_path,
+                    $new_path,
+                    $delimiter,
+                    $enclosure,
+                    $enclose_all,
+                    $telescope,
+                    $null_to_mysql_null,
+                    $source_row
+                );
             } else {
+                // Null cells reach preg_match() and str_replace() below, which PHP 8.1 deprecates.
+                // Coerced after the filter above, so a filter returning null is covered too.
+                $field         = $field ?? '';
                 $delimiter_esc = preg_quote($delimiter, '/');
                 $enclosure_esc = preg_quote($enclosure, '/');
                 $headers       = self::header_insert($headers, $new_path, $last_path);
@@ -2042,13 +2331,15 @@ class MeprUtils
         if (!empty($q)) {
             foreach ($q as $qk => $qv) {
                 if (isset($qv['var']) && isset($qv['val'])) {
-                    $cond   = ' ';
-                    $cond  .= ((isset($qv['cond']) && preg_match('/^(AND|OR)$/i', $qv['cond'])) ? $qv['cond'] : 'AND');
-                    $cond  .= ' ';
-                    $cond  .= preg_match('/^`[\w\.]+`$/', $qv['var']) ? $qv['var'] : '`' . $qv['var'] . '`';
-                    $cond  .= ((isset($qv['op']) && preg_match('/^(<>|<|>|<=|>=)$/i', $qv['op'])) ? $qv['op'] : '=');
-                    $cond  .= is_numeric($qv['val']) ? '%d' : '%s';
-                    $where .= $wpdb->prepare($cond, $qv['val']); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+                    $cond  = ' ';
+                    $cond .= ((isset($qv['cond']) && preg_match('/^(AND|OR)$/i', $qv['cond'])) ? $qv['cond'] : 'AND');
+                    $cond .= ' %i';
+                    $cond .= ((isset($qv['op']) && preg_match('/^(<>|<|>|<=|>=)$/i', $qv['op'])) ? $qv['op'] : '=');
+                    $cond .= is_numeric($qv['val']) ? '%d' : '%s';
+                    $var   = preg_match('/^`[\w\.]+`$/', $qv['var']) ? substr($qv['var'], 1, -1) : $qv['var'];
+
+                    // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- keyword and operator come from fixed lists.
+                    $where .= $wpdb->prepare($cond, $var, $qv['val']);
                 }
             }
         }
@@ -2085,56 +2376,6 @@ class MeprUtils
     }
 
     /**
-     * Locate by IP.
-     *
-     * @param string $ip     The IP address.
-     * @param string $source The source.
-     *
-     * @return array The location.
-     */
-    public static function locate_by_ip($ip = null, $source = 'geoplugin')
-    {
-        $ip = is_null($ip) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'] ?? '')) : $ip;
-        if (!self::is_ip($ip)) {
-            return false;
-        }
-
-        $lockey = 'mp_locate_by_ip_' . md5($ip . $source);
-        $loc    = get_transient($lockey);
-
-        if (false === $loc) {
-            if ($source === 'freegeoip') {
-                $url    = "https://freegeoip.net/json/{$ip}";
-                $cindex = 'country_code';
-                $sindex = 'region_code';
-            } else { // Geoplugin.
-                $url    = "http://www.geoplugin.net/json.gp?ip={$ip}";
-                $cindex = 'geoplugin_countryCode';
-                $sindex = 'geoplugin_regionCode';
-            }
-
-            $res = wp_remote_get($url);
-            $obj = json_decode($res['body']);
-
-            $state   = (isset($obj->{$sindex}) ? $obj->{$sindex} : '');
-            $country = (isset($obj->{$cindex}) ? $obj->{$cindex} : '');
-
-            // If the state is goofy then just blank it out.
-            if (file_exists(MEPR_I18N_PATH . '/states/' . $country . '.php')) {
-                $states = require(MEPR_I18N_PATH . '/states/' . $country . '.php');
-                if (!isset($states[$state])) {
-                    $state = '';
-                }
-            }
-
-            $loc = (object)compact('state', 'country');
-            set_transient($lockey, $loc, DAY_IN_SECONDS);
-        }
-
-        return $loc;
-    }
-
-    /**
      * Check if an IP address is valid.
      *
      * @param string $ip The IP address.
@@ -2144,34 +2385,6 @@ class MeprUtils
     public static function is_ip($ip)
     {
         return ((bool)filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) || (bool)filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6));
-    }
-
-    /**
-     * Get country by IP.
-     *
-     * @param string $ip     The IP address.
-     * @param string $source The source.
-     *
-     * @return string The country.
-     */
-    public static function country_by_ip($ip = null, $source = 'geoplugin')
-    {
-        $loc = self::locate_by_ip();
-        return ($loc && is_object($loc) ? $loc->country : '');
-    }
-
-    /**
-     * Get state by IP.
-     *
-     * @param string $ip     The IP address.
-     * @param string $source The source.
-     *
-     * @return string The state.
-     */
-    public static function state_by_ip($ip = null, $source = 'geoplugin')
-    {
-        $loc = self::locate_by_ip();
-        return ($loc && is_object($loc) ? $loc->state : '');
     }
 
     /**
@@ -2411,13 +2624,17 @@ class MeprUtils
     /**
      * Debug log.
      *
+     * Logging is enabled by WP_MEPR_DEBUG, and the mepr_debug_log_enabled filter can
+     * override that in either direction. A throwable in $vars is written as its string
+     * form, whose trace shows objects by class name and truncates string arguments.
+     *
      * @param string      $message The message to log.
      * @param mixed[]     $vars    Optional array of variables to be printed in a human-readable format. Default [].
      * @param string|null $path    Optional path to log the message to. Default null.
      */
     public static function debug_log($message, $vars = [], $path = null): void
     {
-        if (!defined('WP_MEPR_DEBUG') || !WP_MEPR_DEBUG) {
+        if (!MeprHooks::apply_filters('mepr_debug_log_enabled', defined('WP_MEPR_DEBUG') && WP_MEPR_DEBUG)) {
             return;
         }
 
@@ -2433,7 +2650,7 @@ class MeprUtils
 
         if (!empty($vars)) {
             foreach ($vars as $var) {
-                $log .= "\n" . print_r($var, true); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_print_r
+                $log .= "\n" . ($var instanceof Throwable ? (string) $var : print_r($var, true)); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_print_r
             }
         }
 
@@ -2528,6 +2745,13 @@ class MeprUtils
      */
     public static function send_signup_notices($txn, $force = false, $send_admin_notices = true)
     {
+        // Suppress welcome/signup emails for cart orders.
+        // Cart orders send ONE consolidated email after all transactions complete.
+        // Note: this does NOT suppress mepr_account_is_active (fires from mepr_txn_store, not here).
+        if ($txn->is_cart_order()) {
+            return;
+        }
+
         $admin_one_off_class = ($send_admin_notices ? 'MeprAdminNewOneOffEmail' : null);
         $admin_class         = ($send_admin_notices ? 'MeprAdminSignupEmail' : null);
         $user                = $txn->user();
@@ -2578,6 +2802,12 @@ class MeprUtils
      */
     public static function send_transaction_receipt_notices($txn)
     {
+        // Suppress individual receipt emails for cart orders.
+        // Cart orders send ONE consolidated email after all transactions complete.
+        if ($txn->is_cart_order()) {
+            return;
+        }
+
         /**
    * TODO: These events should probably be moved ... but
           * 'tis very convenient to put them here for now.
@@ -2624,18 +2854,50 @@ class MeprUtils
      * Send resumed subscription notices.
      *
      * @param MeprSubscription $sub        The subscription.
-     * @param string           $event_args The event arguments.
+     * @param mixed            $event_args The event arguments.
      *
      * @return void
      */
     public static function send_resumed_sub_notices($sub, $event_args = '')
+    {
+        // Record the event before sending the notices: gateways that charge
+        // immediately on an overdue resume need the event stored before the
+        // payment webhook can arrive, and the event still lands even if an
+        // email throws.
+        self::record_resumed_sub_event($sub, $event_args);
+        self::send_resumed_sub_emails($sub);
+    }
+
+    /**
+     * Record that a subscription was resumed.
+     *
+     * A gateway that records a resume's charge itself records this event
+     * first, so an expiration derived for the charge starts from the resume.
+     *
+     * @param MeprSubscription $sub        The subscription.
+     * @param mixed            $event_args The event arguments.
+     *
+     * @return void
+     */
+    public static function record_resumed_sub_event($sub, $event_args = '')
+    {
+        MeprEvent::record('subscription-resumed', $sub, $event_args);
+    }
+
+    /**
+     * Send the resumed subscription emails to the member and the admin.
+     *
+     * @param MeprSubscription $sub The subscription.
+     *
+     * @return void
+     */
+    public static function send_resumed_sub_emails($sub)
     {
         self::send_notices(
             $sub,
             'MeprUserResumedSubEmail',
             'MeprAdminResumedSubEmail'
         );
-        MeprEvent::record('subscription-resumed', $sub, $event_args);
     }
 
     /**
@@ -2923,6 +3185,91 @@ class MeprUtils
     }
 
     /**
+     * Encode 4-byte characters as HTML numeric entities in every string of an array or object tree.
+     *
+     * A utf8/utf8mb3 column strips them after PHP serialize, which corrupts the whole blob.
+     * Every character above U+FFFF is encoded, not just wp_encode_emoji()'s list.
+     *
+     * @param mixed $data Array, object, or scalar to encode in place.
+     *
+     * @return void
+     */
+    public static function encode_emoji_recursive(&$data): void
+    {
+        if (is_string($data)) {
+            // 4-byte UTF-8 sequences start with a byte from F0 to F4; skip strings without one.
+            if (!preg_match('/[\xF0-\xF4]/', $data)) {
+                return;
+            }
+
+            $encoded = preg_replace_callback(
+                '/[\x{10000}-\x{10FFFF}]/u',
+                static function ($m) {
+                    $b          = $m[0];
+                    $code_point = ((ord($b[0]) & 0x07) << 18) | ((ord($b[1]) & 0x3F) << 12)
+                        | ((ord($b[2]) & 0x3F) << 6) | (ord($b[3]) & 0x3F);
+
+                    return '&#x' . dechex($code_point) . ';';
+                },
+                $data
+            );
+
+            // Null means invalid UTF-8; keep the string rather than lose it.
+            if (is_string($encoded)) {
+                $data = $encoded;
+            }
+            return;
+        }
+
+        if (is_array($data)) {
+            foreach ($data as &$value) {
+                self::encode_emoji_recursive($value);
+            }
+            unset($value);
+            return;
+        }
+
+        if (is_object($data)) {
+            foreach (get_object_vars($data) as $key => $value) {
+                self::encode_emoji_recursive($value);
+                $data->{$key} = $value;
+            }
+        }
+    }
+
+    /**
+     * Decode the hex entities written by encode_emoji_recursive() and wp_encode_emoji().
+     *
+     * Only code points from U+00A0 up are decoded, so markup entities such as
+     * `&#x3c;` stay encoded and the result is as safe as the input.
+     *
+     * @param string $text Text that may hold encoded emoji.
+     *
+     * @return string
+     */
+    public static function decode_emoji($text)
+    {
+        if (!is_string($text) || strpos($text, '&#x') === false) {
+            return $text;
+        }
+
+        return preg_replace_callback(
+            '/&#x([0-9a-f]{2,6});/i',
+            static function ($m) {
+                $code_point = hexdec($m[1]);
+
+                if ($code_point < 0xA0 || $code_point > 0x10FFFF || ($code_point >= 0xD800 && $code_point <= 0xDFFF)) {
+                    return $m[0];
+                }
+
+                // Not mb_chr(): mbstring is optional, and core only polyfills it from WP 7.1.
+                return html_entity_decode($m[0], ENT_QUOTES, 'UTF-8');
+            },
+            $text
+        );
+    }
+
+    /**
      * Match URI.
      *
      * @param string  $pattern              The pattern.
@@ -2960,13 +3307,16 @@ class MeprUtils
      */
     public static function valid_url_param($name, $value = null, $method = null)
     {
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- routing check, links carry no nonce.
         $params = $_REQUEST;
         if (!empty($method)) {
             $method = strtoupper($method);
 
             if ($method === 'GET') {
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- routing check, links carry no nonce.
                 $params = $_GET;
             } elseif ($method === 'POST') {
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing -- routing check, no value is acted on.
                 $params = $_POST;
             }
         }
@@ -2978,6 +3328,131 @@ class MeprUtils
         }
 
         return $verified;
+    }
+
+    /**
+     * Returns the current request's query string with every value sanitized.
+     *
+     * The query string is parsed before its values are sanitized because
+     * sanitize_text_field() strips percent-encoded octets: applied to the raw
+     * query string it would silently drop encoded characters from legitimate
+     * values. Parsing decodes them first, and the rebuild re-encodes.
+     *
+     * @return string The sanitized query string, empty when the request carries none.
+     */
+    public static function sanitized_query_string()
+    {
+        if (empty($_SERVER['QUERY_STRING'])) {
+            return '';
+        }
+
+        $params = [];
+        parse_str(wp_unslash($_SERVER['QUERY_STRING']), $params); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized below.
+
+        return http_build_query(map_deep($params, 'sanitize_text_field'));
+    }
+
+    /**
+     * Reads the named query string parameters, each sanitized by its own rule.
+     *
+     * Keys that are not in the schema are never read. A rule is either an array
+     * of allowed values, 'absint' (a positive integer, anything else is invalid),
+     * 'flag' (true when the key is present, even with no value, as in
+     * ?include-confirmations) or the name of a sanitizing function, or a closure
+     * that returns the sanitized value or an empty string when invalid. A key
+     * that is missing, is not a string, or is empty or fails its rule after
+     * sanitizing falls back to the default, and is left out of the result when
+     * the schema gives none. A flag keeps its empty value.
+     *
+     * @param array $schema Parameter name => [rule] or [rule, default].
+     *
+     * @return array The sanitized parameters.
+     */
+    public static function list_params(array $schema): array
+    {
+        $params = [];
+
+        foreach ($schema as $key => $definition) {
+            $rule  = $definition[0];
+            $value = null;
+
+            // Read-only list filters: nothing is changed by the request, so there is no nonce to check.
+            if (isset($_GET[$key]) && is_string($_GET[$key])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+                $raw = sanitize_text_field(wp_unslash($_GET[$key])); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+
+                if (is_array($rule)) {
+                    $value = in_array($raw, $rule, true) ? $raw : null;
+                } elseif ('flag' === $rule) {
+                    $value = true;
+                } elseif ('absint' === $rule) {
+                    $value = ctype_digit($raw) && (int) $raw > 0 ? (int) $raw : null;
+                } else {
+                    $value = $rule($raw);
+                }
+            }
+
+            if (null !== $value && '' !== $value) {
+                $params[$key] = $value;
+            } elseif (array_key_exists(1, $definition)) {
+                $params[$key] = $definition[1];
+            }
+        }
+
+        return $params;
+    }
+
+    /**
+     * Reads the search term and the field to search in from the query string.
+     *
+     * @return array The sanitized search and search-field parameters.
+     */
+    public static function list_search_params(): array
+    {
+        return self::list_params([
+            'search'       => ['sanitize_text_field', ''],
+            'search-field' => ['sanitize_text_field', 'any'],
+        ]);
+    }
+
+    /**
+     * Reads the query string parameters shared by the admin list tables.
+     *
+     * @param array  $sortable        The table's sortable columns, as WP_List_Table keeps them: each entry is
+     *                                an orderby value or an array whose first item is the orderby value.
+     * @param string $default_orderby The orderby used when the request has none or an unknown one.
+     *
+     * @return array The sanitized perpage, orderby, order, paged, search and search-field parameters.
+     */
+    public static function list_table_params(array $sortable, string $default_orderby): array
+    {
+        $orderby = array_map(
+            static function ($column) {
+                return is_array($column) ? reset($column) : $column;
+            },
+            $sortable
+        );
+
+        $params = array_merge(
+            self::list_params([
+                'perpage' => ['intval', 10],
+                'orderby' => [array_values($orderby), $default_orderby],
+                'order'   => [
+                    static function ($order) {
+                        $order = strtoupper($order);
+
+                        return in_array($order, ['ASC', 'DESC'], true) ? $order : '';
+                    },
+                    'DESC',
+                ],
+                'paged'   => ['absint', 1],
+            ]),
+            self::list_search_params()
+        );
+
+        // Zero or a non-number means the default page size, a negative number the smallest one.
+        $params['perpage'] = 0 === $params['perpage'] ? 10 : max(1, $params['perpage']);
+
+        return $params;
     }
 
     /**
@@ -2998,7 +3473,7 @@ class MeprUtils
     ) {
         $query_string = '';
         if ($include_query_string) {
-            $query_string = sanitize_text_field(wp_unslash($_SERVER['QUERY_STRING'] ?? ''));
+            $query_string = self::sanitized_query_string();
         }
 
         if (empty($query_string)) {
@@ -3148,7 +3623,6 @@ class MeprUtils
      */
     public static function get_currentuserinfo()
     {
-        self::include_pluggables('wp_get_current_user');
         $current_user = wp_get_current_user();
 
         if (isset($current_user->ID) && $current_user->ID > 0) {
@@ -3165,7 +3639,6 @@ class MeprUtils
      */
     public static function get_current_user_id()
     {
-        self::include_pluggables('wp_get_current_user');
         return get_current_user_id();
     }
 
@@ -3179,8 +3652,6 @@ class MeprUtils
      */
     public static function get_user_by($field, $value)
     {
-        self::include_pluggables('get_user_by');
-
         return get_user_by($field, $value);
     }
 
@@ -3214,8 +3685,6 @@ class MeprUtils
      */
     public static function wp_mail($recipient, $subject, $message, $headers = '', $attachments = [])
     {
-        self::include_pluggables('wp_mail');
-
         // Parse shortcodes in the message body.
         $message = do_shortcode($message);
 
@@ -3286,7 +3755,8 @@ class MeprUtils
     {
         $mepr_options = MeprOptions::fetch();
 
-        return $mepr_options->mail_send_from_name;
+        // The options blob stores emoji as entities, and mail headers are plain text.
+        return self::decode_emoji($mepr_options->mail_send_from_name);
     }
 
     /**
@@ -3320,8 +3790,6 @@ class MeprUtils
      */
     public static function is_user_logged_in()
     {
-        self::include_pluggables('is_user_logged_in');
-
         return is_user_logged_in();
     }
 
@@ -3335,8 +3803,6 @@ class MeprUtils
      */
     public static function get_avatar($id, $size)
     {
-        self::include_pluggables('get_avatar');
-
         return get_avatar($id, $size);
     }
 
@@ -3349,8 +3815,6 @@ class MeprUtils
      */
     public static function wp_hash_password($password_str)
     {
-        self::include_pluggables('wp_hash_password');
-
         return wp_hash_password($password_str);
     }
 
@@ -3364,8 +3828,6 @@ class MeprUtils
      */
     public static function wp_generate_password($length, $special_chars) // Don't test.
     {
-        self::include_pluggables('wp_generate_password');
-
         return wp_generate_password($length, $special_chars);
     }
 
@@ -3376,13 +3838,13 @@ class MeprUtils
      * @param integer $id        The ID.
      * @param boolean $leavename Whether to leave the name.
      *
-     * @return string The permalink.
+     * @return string|false The permalink, or false when the post does not exist.
      */
     public static function get_permalink($id = 0, $leavename = false)
     {
         $permalink = get_permalink($id, $leavename);
 
-        if (self::is_ssl()) {
+        if (self::is_ssl() && is_string($permalink)) {
             $permalink = preg_replace('!^https?://!', 'https://', $permalink);
         }
 
@@ -3441,8 +3903,6 @@ class MeprUtils
      */
     public static function wp_redirect($location, $status = 302)
     {
-        self::include_pluggables('wp_redirect');
-
         nocache_headers();
         wp_redirect($location, $status); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect
 
@@ -3460,7 +3920,6 @@ class MeprUtils
      */
     public static function wp_authenticate($username, $password)
     {
-        self::include_pluggables('wp_authenticate');
         return wp_authenticate($username, $password);
     }
 
@@ -3474,7 +3933,6 @@ class MeprUtils
      */
     public static function wp_check_password($user, $password)
     {
-        self::include_pluggables('wp_check_password');
         return wp_check_password($password, $user->data->user_pass, $user->ID);
     }
 
@@ -3488,20 +3946,39 @@ class MeprUtils
      */
     public static function check_ajax_referer($slug, $param)
     {
-        self::include_pluggables('check_ajax_referer');
         return check_ajax_referer($slug, $param);
     }
 
     /**
-     * Include pluggables.
+     * Determines whether a plugin is active, loading the plugin API on demand.
      *
-     * @param string $function_name The function name.
+     * @param string $plugin_file The plugin file path relative to the plugins directory.
+     *
+     * @return boolean True if the plugin is active, false otherwise.
      */
-    public static function include_pluggables($function_name)
+    public static function is_plugin_active($plugin_file)
     {
-        if (!function_exists($function_name)) {
-            require_once(ABSPATH . WPINC . '/pluggable.php');
+        if (!function_exists('is_plugin_active')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
         }
+
+        return is_plugin_active($plugin_file);
+    }
+
+    /**
+     * Determines whether a plugin is installed, active or not, loading the plugin API on demand.
+     *
+     * @param string $plugin_file The plugin file path relative to the plugins directory.
+     *
+     * @return boolean True if the plugin is installed, false otherwise.
+     */
+    public static function is_plugin_installed($plugin_file)
+    {
+        if (!function_exists('get_plugins')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+
+        return array_key_exists($plugin_file, get_plugins());
     }
 
     /**
@@ -3511,10 +3988,9 @@ class MeprUtils
      */
     public static function login_url()
     {
-        // These funcs are thin wrappers for WP funcs, no need to test.
         $mepr_options = MeprOptions::fetch();
 
-        if ($mepr_options->login_page_id > 0) {
+        if ($mepr_options->has_login_page()) {
             return $mepr_options->login_page_url();
         } else {
             return wp_login_url($mepr_options->account_page_url());
@@ -3561,7 +4037,8 @@ class MeprUtils
         if (isset($_SERVER['REQUEST_METHOD'])) {
             return (strtolower(sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD']))) === 'post');
         } else {
-            return (isset($_POST) && !empty($_POST));
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing -- request method detection only, no value is read.
+            return !empty($_POST);
         }
     }
 
@@ -3575,7 +4052,8 @@ class MeprUtils
         if (isset($_SERVER['REQUEST_METHOD'])) {
             return (strtolower(sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD']))) === 'get');
         } else {
-            return (!isset($_POST) || empty($_POST));
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing -- request method detection only, no value is read.
+            return empty($_POST);
         }
     }
 
@@ -3617,21 +4095,11 @@ class MeprUtils
                 $val    = maybe_unserialize($um[0]);
                 $strval = $val;
 
-                if (is_array($val)) { // Handle array type custom fields like multi-select, checkboxes etc we'll unsanitize the vals.
+                if (is_array($val)) { // Multi-select / checkbox custom fields.
                     if (!empty($val)) {
-                        foreach ($val as $i => $k) {
-                            if (is_int($i)) { // Multiselects (indexed array).
-                                if (!$return_ugly_val) {
-                                    $k = self::unsanitize_title($k);
-                                }
-                                  $strval = (is_array($strval)) ? "{$k}" : $strval . ", {$k}";
-                            } else { // Checkboxes (associative array).
-                                if (!$return_ugly_val) {
-                                    $i = self::unsanitize_title($i);
-                                }
-                                $strval = (is_array($strval)) ? "{$i}" : $strval . ", {$i}";
-                            }
-                        }
+                        // Null-safe: returns null when the key is not a registered option field.
+                        $mepr_field = self::get_option_custom_field($mepr_options, $umkey);
+                        $strval     = self::format_array_meta_value($mepr_field, $val, $return_ugly_val);
                     } else { // Convert empty array to empty string.
                         $strval = '';
                     }
@@ -3639,24 +4107,137 @@ class MeprUtils
                     $strval = _x('Checked', 'ui', 'memberpress');
                 } elseif ($return_ugly_val) { // Return the ugly value.
                     $strval = $val;
-                } else { // We need to check for checkboxes and radios and match them up with MP custom fields.
-                    $mepr_field = $mepr_options->get_custom_field($umkey);
+                } elseif (is_scalar($val)) { // Resolve dropdown/radio options to display labels.
+                    $mepr_field = self::get_option_custom_field($mepr_options, $umkey);
+                    $label      = self::match_option_label($mepr_field, $val);
 
-                    if (!is_null($mepr_field) && !empty($mepr_field->options)) {
-                        foreach ($mepr_field->options as $option) {
-                            if ($option->option_value === $val) {
-                                $strval = stripslashes($option->option_name);
-                                break; // Found a match, so stop here.
-                            }
-                        }
+                    if ($label !== null) {
+                        $strval = $label;
                     }
                 }
-
+                // Non-scalar, non-array values (e.g. objects) fall through unchanged, like the original - never cast.
                 $new_ums["{$umkey}"] = $strval;
             }
         }
 
         return $new_ums;
+    }
+
+    /**
+     * Get a MemberPress option-based custom field definition by key.
+     *
+     * Returns the field only when it matches the requested key and actually has options,
+     * so callers resolving option labels never receive a non-option field. The field_key
+     * check is defensive redundancy: it keeps the lookup correct even if get_custom_field()
+     * is ever changed to fall back to a non-matching field.
+     *
+     * @param  object|null $mepr_options The MemberPress options object (or null).
+     * @param  string      $field_key    The user meta / field key.
+     * @return object|null The matching option-based field, or null when not found.
+     */
+    private static function get_option_custom_field($mepr_options, string $field_key)
+    {
+        if (!$mepr_options) {
+            return null;
+        }
+
+        $field = $mepr_options->get_custom_field($field_key);
+
+        if ($field && isset($field->field_key) && $field->field_key === $field_key && !empty($field->options)) {
+            return $field;
+        }
+
+        return null;
+    }
+
+    /**
+     * Format an array-valued meta value (multi-select / checkboxes) as a comma-separated
+     * list of display labels.
+     *
+     * Checkboxes store [option_value => 'on']; multiselects store [index => option_value].
+     * Detection keys off the 'on' marker (not the array key type) so numeric option values
+     * resolve, and falls back to the array key for associative non-'on' arrays (e.g. WP core
+     * session_tokens), matching the original behaviour. Non-scalar entries are skipped, so a
+     * string is always returned - never a raw array.
+     *
+     * @param  object|null $mepr_field      The custom field definition (or null for non-field meta).
+     * @param  array       $val             The stored array value.
+     * @param  boolean     $return_ugly_val Whether to return raw slugs instead of resolved labels.
+     * @return string The comma-separated display value.
+     */
+    private static function format_array_meta_value($mepr_field, array $val, bool $return_ugly_val): string
+    {
+        $labels = [];
+
+        // Storage invariant: multiselect is always indexed ([index => value]) and checkbox is
+        // always [value => 'on'], so an associative non-'on' entry is foreign meta (e.g. session_tokens),
+        // not an associative multiselect - hence its key is the meaningful token, never its value.
+        foreach ($val as $i => $k) {
+            if ($k === 'on') { // Checkbox: the key is the option value (handles numeric options).
+                $option_value = $i;
+            } elseif (is_int($i)) { // Multiselect: indexed array, the value is the option value.
+                $option_value = $k;
+            } else { // Associative non-'on' (e.g. session_tokens): render the key, like the original.
+                $option_value = $i;
+            }
+
+            // Skip non-scalar entries that can't be rendered as a string.
+            if (!is_scalar($option_value)) {
+                continue;
+            }
+
+            $labels[] = $return_ugly_val ? (string) $option_value : self::format_option_value($mepr_field, $option_value);
+        }
+
+        return implode(', ', $labels);
+    }
+
+    /**
+     * Map a single stored option value to its configured option label.
+     *
+     * Falls back to the prettified slug when the field or option can't be found,
+     * preserving the previous behaviour for arbitrary (non-field) meta.
+     *
+     * @param  object|null $mepr_field   The custom field definition (or null).
+     * @param  mixed       $option_value The stored option value (slug); may be int or string.
+     * @return string The display label.
+     */
+    private static function format_option_value($mepr_field, $option_value): string
+    {
+        $label = self::match_option_label($mepr_field, $option_value);
+
+        if ($label !== null) {
+            return $label;
+        }
+
+        // Cast first: unsanitize_title() returns the literal "Unknown" for non-strings,
+        // so numeric option values would otherwise display as "Unknown" instead of the value.
+        return self::unsanitize_title((string) $option_value);
+    }
+
+    /**
+     * Match a stored option value to its configured option label.
+     *
+     * Shared by the array (multiselect/checkbox) and scalar (dropdown/radio) paths so their
+     * option matching cannot drift. Returns null when the field or option is not found, letting
+     * each caller apply its own no-match fallback (scalar keeps the raw value; format_option_value()
+     * prettifies).
+     *
+     * @param  object|null $mepr_field   The custom field definition (or null).
+     * @param  mixed       $option_value The stored option value.
+     * @return string|null The configured label, or null when unmatched.
+     */
+    private static function match_option_label($mepr_field, $option_value): ?string
+    {
+        if ($mepr_field && !empty($mepr_field->options)) {
+            foreach ($mepr_field->options as $option) {
+                if (isset($option->option_value) && (string) $option->option_value === (string) $option_value) {
+                    return stripslashes($option->option_name);
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -3881,7 +4462,7 @@ class MeprUtils
      * @param  string|null $context Optional context for the filter (e.g., 'google_pay').
      * @return string
      */
-    public static function business_name(string $context = null): string
+    public static function business_name(?string $context = null): string
     {
         $options = MeprOptions::fetch();
 
@@ -3907,28 +4488,6 @@ class MeprUtils
         }
 
         return (string) $business_name;
-    }
-
-    /**
-     * Determine whether our Black Friday promotion is active.
-     *
-     * @return boolean
-     */
-    public static function is_black_friday_time()
-    {
-        // Currently runs between November 22 and December 3, 2021.
-        return time() > strtotime('2021-11-22 00:00:00 America/Denver') && time() < strtotime('2021-12-04 00:00:00 America/Denver');
-    }
-
-    /**
-     * Determine whether our promotion is active.
-     *
-     * @return boolean
-     */
-    public static function is_promo_time()
-    {
-        // Start date - end date.
-        return time() < strtotime('2022-08-30 00:00:00 America/Denver');
     }
 
     /**
@@ -3990,39 +4549,6 @@ class MeprUtils
     {
         $editions = self::get_editions();
         return $editions[$product_slug] ?? null;
-    }
-
-    /**
-     * Is the installed edition of MemberPress different from the edition in the license?
-     *
-     * @return array|false An array containing the installed edition and license edition data, false if the correct edition is installed
-     */
-    public static function is_incorrect_edition_installed()
-    {
-        $license              = get_site_transient('mepr_license_info');
-        $license_product_slug = !empty($license) && !empty($license['product_slug']) ? $license['product_slug'] : '';
-
-        if (
-            empty($license_product_slug) ||
-            empty(MEPR_EDITION) ||
-            $license_product_slug === MEPR_EDITION ||
-            !current_user_can('update_plugins') ||
-            @is_dir(MEPR_PATH . '/.git')
-        ) {
-            return false;
-        }
-
-        $installed_edition = self::get_edition(MEPR_EDITION);
-        $license_edition   = self::get_edition($license_product_slug);
-
-        if (!is_array($installed_edition) || !is_array($license_edition)) {
-            return false;
-        }
-
-        return [
-            'installed' => $installed_edition,
-            'license'   => $license_edition,
-        ];
     }
 
     /**
@@ -4146,6 +4672,10 @@ class MeprUtils
     /**
      * Get the request data from a JSON request
      *
+     * String values are sanitized with sanitize_text_field(); other scalar
+     * types (booleans, integers, floats, null) are returned unchanged so
+     * callers relying on the decoded JSON's native types are not broken.
+     *
      * @param  string $nonce_action The nonce action to verify.
      * @return array
      */
@@ -4153,18 +4683,40 @@ class MeprUtils
     {
         self::validate_json_request($nonce_action);
 
+        if (!check_ajax_referer($nonce_action, false, false)) {
+            wp_send_json_error(__('Security check failed.', 'memberpress'));
+        }
+
         if (!isset($_POST['data']) || !is_string($_POST['data'])) {
             wp_send_json_error(__('Bad request.', 'memberpress'));
         }
 
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-        $data = json_decode(wp_unslash($_POST['data']), true);
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized below with map_deep().
+        $data = self::decode_json_array(wp_unslash($_POST['data']));
 
-        if (!is_array($data)) {
+        if ($data === null) {
             wp_send_json_error(__('Bad request.', 'memberpress'));
         }
 
-        return $data;
+        return map_deep(
+            $data,
+            function ($value) {
+                return is_string($value) ? sanitize_text_field($value) : $value;
+            }
+        );
+    }
+
+    /**
+     * Decode a JSON string into an array.
+     *
+     * @param  string $json The JSON string to decode.
+     * @return array|null The decoded array, or null when the string is not valid JSON or does not decode to an array.
+     */
+    public static function decode_json_array(string $json): ?array
+    {
+        $decoded = json_decode($json, true);
+
+        return is_array($decoded) ? $decoded : null;
     }
 
     /**
@@ -4403,52 +4955,121 @@ class MeprUtils
                 return defined('memberpress\courses\PATH');
             case self::ADDON_COURSE_QUIZZES:
                 return defined('memberpress\quizzes\PATH');
+            case self::ADDON_COACHKIT:
+                return defined('memberpress\coachkit\PATH');
+            case self::ADDON_MEMBERSHIP_MCP:
+                return defined('MMCP_PLUGIN_VERSION');
             default:
                 return false;
         }
     }
 
     /**
+     * Registers an admin notice while a standalone add-on that is now built in is active.
+     *
+     * The notice links to the Plugins screen and does not deactivate anything itself.
+     *
+     * @param string $plugin_file The standalone plugin file, relative to the plugins directory.
+     * @param string $label       The add-on name shown in the notice.
+     *
+     * @return boolean True when the standalone plugin is active, so the built-in copy should not load.
+     */
+    public static function standalone_addon_notice(string $plugin_file, string $label): bool
+    {
+        if (!self::is_plugin_active($plugin_file)) {
+            return false;
+        }
+
+        $notice = static function () use ($label) {
+            if (!current_user_can('activate_plugins')) {
+                return;
+            }
+
+            $plugins_url = is_network_admin() ? network_admin_url('plugins.php') : admin_url('plugins.php');
+
+            printf(
+                '<div class="notice notice-warning is-dismissible"><p>%s</p></div>',
+                wp_kses_post(
+                    sprintf(
+                        // Translators: %1$s: the add-on name, %2$s: the Plugins screen URL.
+                        __('MemberPress now includes %1$s. Please deactivate the standalone %1$s plugin on the <a href="%2$s">Plugins screen</a>.', 'memberpress'), // phpcs:ignore Generic.Files.LineLength.TooLong
+                        esc_html($label),
+                        esc_url($plugins_url)
+                    )
+                )
+            );
+        };
+
+        add_action('admin_notices', $notice);
+        add_action('network_admin_notices', $notice);
+
+        return true;
+    }
+
+    /**
+     * Returns true for a non-production environment or a site whose own
+     * address is a dev URL, where site reports are skipped.
+     *
+     * The environment type is checked first because it is local, while the
+     * dev-URL check may consult the licensing portal.
+     *
+     * @return boolean
+     */
+    public static function is_staging_or_dev(): bool
+    {
+        return !self::is_production_environment() || self::is_dev_url();
+    }
+
+    /**
+     * Returns true when WordPress reports a production environment, or is too
+     * old to report one.
+     *
+     * @return boolean
+     */
+    private static function is_production_environment(): bool
+    {
+        return !function_exists('wp_get_environment_type') || wp_get_environment_type() === 'production';
+    }
+
+    /**
      * Check if the current URL is a development URL.
+     *
+     * Both the network site host and the request's HTTP_HOST are checked
+     * against the local development heuristics. Only the network site host is
+     * ever sent to the licensing portal: HTTP_HOST is request-controlled, so
+     * classifying it remotely would let any Host header trigger a lookup. An
+     * alias the site is reached through (tunnel, mapped domain) is therefore
+     * a development URL only if the heuristics recognize it.
+     *
+     * Under WP-Cron or WP-CLI only the site's own address is checked: there
+     * the request's host (localhost for a server cron hitting wp-cron.php)
+     * says nothing about the site.
      *
      * @return boolean
      */
     public static function is_dev_url(): bool
     {
-        // Check both network site URL and HTTP_HOST.
-        $hosts_to_check = [];
-
-        // Get host from network_site_url.
-        $url = network_site_url('/');
-        $url = strtolower(trim($url));
-
-        // Need to get the host...so let's add the scheme so we can use wp_parse_url.
-        if (false === strpos($url, 'http://') && false === strpos($url, 'https://')) {
-            $url = 'http://' . $url;
-        }
-        $url_parts = wp_parse_url($url);
-        if (!empty($url_parts['host'])) {
-            $hosts_to_check[] = $url_parts['host'];
-        }
+        $site_host = wp_parse_url(network_site_url('/'), PHP_URL_HOST);
+        $site_host = is_string($site_host) ? strtolower($site_host) : '';
+        $hosts     = [$site_host];
 
         // Get host from $_SERVER['HTTP_HOST'] if available.
-        if (!empty($_SERVER['HTTP_HOST'])) {
-            $http_host = strtolower(trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_HOST'] ?? ''))));
+        if (!empty($_SERVER['HTTP_HOST']) && !wp_doing_cron() && !(defined('WP_CLI') && WP_CLI)) {
             // Remove port if present for consistency.
-            $http_host = preg_replace('/:\d+$/', '', $http_host);
-            if (!in_array($http_host, $hosts_to_check, true)) {
-                $hosts_to_check[] = $http_host;
-            }
+            $hosts[] = preg_replace(
+                '/:\d+$/',
+                '',
+                strtolower(trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_HOST']))))
+            );
         }
 
-        // Check each host for development indicators.
-        foreach ($hosts_to_check as $host) {
+        foreach (array_unique(array_filter($hosts)) as $host) {
             if (self::is_host_dev_environment($host)) {
                 return true;
             }
         }
 
-        return false;
+        return '' !== $site_host && self::is_test_activation_type($site_host);
     }
 
     /**
@@ -4492,30 +5113,137 @@ class MeprUtils
             }
         }
 
-        // Final check using licensing portal.
-        // Check transient first.
-        $type = get_transient('mepr_rp_activation_type_' . $host);
-        if ($type) {
-            return 'fail' === $type ? false : 'test' === $type;
+        return false;
+    }
+
+    /**
+     * Checks whether the licensing portal classifies the host as a test site.
+     *
+     * The classification is cached for a month. Every failure (transport
+     * error, rate limiting, a response without a type) is cached for an hour
+     * so an unreachable portal is asked again at most hourly. A failure keeps
+     * the previous classification of the same host when there is one, and
+     * reads as "not a test site" otherwise.
+     *
+     * The cache is a site option rather than a transient: with a persistent
+     * object cache installed, transients live only in that cache, and a cache
+     * that is down or evicting would turn every request into a fresh portal
+     * lookup. The classified host comes from the network site URL, so on
+     * multisite the whole network shares one entry.
+     *
+     * @param  string $host The host to classify.
+     * @return boolean
+     */
+    private static function is_test_activation_type(string $host): bool
+    {
+        $option = 'mepr_rp_activation_type';
+        $cached = get_site_option($option);
+
+        if (
+            is_array($cached)
+            && ($cached['host'] ?? '') === $host
+            && (int) ($cached['expires'] ?? 0) > time()
+        ) {
+            return 'test' === ($cached['type'] ?? '');
         }
 
         try {
-            MeprGrdLvlCtrl::init(true);
-            $response = \MemberPress\GroundLevel\Mothership\Api\Request::post(
-                'licenses/activations/check-type',
-                ['domain' => $host]
-            );
-            if ($response->isSuccess()) {
-                // Save domain activation type to transient for one month.
-                set_transient('mepr_rp_activation_type_' . $host, $response->type, MONTH_IN_SECONDS); // Cache the result for a month.
-                return 'test' === $response->type;
-            } else {
-                // Request failed. Remember this for an hour.
-                set_transient('mepr_rp_activation_type_' . $host, 'fail', HOUR_IN_SECONDS);
-            }
-        } catch (\Exception $e) {
-            return false;
+            $type = self::fetch_activation_type($host);
+        } catch (Exception $e) {
+            $type = '';
         }
-        return false;
+
+        $failed = '' === $type;
+
+        if ($failed && is_array($cached) && ($cached['host'] ?? '') === $host) {
+            $type = (string) ($cached['type'] ?? '');
+        }
+
+        update_site_option($option, [
+            'host'    => $host,
+            'type'    => $type,
+            'expires' => time() + ($failed ? HOUR_IN_SECONDS : MONTH_IN_SECONDS),
+        ]);
+
+        return 'test' === $type;
+    }
+
+    /**
+     * Asks the licensing portal how a domain is classified.
+     *
+     * Prefers the Mothership API client, which carries the site's Basic auth
+     * credentials when it has them. A build that drops the Mothership package
+     * has no client and no credentials to send, so it falls back to the same
+     * unauthenticated POST the client itself would issue on a site with no
+     * license key and no API token.
+     *
+     * The classification is advisory and feeds the dev-URL check, so an
+     * unreachable portal must never read as a positive result: every failure
+     * path returns an empty string and the caller treats that as "not a test
+     * domain".
+     *
+     * @param  string $host The host to classify.
+     * @return string The activation type, or an empty string on any failure.
+     */
+    private static function fetch_activation_type(string $host): string
+    {
+        $endpoint = 'licenses/activations/check-type';
+
+        if (class_exists(Request::class)) {
+            $response = memberpress()->container()->get(Request::class)->post($endpoint, ['domain' => $host]);
+
+            return $response->isSuccess() ? (string) $response->getData('type', '') : '';
+        }
+
+        $base = defined('MEPR_MOTHERSHIP_API_BASE_URL')
+            ? constant('MEPR_MOTHERSHIP_API_BASE_URL')
+            : 'https://licenses.caseproof.com/api/v1/';
+
+        $response = wp_remote_post(
+            trailingslashit($base) . $endpoint,
+            [
+                'timeout'     => 5,
+                'headers'     => [
+                    'Content-Type' => 'application/json; charset=utf-8',
+                    'Accept'       => 'application/json',
+                ],
+                'body'        => wp_json_encode(['domain' => $host]),
+                'data_format' => 'body',
+            ]
+        );
+
+        if (is_wp_error($response)) {
+            return '';
+        }
+
+        $code = (int) wp_remote_retrieve_response_code($response);
+
+        if ($code < 200 || $code >= 300) {
+            return '';
+        }
+
+        $body = json_decode(wp_remote_retrieve_body($response));
+
+        return is_object($body) && isset($body->type) ? (string) $body->type : '';
+    }
+
+    /**
+     * Registers a throwaway script handle, attaches a JS statement to it as inline script, and
+     * prints it immediately.
+     *
+     * Used to redirect the browser mid-render, before the rest of the page has a chance to
+     * render and let the user see a flash of content they should not see.
+     *
+     * @param string $handle       The script handle to register and print.
+     * @param string $js_statement The JS statement to run when the script prints, already
+     *                             escaped and encoded by the caller.
+     *
+     * @return void
+     */
+    public static function print_inline_redirect_script(string $handle, string $js_statement): void
+    {
+        wp_register_script($handle, false, [], MEPR_VERSION);
+        wp_add_inline_script($handle, $js_statement);
+        wp_print_scripts([$handle]);
     }
 }

@@ -14,13 +14,11 @@ class MeprSummaryEmailCtrl extends MeprBaseCtrl
         add_filter('cron_schedules', [$this, 'add_cron_schedule']);
         add_action('mepr_summary_email', [$this, 'send_summary_email']);
 
-        if (!wp_next_scheduled('mepr_summary_email')) {
-            try {
-                $date = new DateTime('next monday 00:05:00', new DateTimeZone('UTC'));
-                wp_schedule_event($date->getTimestamp(), 'mepr_summary_email_interval', 'mepr_summary_email');
-            } catch (Exception $e) {
-                // Fail silently for now.
-            }
+        try {
+            $date = new DateTime('next monday 00:05:00', new DateTimeZone('UTC'));
+            MeprUtils::schedule_event_on_init($date->getTimestamp(), 'mepr_summary_email_interval', 'mepr_summary_email');
+        } catch (Exception $e) {
+            // Fail silently for now.
         }
     }
 
@@ -38,6 +36,16 @@ class MeprSummaryEmailCtrl extends MeprBaseCtrl
         ];
 
         return $schedules;
+    }
+
+    /**
+     * Unschedules the summary email event.
+     *
+     * @return void
+     */
+    public static function unschedule_events()
+    {
+        wp_clear_scheduled_hook('mepr_summary_email');
     }
 
     /**

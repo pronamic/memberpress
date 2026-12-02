@@ -13,10 +13,10 @@ $admin_view         = isset($atts['admin_view']) ? $atts['admin_view'] : false;
 
 
       <?php
-        if (!empty($_REQUEST['mepr_process_login_form']) && !empty($_REQUEST['errors'])) {
-            // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
-            $errors = array_map('wp_kses_post', wp_unslash($_REQUEST['errors']));
-            MeprView::render('/readylaunch/shared/errors', get_defined_vars());
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display condition.
+        if (!empty($_REQUEST['mepr_process_login_form']) && MeprRequestErrors::has('login')) {
+            $login_errors = array_map('wp_kses_post', MeprRequestErrors::get('login'));
+            MeprView::render('/readylaunch/shared/errors', array_merge(get_defined_vars(), ['errors' => $login_errors]));
         }
 
 
@@ -29,7 +29,7 @@ $admin_view         = isset($atts['admin_view']) ? $atts['admin_view'] : false;
           </svg>
 
             <?php
-            echo MeprAppHelper::wp_kses($unauth->excerpt); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            echo wp_kses($unauth->excerpt, MeprAppHelper::kses_allowed_tags());
             ?>
         </div>
         <?php endif; ?>
@@ -47,12 +47,18 @@ $admin_view         = isset($atts['admin_view']) ? $atts['admin_view'] : false;
 
       <div id="mepr-template-login" class="mp_wrapper mp_login_form">
         <?php if (MeprUtils::is_user_logged_in() && ! $admin_view) : ?>
-            <?php if (!isset($_GET['mepr-unauth-page']) && (!isset($_GET['action']) || $_GET['action'] !== 'mepr_unauthorized')) : ?>
-                <?php if (is_page($login_page_id) && isset($redirect_to) && !empty($redirect_to)) : ?>
-              <script type="text/javascript">
-                window.location.href = "<?php echo esc_js(esc_url_raw(urldecode($redirect_to))); ?>";
-              </script>
-                <?php else : ?>
+            <?php if (!isset($_GET['mepr-unauth-page']) && (!isset($_GET['action']) || $_GET['action'] !== 'mepr_unauthorized')) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display condition. ?>
+                <?php if (is_page($login_page_id) && isset($redirect_to) && !empty($redirect_to)) :
+                    /*
+                     * Redirects mid-render, so the inline script is registered and printed
+                     * immediately here rather than queued for the footer, which would let
+                     * the rest of the page render before the browser navigates away.
+                     */
+                    MeprUtils::print_inline_redirect_script(
+                        'mepr-readylaunch-login-redirect',
+                        'window.location.href = ' . wp_json_encode(esc_url_raw(urldecode($redirect_to))) . ';'
+                    );
+                else : ?>
               <div class="mepr-already-logged-in">
                     <?php printf(
                         // Translators: %1$s: opening anchor tag, %2$s: closing anchor tag.
@@ -67,6 +73,7 @@ $admin_view         = isset($atts['admin_view']) ? $atts['admin_view'] : false;
             <?php endif; ?>
 
         <?php else : ?>
+            <?php // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display condition. ?>
             <?php if (isset($_GET['action']) && $_GET['action'] === 'mepr_unauthorized') : ?>
             <div class="mepr-unauthorized-message">
               <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -91,20 +98,19 @@ $admin_view         = isset($atts['admin_view']) ? $atts['admin_view'] : false;
             <h1><?php echo esc_html_x('Login', 'ui', 'memberpress'); ?></h1>
 
 
-            <?php // Nonce not necessary on this form seeing as the user isn't logged in yet. ?>
             <div class="mp-form-row mepr_username">
               <div class="mp-form-label">
                 <?php $uname_or_email_str = MeprHooks::apply_filters('mepr_login_uname_or_email_str', _x('Username or E-mail', 'ui', 'memberpress')); ?>
                 <?php $uname_str = MeprHooks::apply_filters('mepr_login_uname_str', _x('Username', 'ui', 'memberpress')); ?>
                 <label for="user_login" class="placeholder-text"><?php echo esc_html(($mepr_options->username_is_email) ? $uname_or_email_str : $uname_str); ?></label>
               </div>
-              <input type="text" name="log" required id="user_login" aria-describedby="mepr_error_msg" <?php echo !empty($_REQUEST['errors']) ? 'aria-invalid="true"' : ''; ?> value="<?php echo (isset($_REQUEST['log']) ? esc_attr(sanitize_text_field(wp_unslash($_REQUEST['log']))) : ''); ?>" />
+              <input type="text" name="log" required id="user_login" aria-describedby="mepr_error_msg" <?php echo MeprRequestErrors::has('login') ? 'aria-invalid="true"' : ''; ?> value="<?php echo (isset($_REQUEST['log']) ? esc_attr(sanitize_text_field(wp_unslash($_REQUEST['log']))) : ''); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only redisplay of the submitted login name. ?>" />
             </div>
             <div class="mp-form-row mepr_password">
               <div class="mp-form-label">
                 <label for="user_pass" class="placeholder-text"><?php echo esc_html_x('Password', 'ui', 'memberpress'); ?></label>
                 <div class="mp-hide-pw">
-                  <input type="password" name="pwd" required id="user_pass" aria-describedby="mepr_error_msg" <?php echo !empty($_REQUEST['errors']) ? 'aria-invalid="true"' : ''; ?> value="" />
+                  <input type="password" name="pwd" required id="user_pass" aria-describedby="mepr_error_msg" <?php echo MeprRequestErrors::has('login') ? 'aria-invalid="true"' : ''; ?> value="" />
                   <button type="button" class="button link mp-hide-pw hide-if-no-js" data-toggle="0" aria-label="<?php esc_attr_e('Show password', 'memberpress'); ?>">
                     <span class="dashicons dashicons-visibility" aria-hidden="true"></span>
                   </button>
@@ -113,7 +119,7 @@ $admin_view         = isset($atts['admin_view']) ? $atts['admin_view'] : false;
             </div>
             <?php MeprHooks::do_action('mepr_login_form_before_submit'); ?>
             <div class="mp-form-row mepr_remember_me">
-              <input name="rememberme" type="checkbox" id="rememberme" value="forever" <?php checked(isset($_REQUEST['rememberme'])); ?> />
+              <input name="rememberme" type="checkbox" id="rememberme" value="forever" <?php checked(isset($_REQUEST['rememberme'])); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only redisplay of the checkbox state. ?> />
               <label for="rememberme"><?php echo esc_html_x('Remember Me', 'ui', 'memberpress'); ?></label>
 
             </div>

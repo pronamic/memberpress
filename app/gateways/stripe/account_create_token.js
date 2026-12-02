@@ -2,10 +2,7 @@ jQuery(function ($) {
   let $stripePaymentForm = $('#mepr-stripe-payment-form'),
       $cardElement = $('#card-element'),
       billingDetails = getBillingDetails(),
-      stripe = Stripe(MeprStripeAccountForm.public_key, {
-        locale: $cardElement.data('locale-code').toLowerCase(),
-        apiVersion: MeprStripeAccountForm.api_version
-      }),
+      stripe = initStripe(),
       elements = stripe.elements({
         mode: 'setup',
         currency: MeprStripeAccountForm.currency,
@@ -92,6 +89,29 @@ jQuery(function ($) {
       submitting = false;
     });
   });
+
+  /**
+   * Initialize Stripe, tolerating pinned Stripe.js builds that reject apiVersion.
+   *
+   * Another plugin may swap js.stripe.com/v3 for a pinned release, which throws
+   * when apiVersion is passed to the constructor; retry without it so the
+   * Payment Element still mounts (the API version is pinned server-side anyway).
+   *
+   * @return {object} The Stripe instance.
+   */
+  function initStripe() {
+    let options = {
+      locale: $cardElement.data('locale-code').toLowerCase(),
+      apiVersion: MeprStripeAccountForm.api_version
+    };
+
+    try {
+      return Stripe(MeprStripeAccountForm.public_key, options);
+    } catch (e) {
+      delete options.apiVersion;
+      return Stripe(MeprStripeAccountForm.public_key, options);
+    }
+  }
 
   /**
    * Get the billing details object to pass to Stripe

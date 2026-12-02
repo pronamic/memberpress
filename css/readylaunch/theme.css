@@ -503,6 +503,7 @@ a:visited {
 a:hover, a:focus, a:active {
   color: #191970;
 }
+
 a:focus {
   outline: thin dotted;
 }
@@ -742,9 +743,14 @@ input[type=submit].btn-link {
   position: relative;
   z-index: 999;
   background-color: #06429E;
+  color: #fff;
   justify-content: space-between;
   align-items: center;
   padding: 0.5rem 1rem;
+}
+.site-header .mepr-header-actions {
+  display: flex;
+  align-items: center;
 }
 .site-header .site-branding__logo {
   display: block;
@@ -755,6 +761,12 @@ input[type=submit].btn-link {
 .mepr-guest-layout .site-branding img.site-logo {
   max-height: 100px;
   width: 100%;
+}
+.site-header .site-branding__title,
+.site-header .site-title {
+  color: inherit;
+  font-size: 1.5rem;
+  font-weight: 600;
 }
 
 .mepr-guest-layout main{
@@ -811,6 +823,24 @@ input[type=submit].btn-link {
   color: #fff;
   width: 1.5rem;
   height: 1.5rem;
+}
+.site-header .mepr-header-login-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: inherit;
+  text-decoration: none;
+  font-size: 0.875rem;
+  font-weight: 500;
+  padding: 0.4rem 0.75rem;
+  border-radius: 4px;
+}
+.site-header .mepr-header-login-link:hover {
+  background: rgba(0, 0, 0, 0.15);
+}
+.site-header .mepr-header-login-link svg {
+  width: 18px;
+  height: 18px;
 }
 .site-header .dropdown__item,
 .site-header .dropdown a {
@@ -958,4 +988,94 @@ input[type=submit].btn-link {
     padding-left: 3rem !important;
     padding-right: 0;
   }
+}
+
+/*--------------------------------------------------------------
+# Cart Icon & Badge (shared across all ReadyLaunch pages)
+--------------------------------------------------------------*/
+.mepr-cart-icon-link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin-right: 12px;
+  color: inherit;
+  text-decoration: none;
+}
+.mepr-cart-icon-link svg {
+  width: 22px;
+  height: 22px;
+}
+.mepr-cart-icon-link:hover {
+  opacity: 0.8;
+}
+.mepr-cart-badge {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  background: #16a34a;
+  color: #fff;
+  font-size: 0.6rem;
+  font-weight: 700;
+  min-width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+/* Cart icon wrapper for dropdown positioning */
+.mepr-cart-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin-right: 12px;
+}
+
+/* Cart icon dropdown removed — icon links directly to /cart page. */
+
+/*--------------------------------------------------------------
+# Suppress theme sidebar/widget content on ReadyLaunch pages
+--------------------------------------------------------------*/
+
+/* Hide any stray elements inside #page that aren't our header or main */
+body.mepr-pro-template #page > *:not(#masthead):not(#primary):not(script):not(style):not(link) {
+  display: none !important;
+}
+
+/* Hide WordPress widgets — both legacy and Gutenberg block widgets */
+body.mepr-pro-template .widget_archive,
+body.mepr-pro-template .widget_categories,
+body.mepr-pro-template .widget_recent_entries,
+body.mepr-pro-template .widget_recent_comments,
+body.mepr-pro-template .widget_meta,
+body.mepr-pro-template .wp-block-archives,
+body.mepr-pro-template .wp-block-categories,
+body.mepr-pro-template .wp-block-latest-posts,
+body.mepr-pro-template .wp-block-latest-comments,
+body.mepr-pro-template .wp-block-calendar,
+body.mepr-pro-template .wp-block-tag-cloud,
+body.mepr-pro-template .wp-block-search,
+body.mepr-pro-template .wp-block-rss,
+body.mepr-pro-template #secondary,
+body.mepr-pro-template .sidebar {
+  display: none !important;
+}
+
+/* Hide the global footer widget area on cart/shop pages */
+body.mepr-pro-template .mepr-rl-footer-widgets:empty,
+body.mepr-pro-template .mepr-rl-global-footer-widget .wp-block-archives,
+body.mepr-pro-template .mepr-rl-global-footer-widget .wp-block-categories {
+  display: none !important;
+}
+
+/* Hide theme-injected sidebars/widgets outside #page (from wp_footer hooks) */
+body.mepr-pro-template > aside,
+body.mepr-pro-template > .sidebar,
+body.mepr-pro-template > #secondary,
+body.mepr-pro-template > .widget-area:not([class*="mepr-"]) {
+  display: none !important;
 }

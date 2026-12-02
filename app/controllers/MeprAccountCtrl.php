@@ -7,6 +7,13 @@ if (!defined('ABSPATH')) {
 class MeprAccountCtrl extends MeprBaseCtrl
 {
     /**
+     * Tracks if the account nonce has already been verified in this request.
+     *
+     * @var boolean
+     */
+    private static $account_nonce_verified = false;
+
+    /**
      * Loads hooks for account-related actions and filters.
      *
      * @return void
@@ -16,7 +23,7 @@ class MeprAccountCtrl extends MeprBaseCtrl
         add_action('wp_enqueue_scripts', [$this,  'enqueue_scripts']);
         add_action('init', [$this,  'maybe_update_username']); // Need to use init for cookie stuff and to get old and new emails.
         add_action('mepr_above_checkout_form', [$this,  'maybe_show_broken_sub_message']); // Show message on checkout form with link to update broken sub.
-        add_action('wp_ajax_save_profile_changes', [$this, 'save_profile_fields']);
+        add_action('wp_ajax_mepr_save_profile_changes', [$this, 'save_profile_fields']);
         add_action('wp_ajax_mepr_process_update_account_form', [$this, 'process_update_account_form_ajax']);
 
 
@@ -86,12 +93,16 @@ class MeprAccountCtrl extends MeprBaseCtrl
                     MeprView::render('/shared/errors', get_defined_vars());
                     ?>
           <!-- Hidden signup form -->
-          <script>
-            jQuery(document).ready(function($) {
-              $('input[value="' + <?php echo (int) $prd_id; ?> +'"]').closest('form').hide();
-            });
-          </script>
                     <?php
+                    $mepr_hidden_signup_form_handle = wp_unique_id('mepr-account-hidden-signup-form-' . (int) $prd_id . '-');
+                    wp_register_script($mepr_hidden_signup_form_handle, false, ['jquery'], MEPR_VERSION);
+                    wp_add_inline_script(
+                        $mepr_hidden_signup_form_handle,
+                        'jQuery(document).ready(function($) {' .
+                        ' $(\'input[value="\' + ' . wp_json_encode((int) $prd_id) . ' + \'"]\').closest(\'form\').hide();' .
+                        ' });'
+                    );
+                    wp_print_scripts(['jquery', $mepr_hidden_signup_form_handle]);
                 }
             }
         }
@@ -109,6 +120,13 @@ class MeprAccountCtrl extends MeprBaseCtrl
             isset($_POST['mepr-process-account']) && $_POST['mepr-process-account'] === 'Y' &&
             isset($_POST['mepr_account_nonce']) && wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['mepr_account_nonce'])), 'update_account')
         ) {
+            // Remember that we've successfully verified the form nonce here,
+            // before any auth cookie/session state is touched. `home()` can
+            // then skip its own `check_admin_referer()` call which would
+            // otherwise re-verify the same nonce against a session token
+            // that may have been rotated by maybe_update_username_to_email().
+            self::$account_nonce_verified = true;
+
             $mepr_user = MeprUtils::get_currentuserinfo();
             $new_email = sanitize_email(wp_unslash($_POST['user_email'] ?? ''));
 
@@ -143,16 +161,46 @@ class MeprAccountCtrl extends MeprBaseCtrl
             $old_email !== $new_email &&
             ! username_exists($new_email) // Make sure no one else has this email as their username.
         ) {
+            // Build the update payload. When display_name still matches the old user_login
+            // (WordPress' default at registration when no first/last name is set) or is an email, bump it
+            // too so places that fall back to display_name (e.g. the ReadyLaunch header
+            // avatar block) don't keep rendering the old email after the change.
+            $update_display_name = (isset($mepr_user->display_name) && ($mepr_user->display_name === $mepr_user->user_email || $mepr_user->display_name === $mepr_user->user_login));
+            $data                = ['user_login' => $new_email];
+            $formats             = ['%s'];
+
+            if ($update_display_name) {
+                $data['display_name'] = $new_email;
+                $formats[]            = '%s';
+            }
+
             // Some trickery here to keep the user logged in.
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             $wpdb->update(
                 $wpdb->users,
-                ['user_login' => $new_email],
+                $data,
                 ['ID' => $mepr_user->ID],
-                ['%s'],
+                $formats,
                 ['%d']
             );
+
+            // Keep the caller's in-memory MeprUser in sync with what we just
+            // wrote. Without this, the subsequent `$mepr_user->store()` call
+            // in the caller (which goes through wp_update_user() and
+            // array_merges the in-memory record over the fresh DB row) will
+            // This silently reverts display_name back to the old value — leaving
+            // the ReadyLaunch header rendering the old email forever.
+            // The user_login field is not touched by wp_update_user(), but we mirror
+            // it here anyway for consistency.
+            if ($mepr_user instanceof MeprUser) {
+                $mepr_user->user_login = $new_email;
+                if ($update_display_name) {
+                    $mepr_user->display_name = $new_email;
+                }
+            }
+
             clean_user_cache($mepr_user->ID); // Get rid of the user cache.
+            // The auth cookie embeds the username, so changing user_login invalidates it and the login must be re-issued.
             wp_clear_auth_cookie(); // Clear their old cookie.
             wp_set_current_user($mepr_user->ID); // Set the current user again.
             wp_set_auth_cookie($mepr_user->ID, true, false); // Log the user back in w/out knowing their password.
@@ -186,11 +234,11 @@ class MeprAccountCtrl extends MeprBaseCtrl
                 }
             }
 
-            wp_register_style('jquery-magnific-popup', $popup_ctrl->popup_css);
-            wp_enqueue_style('mp-account', MEPR_CSS_URL . '/account.css', ['jquery-magnific-popup'], MEPR_VERSION);
+            $popup_ctrl->enqueue_dialog_assets();
+            wp_enqueue_style('mp-account', MEPR_CSS_URL . '/account.css', ['mepr-dialog'], MEPR_VERSION);
 
-            wp_register_script('jquery-magnific-popup', $popup_ctrl->popup_js, ['jquery']);
-            wp_enqueue_script('mp-account', MEPR_JS_URL . '/account.js', ['jquery','jquery-magnific-popup'], MEPR_VERSION);
+            wp_enqueue_script('mp-account', MEPR_JS_URL . '/account.js', ['jquery','mepr-dialog'], MEPR_VERSION);
+            MeprAccountHelper::add_suspend_confirm_message('mp-account');
 
             $pms = $mepr_options->payment_methods();
 
@@ -206,22 +254,11 @@ class MeprAccountCtrl extends MeprBaseCtrl
 
             // Check if there's a phone field.
             if ($has_phone) {
-                wp_enqueue_style('mepr-phone-css', MEPR_CSS_URL . '/vendor/intlTelInput.min.css', '', '16.0.0');
+                wp_enqueue_style('mepr-phone-css', MEPR_CSS_URL . '/vendor/intlTelInput.min.css', '', MEPR_INTL_TEL_INPUT_CSS_VERSION);
                 wp_enqueue_style('mepr-tel-config-css', MEPR_CSS_URL . '/tel_input.css', '', MEPR_VERSION);
-                wp_enqueue_script('mepr-phone-js', MEPR_JS_URL . '/vendor/intlTelInput.js', '', '16.0.0', true);
+                wp_enqueue_script('mepr-phone-js', MEPR_JS_URL . '/vendor/intlTelInput.js', '', MEPR_INTL_TEL_INPUT_VERSION, true);
                 wp_enqueue_script('mepr-tel-config-js', MEPR_JS_URL . '/tel_input.js', ['mepr-phone-js', 'mp-account'], MEPR_VERSION, true);
-                wp_localize_script('mepr-tel-config-js', 'meprTel', MeprHooks::apply_filters('mepr_phone_input_config', [
-                    'defaultCountry' => strtolower(get_option('mepr_biz_country')),
-                    'utilsUrl'       => MEPR_JS_URL . '/vendor/intlTelInputUtils.js',
-                    'onlyCountries'  => '',
-                    'i18n'           => [
-                        'selectCountryCode'  => esc_html__('Select country code', 'memberpress'),
-                        'countryCodeOptions' => esc_html__('Country code options', 'memberpress'),
-                        'countryChangedTo'   => esc_html__('Country changed to', 'memberpress'),
-                        'countryCode'        => esc_html__('country code', 'memberpress'),
-                        'phoneNumberInput'   => esc_html__('Phone number input', 'memberpress'),
-                    ],
-                ]));
+                wp_localize_script('mepr-tel-config-js', 'meprTel', MeprHooks::apply_filters('mepr_phone_input_config', MeprUtils::get_phone_input_config()));
             }
         }
     }
@@ -246,15 +283,76 @@ class MeprAccountCtrl extends MeprBaseCtrl
 
         $delim = MeprAppCtrl::get_param_delimiter_char($account_url);
 
-        if (MeprReadyLaunchCtrl::template_enabled('account') || MeprAppHelper::has_block('memberpress/pro-account-tabs')) {
+        if (MeprReadyLaunchCtrl::template_enabled('account') || MeprAppHelper::has_block('memberpress/pro-account-tabs') || MeprHooks::apply_filters('mepr_pro_templates_has_account_block', false)) {
             MeprView::render('/readylaunch/account/nav', get_defined_vars());
         } else {
+            // Only the classic nav renders the account errors.
+            MeprRequestErrors::restore('account');
             MeprView::render('/account/nav', get_defined_vars());
         }
 
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only navigation parameter.
         $action = MeprHooks::apply_filters('mepr_account_action', (isset($_REQUEST['action'])) ? sanitize_text_field(wp_unslash($_REQUEST['action'])) : false);
 
 
+        $this->dispatch_account_action($action, $atts);
+    }
+
+    /**
+     * Returns just the account nav HTML for use by ReadyLaunch blocks.
+     *
+     * @param array $atts Attributes (layout, nav_style).
+     *
+     * @return string
+     */
+    public function render_nav_html($atts = [])
+    {
+        $account_url          = MeprUtils::get_account_url();
+        $delim                = MeprAppCtrl::get_param_delimiter_char($account_url);
+        $layout               = isset($atts['layout']) ? $atts['layout'] : 'vertical';
+        $nav_style            = isset($atts['nav_style']) ? $atts['nav_style'] : '';
+        $omit_content_wrapper = true;
+
+        return MeprView::get_string('/readylaunch/account/nav', get_defined_vars());
+    }
+
+    /**
+     * Returns just the account content HTML for use by ReadyLaunch blocks.
+     *
+     * @param array $atts Attributes (show_welcome_image, welcome_image).
+     *
+     * @return string
+     */
+    public function render_content_html($atts = [])
+    {
+        add_filter('mepr_pro_templates_has_account_block', '__return_true');
+
+        $html = MeprView::capture(function () use ($atts) {
+            $action = MeprHooks::apply_filters(
+                'mepr_account_action',
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only navigation parameter.
+                isset($_REQUEST['action']) ? sanitize_text_field(wp_unslash($_REQUEST['action'])) : false
+            );
+
+            $this->dispatch_account_action($action, $atts);
+        });
+
+        return $html;
+    }
+
+    /**
+     * Dispatch an account-page action to its handler.
+     *
+     * Shared by {@see self::render()} (which echoes directly) and
+     * {@see self::render_content_html()} (which buffers the output). Each handler echoes
+     * its own markup, so capturing the output is the caller's responsibility.
+     *
+     * @param  string|false $action The resolved account action.
+     * @param  array        $atts   Attributes passed through to the action handlers.
+     * @return void
+     */
+    private function dispatch_account_action($action, $atts = []): void
+    {
         switch ($action) {
             case 'payments':
                 $this->payments();
@@ -280,16 +378,34 @@ class MeprAccountCtrl extends MeprBaseCtrl
             case 'upgrade':
                 $this->upgrade();
                 break;
+            case '2fa':
+                /*
+                 * The Two Factor plugin prints its own inline scripts and styles here.
+                 * The output is passed through a wrapping buffer callback, and the
+                 * account home is shown when no listener printed anything.
+                 */
+                ob_start(static function ($buffer) {
+                    return '<div class="mepr-2fa-wrapper">' . $buffer . '</div>';
+                });
+                MeprHooks::do_action('mepr_account_nav_content', $action, $atts);
+
+                if (ob_get_length() > 0) {
+                    ob_end_flush();
+                } else {
+                    ob_end_clean();
+                    $this->home($atts);
+                }
+                break;
             default:
                 // Allows you to override the content for a nav tab.
-                ob_start();
-                MeprHooks::do_action('mepr_account_nav_content', $action, $atts);
-                $custom_content = ob_get_clean();
+                $custom_content = MeprView::capture(static function () use ($action, $atts) {
+                    MeprHooks::do_action('mepr_account_nav_content', $action, $atts);
+                });
 
                 if (empty($custom_content)) {
                     $this->home($atts);
                 } else {
-                    echo '<div class="mepr-' . esc_attr($action) . '-wrapper">' . $custom_content . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+                    echo '<div class="mepr-' . esc_attr($action) . '-wrapper">' . $custom_content . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Custom tab content is trusted hook markup.
                 }
         }
 
@@ -329,26 +445,36 @@ class MeprAccountCtrl extends MeprBaseCtrl
             MeprUtils::is_post_request() &&
             isset($_POST['mepr-process-account']) && $_POST['mepr-process-account'] === 'Y'
         ) {
-            check_admin_referer('update_account', 'mepr_account_nonce');
+            // The maybe_update_username() callback (hooked to init) may have already verified this
+            // exact nonce before rotating the auth cookie. Re-verifying here after
+            // a cookie rotation would fail because the nonce is signed with the
+            // session token (GH #3489 — "link you followed has expired" wp_die).
+            // Only run check_admin_referer() when it hasn't been verified yet.
+            if (! self::$account_nonce_verified) {
+                check_admin_referer('update_account', 'mepr_account_nonce');
+            }
             $errors = MeprUsersCtrl::validate_extra_profile_fields(null, null, $mepr_current_user);
             $errors = MeprUser::validate_account($_POST, $errors);
             $errors = MeprHooks::apply_filters('mepr_validate_account', $errors, $mepr_current_user);
 
             if (empty($errors)) {
-                // Need to find a better way to do this eventually but for now update the user's email.
+                // The username/email rename (and its auth-cookie rotation) is handled
+                // earlier on `init` by maybe_update_username(); here we only persist the
+                // email field. The store() triggers profile_update, which flags the
+                // gateway billing sync.
                 $new_email = sanitize_email(wp_unslash($_POST['user_email'] ?? ''));
 
                 if ($mepr_current_user->user_email !== $new_email) {
                     $mepr_current_user->user_email = $new_email;
                     $mepr_current_user->store();
+                    // Fires only on a real email change. Consumers that need to
+                    // re-sync billing details to a gateway listen to
+                    // mepr_user_billing_details_changed, which also fires on
+                    // saves where nothing changed.
                     MeprHooks::do_action('mepr_update_new_user_email', $mepr_current_user);
                 }
 
-                // Save the usermeta.
                 $saved = MeprUsersCtrl::save_extra_profile_fields($mepr_current_user->ID, true);
-                if ($saved) {
-                    $message = __('Your account has been saved.', 'memberpress');
-                }
 
                 // Reload the user now that we've updated it's info.
                 $mepr_current_user = new MeprUser($mepr_current_user->ID);
@@ -356,15 +482,20 @@ class MeprAccountCtrl extends MeprBaseCtrl
                 MeprHooks::do_action('mepr_save_account', $mepr_current_user);
                 // Do not call mepr-account-updated here - it's already called in save_extra_profile_fields() above
                 // MeprEvent::record('member-account-updated', $mepr_current_user);.
+                if ($saved) {
+                    MeprUtils::wp_redirect($account_url . $delim . 'action=home&message=account_saved');
+                }
             }
         } elseif (isset($_REQUEST['message']) && $_REQUEST['message'] === 'password_updated') {
             $message = __('Your password was successfully updated.', 'memberpress');
+        } elseif (isset($_REQUEST['message']) && $_REQUEST['message'] === 'account_saved') {
+            $message = __('Your account has been saved.', 'memberpress');
         }
 
         // Load user last in case we saved above, we want the saved info to show up!
         $mepr_current_user = new MeprUser($mepr_current_user->ID);
 
-        if (( MeprReadyLaunchCtrl::template_enabled('account') || MeprAppHelper::has_block('memberpress/pro-account-tabs') )) {
+        if (( MeprReadyLaunchCtrl::template_enabled('account') || MeprAppHelper::has_block('memberpress/pro-account-tabs') || MeprHooks::apply_filters('mepr_pro_templates_has_account_block', false) )) {
             if (is_array($atts)) {
                 extract($atts, EXTR_SKIP);
             }
@@ -382,7 +513,7 @@ class MeprAccountCtrl extends MeprBaseCtrl
             }
 
             static $unique_suffix = 0;
-            $unique_suffix++;
+            ++$unique_suffix;
 
             $first_name_value = '';
             if (isset($user_first_name)) {
@@ -399,14 +530,14 @@ class MeprAccountCtrl extends MeprBaseCtrl
             }
 
             $custom_fields = MeprUsersHelper::get_custom_fields();
-            ob_start();
-            foreach ($custom_fields as $custom_field) {
-                if (isset($custom_field->show_in_account) && ! $custom_field->show_in_account) {
-                    continue;
+            $custom_fields_values = MeprView::capture(static function () use ($custom_fields, $mepr_current_user) {
+                foreach ($custom_fields as $custom_field) {
+                    if (isset($custom_field->show_in_account) && ! $custom_field->show_in_account) {
+                        continue;
+                    }
+                    MeprUsersHelper::render_pro_templates_custom_field_values($custom_field, $mepr_current_user);
                 }
-                MeprUsersHelper::render_pro_templates_custom_field_values($custom_field, $mepr_current_user);
-            }
-            $custom_fields_values = ob_get_clean();
+            });
 
             $has_welcome_image = $welcome_image = null;
 
@@ -447,6 +578,7 @@ class MeprAccountCtrl extends MeprBaseCtrl
         $account_url       = $mepr_options->account_page_url();
         $delim             = MeprAppCtrl::get_param_delimiter_char($account_url);
 
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only error flag for display.
         if (isset($_REQUEST['error'])) {
             if ($_REQUEST['error'] === 'weak') {
                 $errors = [__('Password update failed, please check that your password meets the minimum strength requirement.', 'memberpress')];
@@ -454,6 +586,7 @@ class MeprAccountCtrl extends MeprBaseCtrl
                 $errors = [__('Password update failed, please be sure your passwords match and try again.', 'memberpress')];
             }
         }
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended
 
         if (MeprReadyLaunchCtrl::template_enabled('account')) {
             MeprView::render('/readylaunch/account/password', get_defined_vars());
@@ -477,7 +610,7 @@ class MeprAccountCtrl extends MeprBaseCtrl
         $account_url       = esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'] ?? '')); // Use URI for BuddyPress compatibility.
         $delim             = MeprAppCtrl::get_param_delimiter_char($account_url);
         $perpage           = MeprHooks::apply_filters('mepr_payments_per_page', 10);
-        $curr_page         = (isset($_GET['currpage']) && is_numeric($_GET['currpage'])) ? max(1, intval(wp_unslash($_GET['currpage']))) : 1;
+        $curr_page         = (isset($_GET['currpage']) && is_numeric($_GET['currpage'])) ? max(1, intval(wp_unslash($_GET['currpage']))) : 1; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only pagination parameter.
         $start             = ($curr_page - 1) * $perpage;
         $end               = $start + $perpage;
 
@@ -527,7 +660,7 @@ class MeprAccountCtrl extends MeprBaseCtrl
         $account_url       = esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'] ?? '')); // Use URI for BuddyPress compatibility.
         $delim             = MeprAppCtrl::get_param_delimiter_char($account_url);
         $perpage           = MeprHooks::apply_filters('mepr_subscriptions_per_page', 10);
-        $curr_page         = (isset($_GET['currpage']) && is_numeric($_GET['currpage'])) ? max(1, intval(wp_unslash($_GET['currpage']))) : 1;
+        $curr_page         = (isset($_GET['currpage']) && is_numeric($_GET['currpage'])) ? max(1, intval(wp_unslash($_GET['currpage']))) : 1; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only pagination parameter.
         $start             = ($curr_page - 1) * $perpage;
         $end               = $start + $perpage;
 
@@ -578,8 +711,10 @@ class MeprAccountCtrl extends MeprBaseCtrl
      */
     public function suspend()
     {
+        $sub_id = $this->verify_sub_action_nonce('mepr_suspend_sub_');
+
         $mepr_current_user = MeprUtils::get_currentuserinfo();
-        $sub               = new MeprSubscription(intval(wp_unslash($_GET['sub'] ?? 0)));
+        $sub               = new MeprSubscription($sub_id);
         $errors            = [];
         $message           = '';
 
@@ -606,8 +741,10 @@ class MeprAccountCtrl extends MeprBaseCtrl
      */
     public function resume()
     {
+        $sub_id = $this->verify_sub_action_nonce('mepr_resume_sub_');
+
         $mepr_current_user = MeprUtils::get_currentuserinfo();
-        $sub               = new MeprSubscription(intval(wp_unslash($_GET['sub'] ?? 0)));
+        $sub               = new MeprSubscription($sub_id);
         $errors            = [];
         $message           = '';
 
@@ -634,8 +771,10 @@ class MeprAccountCtrl extends MeprBaseCtrl
      */
     public function cancel()
     {
+        $sub_id = $this->verify_sub_action_nonce('mepr_cancel_sub_');
+
         $mepr_current_user = MeprUtils::get_currentuserinfo();
-        $sub               = new MeprSubscription(intval(wp_unslash($_GET['sub'] ?? 0)));
+        $sub               = new MeprSubscription($sub_id);
         $errors            = [];
         $message           = '';
         $success_message   = __('Your subscription was successfully cancelled.', 'memberpress');
@@ -647,6 +786,19 @@ class MeprAccountCtrl extends MeprBaseCtrl
         } elseif ((int) $sub->user_id === $mepr_current_user->ID) {
             $already_cancelled = true;
             $pm                = $sub->payment_method();
+
+            // The cancel flags are internal; a member's request must not set them.
+            unset(
+                $_REQUEST['expire'],
+                $_REQUEST['silent'],
+                $_REQUEST['limit_payment_cycles'],
+                $_GET['expire'],
+                $_GET['silent'],
+                $_GET['limit_payment_cycles'],
+                $_POST['expire'],
+                $_POST['silent'],
+                $_POST['limit_payment_cycles']
+            );
 
             if ($pm->can('cancel-subscriptions')) {
                 try {
@@ -662,6 +814,29 @@ class MeprAccountCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Verifies the CSRF nonce for a subscription management action (cancel/suspend/resume).
+     *
+     * The account-page links carry a per-subscription nonce created in
+     * MeprBaseGateway::print_user_account_subscription_row_actions(). Without this
+     * check a malicious page could force a logged-in member to cancel, suspend or
+     * resume their own subscriptions via a simple forged GET request.
+     *
+     * @param  string $action_prefix Nonce action prefix (e.g. 'mepr_cancel_sub_').
+     * @return integer The verified subscription ID.
+     */
+    private function verify_sub_action_nonce($action_prefix): int
+    {
+        $sub_id = intval(wp_unslash($_GET['sub'] ?? 0));
+        $nonce  = isset($_REQUEST['_wpnonce']) ? sanitize_text_field(wp_unslash($_REQUEST['_wpnonce'])) : '';
+
+        if (!wp_verify_nonce($nonce, $action_prefix . $sub_id)) {
+            wp_die(esc_html__('Security check failed.', 'memberpress'));
+        }
+
+        return $sub_id;
+    }
+
+    /**
      * Updates a user's subscription information.
      *
      * @return void
@@ -669,7 +844,8 @@ class MeprAccountCtrl extends MeprBaseCtrl
     public function update()
     {
         $mepr_current_user = MeprUtils::get_currentuserinfo();
-        $sub               = new MeprSubscription(intval(wp_unslash($_REQUEST['sub'] ?? 0)));
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- subscription limited to the current user's own subscription; POST processing is nonce-checked by the gateway update form handler.
+        $sub = new MeprSubscription(intval(wp_unslash($_REQUEST['sub'] ?? 0)));
 
         if ((int) $sub->user_id === $mepr_current_user->ID) {
             $pm             = $sub->payment_method();
@@ -765,6 +941,7 @@ class MeprAccountCtrl extends MeprBaseCtrl
      */
     public function upgrade()
     {
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only subscription lookup to render the form.
         $sub = new MeprSubscription(intval(wp_unslash($_GET['sub'] ?? 0)));
         $prd = $sub->product();
         $grp = $prd->group();
@@ -774,13 +951,15 @@ class MeprAccountCtrl extends MeprBaseCtrl
             ? $grp->url()
             : $mepr_options->account_page_url();
 
-        // TODO: Uyeah, we may want to come up with a more elegant solution here
-        // for now we have to do a js redirect because we're in mid-page render.
-        ?>
-    <script>
-      top.window.location = '<?php echo esc_js(esc_url_raw($redirect_url)); ?>';
-    </script>
-        <?php
+        /*
+         * Redirects mid-render, so the inline script is registered and printed
+         * immediately here rather than queued for the footer, which would let
+         * the rest of the page render before the browser navigates away.
+         */
+        MeprUtils::print_inline_redirect_script(
+            'mepr-account-upgrade-redirect',
+            'top.window.location = ' . wp_json_encode(esc_url_raw($redirect_url)) . ';'
+        );
     }
 
     /**
@@ -827,9 +1006,9 @@ class MeprAccountCtrl extends MeprBaseCtrl
         $content_length = strlen($content);
 
         if (MeprUtils::is_user_logged_in()) {
-            ob_start();
-            MeprAccountCtrl::render($atts);
-            $content .= ob_get_clean();
+            $content .= MeprView::capture(function () use ($atts) {
+                MeprAccountCtrl::render($atts);
+            });
         } else {
             $content = do_shortcode(MeprRulesCtrl::unauthorized_message($post));
         }
@@ -847,26 +1026,27 @@ class MeprAccountCtrl extends MeprBaseCtrl
     public function get_account_links()
     {
         $mepr_options = MeprOptions::fetch();
-        ob_start();
-
-        if (MeprUtils::is_user_logged_in()) {
-            $account_url = $mepr_options->account_page_url();
-            $logout_url  = MeprUtils::logout_url();
-            if (MeprReadyLaunchCtrl::template_enabled('account')) {
-                MeprView::render('/readylaunch/account/logged_in_template', get_defined_vars());
+        $view_vars    = get_defined_vars();
+        $html         = MeprView::capture(static function () use ($mepr_options, $view_vars) {
+            if (MeprUtils::is_user_logged_in()) {
+                $account_url = $mepr_options->account_page_url();
+                $logout_url  = MeprUtils::logout_url();
+                if (MeprReadyLaunchCtrl::template_enabled('account')) {
+                    MeprView::render('/readylaunch/account/logged_in_template', get_defined_vars() + $view_vars);
+                } else {
+                    MeprView::render('/account/logged_in_template', get_defined_vars() + $view_vars);
+                }
             } else {
-                MeprView::render('/account/logged_in_template', get_defined_vars());
+                $login_url = MeprUtils::login_url();
+                if (MeprReadyLaunchCtrl::template_enabled('account')) {
+                    MeprView::render('/readylaunch/account/logged_out_template', get_defined_vars() + $view_vars);
+                } else {
+                    MeprView::render('/account/logged_out_template', get_defined_vars() + $view_vars);
+                }
             }
-        } else {
-            $login_url = MeprUtils::login_url();
-            if (MeprReadyLaunchCtrl::template_enabled('account')) {
-                MeprView::render('/readylaunch/account/logged_out_template', get_defined_vars());
-            } else {
-                MeprView::render('/account/logged_out_template', get_defined_vars());
-            }
-        }
+        });
 
-        return ob_get_clean();
+        return $html;
     }
 
     /**
@@ -922,8 +1102,8 @@ class MeprAccountCtrl extends MeprBaseCtrl
                 return wpautop(stripslashes(do_shortcode($usermeta[$atts['field']])));
             break;
             default:
-                // Make sure field actually exists.
-                if (isset($usermeta[$atts['field']]) && !empty($usermeta[$atts['field']])) {
+                // Make sure field exists and is renderable; never return a passed-through object/array (fatals on string coercion).
+                if (isset($usermeta[$atts['field']]) && is_scalar($usermeta[$atts['field']]) && !empty($usermeta[$atts['field']])) {
                     return $usermeta[$atts['field']];
                 }
                 break;
@@ -944,6 +1124,8 @@ class MeprAccountCtrl extends MeprBaseCtrl
         $mepr_options = MeprOptions::fetch();
         $account_url  = $mepr_options->account_page_url();
         $delim        = MeprAppCtrl::get_param_delimiter_char($account_url);
+
+        check_admin_referer('update_password', 'mepr_account_nonce');
 
         $user = MeprUtils::get_currentuserinfo();
 
@@ -975,21 +1157,21 @@ class MeprAccountCtrl extends MeprBaseCtrl
      */
     public function save_profile_fields()
     {
-        // Check for nonce security.
-        if (isset($_POST['nonce']) && ! wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['nonce'])), 'mepr_account_update')) {
-            die('Busted!');
-        }
+        // Mandatory: check_ajax_referer dies if the nonce is missing or invalid.
+        check_ajax_referer('mepr_account_update', 'nonce');
 
         // Since we use user_* for these, we need to artifically set the $_POST keys correctly for this to work.
         if (isset($_POST['user_first_name']) && ( !isset($_POST['first_name']) || empty($_POST['first_name']))) {
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-            $_POST['first_name'] = (!empty($_POST['user_first_name'])) ? MeprUtils::sanitize_name_field(wp_unslash($_POST['user_first_name'])) : '';
+            $_POST['first_name'] = (!empty($_POST['user_first_name']))
+                ? MeprUtils::sanitize_name_field(sanitize_text_field(wp_unslash($_POST['user_first_name'])))
+                : '';
             unset($_POST['user_first_name']);
         }
 
         if (isset($_POST['user_last_name']) && (!isset($_POST['last_name']) || empty($_POST['last_name']))) {
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-            $_POST['last_name'] = (!empty($_POST['user_last_name'])) ? MeprUtils::sanitize_name_field(wp_unslash($_POST['user_last_name'])) : '';
+            $_POST['last_name'] = (!empty($_POST['user_last_name']))
+                ? MeprUtils::sanitize_name_field(sanitize_text_field(wp_unslash($_POST['user_last_name'])))
+                : '';
             unset($_POST['user_last_name']);
         }
 
@@ -999,6 +1181,9 @@ class MeprAccountCtrl extends MeprBaseCtrl
         $errors = MeprHooks::apply_filters('mepr_validate_account_ajax', [], $current_user, $field_key);
 
         if (empty($errors)) {
+            // The AJAX save isn't matched by the init-time maybe_update_username(),
+            // so the username rename is done inline here. The store() triggers
+            // profile_update, which flags the gateway billing sync.
             if (isset($_POST['user_email']) && !empty($_POST['user_email'])) {
                 $new_email = sanitize_email(wp_unslash($_POST['user_email']));
 
@@ -1006,6 +1191,10 @@ class MeprAccountCtrl extends MeprBaseCtrl
                     $this->maybe_update_username_to_email($current_user, $new_email);
                     $current_user->user_email = $new_email;
                     $current_user->store();
+                    // Fires only on a real email change. Consumers that need to
+                    // re-sync billing details to a gateway listen to
+                    // mepr_user_billing_details_changed, which also fires on
+                    // saves where nothing changed.
                     MeprHooks::do_action('mepr_update_new_user_email', $current_user);
                 }
             }
@@ -1035,13 +1224,7 @@ class MeprAccountCtrl extends MeprBaseCtrl
             return '';
         }
 
-        if (isset($_GET['trans_num']) && !empty($_GET['trans_num'])) {
-            $txn = MeprTransaction::get_one_by_trans_num(sanitize_text_field(wp_unslash($_GET['trans_num'])));
-        } elseif (isset($_GET['transaction_id']) && !empty($_GET['transaction_id'])) {
-            $txn = MeprTransaction::get_one(intval(wp_unslash($_GET['transaction_id'])));
-        } else {
-            return '';
-        }
+        $txn = MeprTransactionsHelper::get_thankyou_transaction();
 
         if (!isset($txn->gateway) || $txn->gateway !== $atts['gateway_id']) {
             return '';
@@ -1102,6 +1285,7 @@ class MeprAccountCtrl extends MeprBaseCtrl
             return $title;
         }
 
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only navigation parameter.
         $action      = isset($_REQUEST['action']) ? sanitize_text_field(wp_unslash($_REQUEST['action'])) : '';
         $title_after = '';
         $sep         = ' ' . apply_filters('document_title_separator', '-') . ' '; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHookname

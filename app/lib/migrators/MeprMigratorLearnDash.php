@@ -10,7 +10,6 @@ use memberpress\courses\lib\Utils;
 use memberpress\courses\models\Course;
 use memberpress\courses\models\Lesson;
 use memberpress\quizzes\helpers\App;
-use memberpress\quizzes\models\Answer;
 use memberpress\quizzes\models\Attempt;
 use memberpress\quizzes\models\Question;
 use memberpress\quizzes\models\Quiz;
@@ -27,7 +26,7 @@ class MeprMigratorLearnDash extends MeprMigrator
     public const KEY = 'learndash';
 
     /**
-     * Mapping of LD question type -> MP question type.
+     * Mapping of LearnDash question type -> Courses question type.
      *
      * @var array
      */
@@ -41,6 +40,15 @@ class MeprMigratorLearnDash extends MeprMigrator
         'assessment_answer'  => 'likert-scale',
         'essay'              => 'essay',
     ];
+
+    /**
+     * Maximum rows per bulk INSERT. Caps how large a single multi-row write can
+     * grow so it stays well under the database max_allowed_packet, independent
+     * of the batch processor's per-batch item limit.
+     *
+     * @var integer
+     */
+    protected const BULK_INSERT_CHUNK = 500;
 
     /**
      * Do the migration based on the given data.
@@ -119,100 +127,80 @@ class MeprMigratorLearnDash extends MeprMigrator
                 );
             } else {
                 if (
-                    empty($data['retry-quizzes']) &&
-                    !MeprUtils::is_addon_active(MeprUtils::ADDON_COURSE_QUIZZES) &&
-                    file_exists(WP_PLUGIN_DIR . '/memberpress-course-quizzes/main.php')
+                    defined('LEARNDASH_VERSION') &&
+                    class_exists('LearnDash_Settings_Section') &&
+                    method_exists('LearnDash_Settings_Section', 'get_section_setting')
                 ) {
-                    activate_plugin('memberpress-course-quizzes/main.php');
+                    // Handles any conflicts with post type slugs between LearnDash and MemberPress Courses.
+                    // If any slugs are the same, we'll set a different slug to avoid breaking existing courses.
+                    $courses_slug = LearnDash_Settings_Section::get_section_setting(
+                        'LearnDash_Settings_Section_Permalinks',
+                        'courses'
+                    );
 
-                    if (
-                        MeprUtils::is_addon_active(MeprUtils::ADDON_COURSE_QUIZZES) &&
-                        function_exists('memberpress\\quizzes\\init') &&
-                        defined('LEARNDASH_VERSION') &&
-                        class_exists('LearnDash_Settings_Section') &&
-                        method_exists('LearnDash_Settings_Section', 'get_section_setting')
-                    ) {
-                        $options = get_option('mpcs-options');
-                        $options = is_array($options) ? $options : [];
-                        $update  = false;
+                    $lessons_slug = LearnDash_Settings_Section::get_section_setting(
+                        'LearnDash_Settings_Section_Permalinks',
+                        'lessons'
+                    );
 
-                        $quizzes_slug = LearnDash_Settings_Section::get_section_setting(
-                            'LearnDash_Settings_Section_Permalinks',
-                            'quizzes'
-                        );
+                    $options = get_option('mpcs-options');
+                    $options = is_array($options) ? $options : [];
+                    $update  = false;
 
-                        memberpress\quizzes\init();
+                    if ($courses_slug === Courses::get_permalink_base()) {
+                        $options['courses-slug'] = 'learn';
+                        $update                  = true;
+                    }
 
-                        if ($quizzes_slug === App::get_quizzes_permalink_base()) {
-                            $options['quizzes-slug'] = 'mp-quizzes';
-                            $update                  = true;
-                        }
+                    if ($lessons_slug === Lessons::get_permalink_base()) {
+                        $options['lessons-slug'] = 'mp-lessons';
+                        $update                  = true;
+                    }
 
-                        if ($update) {
-                            update_option('mpcs-options', $options);
-                            delete_option('mepr_courses_flushed_rewrite_rules');
-                        }
+                    if ($update) {
+                        update_option('mpcs-options', $options);
+                        delete_option('mepr_courses_flushed_rewrite_rules');
+                    }
+                }
 
-                        $this->send_success_response($data, [
-                            'step'          => 'start',
-                            'retry-quizzes' => 'true',
-                        ]);
+                if (
+                    !MeprUtils::is_addon_active(MeprUtils::ADDON_COURSE_QUIZZES) &&
+                    MeprUtils::is_plugin_installed('memberpress-course-quizzes/main.php')
+                ) {
+                    wp_send_json_error(
+                        $this->activation_required_message(__('MemberPress Course Quizzes', 'memberpress'))
+                    );
+                }
+
+                if (
+                    MeprUtils::is_addon_active(MeprUtils::ADDON_COURSE_QUIZZES) &&
+                    defined('LEARNDASH_VERSION') &&
+                    class_exists('LearnDash_Settings_Section') &&
+                    method_exists('LearnDash_Settings_Section', 'get_section_setting')
+                ) {
+                    $options = get_option('mpcs-options');
+                    $options = is_array($options) ? $options : [];
+                    $update  = false;
+
+                    $quizzes_slug = LearnDash_Settings_Section::get_section_setting(
+                        'LearnDash_Settings_Section_Permalinks',
+                        'quizzes'
+                    );
+
+                    if ($quizzes_slug === App::get_quizzes_permalink_base()) {
+                        $options['quizzes-slug'] = 'mp-quizzes';
+                        $update                  = true;
+                    }
+
+                    if ($update) {
+                        update_option('mpcs-options', $options);
+                        delete_option('mepr_courses_flushed_rewrite_rules');
                     }
                 }
             }
         } else {
-            if (file_exists(WP_PLUGIN_DIR . '/memberpress-courses/main.php')) {
-                if (empty($data['retry'])) {
-                    activate_plugin('memberpress-courses/main.php');
-
-                    if (
-                        MeprUtils::is_addon_active(MeprUtils::ADDON_COURSES) &&
-                        version_compare(memberpress\courses\VERSION, '1.3.6', '>') &&
-                        defined('LEARNDASH_VERSION') &&
-                        class_exists('LearnDash_Settings_Section') &&
-                        method_exists('LearnDash_Settings_Section', 'get_section_setting')
-                    ) {
-                        // Handles any conflicts with post type slugs between LearnDash and MemberPress Courses.
-                        // If any slugs are the same, we'll set a different slug to avoid breaking existing courses.
-                        $courses_slug = LearnDash_Settings_Section::get_section_setting(
-                            'LearnDash_Settings_Section_Permalinks',
-                            'courses'
-                        );
-
-                        $lessons_slug = LearnDash_Settings_Section::get_section_setting(
-                            'LearnDash_Settings_Section_Permalinks',
-                            'lessons'
-                        );
-
-                        $options = get_option('mpcs-options');
-                        $options = is_array($options) ? $options : [];
-                        $update  = false;
-
-                        if ($courses_slug === Courses::get_permalink_base()) {
-                            $options['courses-slug'] = 'learn';
-                            $update                  = true;
-                        }
-
-                        if ($lessons_slug === Lessons::get_permalink_base()) {
-                            $options['lessons-slug'] = 'mp-lessons';
-                            $update                  = true;
-                        }
-
-                        if ($update) {
-                            update_option('mpcs-options', $options);
-                            delete_option('mepr_courses_flushed_rewrite_rules');
-                        }
-                    }
-
-                    $this->send_success_response($data, [
-                        'step'  => 'start',
-                        'retry' => 'true',
-                    ]);
-                }
-
-                wp_send_json_error(
-                    __('Please activate the MemberPress Courses plugin and try again.', 'memberpress')
-                );
+            if (MeprUtils::is_plugin_installed('memberpress-courses/main.php')) {
+                wp_send_json_error($this->activation_required_message(__('MemberPress Courses', 'memberpress')));
             } else {
                 wp_send_json_error(
                     __('Please install and activate the MemberPress Courses plugin and try again.', 'memberpress')
@@ -224,7 +212,24 @@ class MeprMigratorLearnDash extends MeprMigrator
     }
 
     /**
-     * Get the enabled LD taxonomies.
+     * Build the error message asking the user to activate a plugin themselves.
+     *
+     * @param string $plugin_name The display name of the plugin to activate.
+     *
+     * @return string
+     */
+    protected function activation_required_message(string $plugin_name): string
+    {
+        return sprintf(
+            // Translators: %1$s: the plugin name, %2$s: the Plugins screen URL.
+            __('Please activate the %1$s plugin on the <a href="%2$s">Plugins screen</a>, then click Start Migration again.', 'memberpress'), // phpcs:ignore Generic.Files.LineLength.TooLong
+            esc_html($plugin_name),
+            esc_url(admin_url('plugins.php'))
+        );
+    }
+
+    /**
+     * Get the enabled LearnDash taxonomies.
      *
      * @return array
      */
@@ -266,21 +271,73 @@ class MeprMigratorLearnDash extends MeprMigrator
         if (count($taxonomies)) {
             self::before_start();
 
-            list($limit, $offset) = $this->get_request_limit_offset($data, 10);
+            [$limit, $cursor] = $this->get_request_limit_cursor($data, 10);
 
-            $fetch_batch = function ($limit, $offset) use ($taxonomies) {
-                $terms = get_terms([
-                    'taxonomy'   => array_keys($taxonomies),
-                    'hide_empty' => false,
-                    'orderby'    => 'term_id',
-                    'number'     => $limit,
-                    'offset'     => $offset,
-                ]);
+            $tax_slugs = array_keys($taxonomies);
 
-                return is_array($terms) ? $terms : [];
+            $processor = new class ($limit, $cursor, $tax_slugs) extends MeprBatchMigrator {
+                /**
+                 * The taxonomy slugs to fetch terms for.
+                 *
+                 * @var string[]
+                 */
+                private array $tax_slugs;
+
+                /**
+                 * Initializes the subclass with limit, cursor, and taxonomy slugs.
+                 *
+                 * @param integer  $limit     The batch size limit.
+                 * @param integer  $cursor    The starting cursor (last seen term_taxonomy_id); 0 means start from the beginning.
+                 * @param string[] $tax_slugs The taxonomy slugs to paginate.
+                 */
+                public function __construct(int $limit, int $cursor, array $tax_slugs)
+                {
+                    parent::__construct($limit, $cursor);
+                    $this->tax_slugs = $tax_slugs;
+                }
+
+                /**
+                 * Fetches the next batch of taxonomy terms using keyset pagination on term_taxonomy_id.
+                 * Keying on term_taxonomy_id (the join-table PK) rather than term_id avoids skipping
+                 * duplicate rows when a term is shared across multiple taxonomies and LIMIT cuts
+                 * inside the duplicate group.
+                 *
+                 * @return array
+                 */
+                protected function fetch_batch(): array
+                {
+                    global $wpdb;
+                    $args = array_merge(
+                        [$wpdb->terms, $wpdb->term_taxonomy],
+                        $this->tax_slugs,
+                        [$this->cursor, $this->limit]
+                    );
+
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Batched migration query on core tables, no WP API.
+                    return $wpdb->get_results(
+                        $wpdb->prepare(
+                            'SELECT tt.term_taxonomy_id, t.term_id, t.name, t.slug, tt.description, tt.taxonomy
+                             FROM %i t
+                             INNER JOIN %i tt ON tt.term_id = t.term_id
+                             WHERE tt.taxonomy IN (' . implode(',', array_fill(0, count($this->tax_slugs), '%s')) . ')
+                               AND tt.term_taxonomy_id > %d
+                             ORDER BY tt.term_taxonomy_id ASC
+                             LIMIT %d',
+                            ...$args
+                        )
+                    ) ?: [];
+                }
+
+                /**
+                 * The keyset cursor column — the term-taxonomy join-table PK.
+                 *
+                 * @return string
+                 */
+                protected function cursor_column(): string
+                {
+                    return 'term_taxonomy_id';
+                }
             };
-
-            $processor = new MeprBatchMigrator($fetch_batch, $limit, $offset);
 
             while ($processor->next_batch()) {
                 /**
@@ -305,7 +362,7 @@ class MeprMigratorLearnDash extends MeprMigrator
             if ($processor->has_items()) {
                 $this->send_success_response($data, [
                     'step'   => 'taxonomies',
-                    'offset' => $processor->get_offset(),
+                    'cursor' => $processor->get_cursor(),
                     'limit'  => $processor->get_limit(),
                 ]);
             }
@@ -328,30 +385,43 @@ class MeprMigratorLearnDash extends MeprMigrator
     {
         self::before_start();
 
-        list($limit, $offset) = $this->get_request_limit_offset($data, 1);
+        [$limit, $cursor] = $this->get_request_limit_cursor($data, 1);
 
-        $fetch_batch = function ($limit, $offset) {
-            global $wpdb;
+        $processor = new class ($limit, $cursor) extends MeprBatchMigrator {
+            /**
+             * Fetches the next batch of published LearnDash courses using keyset pagination on ID.
+             *
+             * @return array
+             */
+            protected function fetch_batch(): array
+            {
+                global $wpdb;
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Batched migration query on core tables, no WP API.
+                return $wpdb->get_results(
+                    $wpdb->prepare(
+                        "SELECT * FROM %i
+                         WHERE post_type = 'sfwd-courses'
+                           AND post_status = 'publish'
+                           AND ID > %d
+                         ORDER BY ID ASC
+                         LIMIT %d",
+                        $wpdb->posts,
+                        $this->cursor,
+                        $this->limit
+                    )
+                ) ?: [];
+            }
 
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-            $courses = $wpdb->get_results(
-                $wpdb->prepare(
-                    "
-                    SELECT * FROM {$wpdb->posts}
-                    WHERE post_type = 'sfwd-courses'
-                    AND post_status = 'publish'
-                    ORDER BY ID ASC
-                    LIMIT %d OFFSET %d
-                    ",
-                    $limit,
-                    $offset
-                )
-            );
-
-            return is_array($courses) ? $courses : [];
+            /**
+             * The keyset cursor column — the posts table PK.
+             *
+             * @return string
+             */
+            protected function cursor_column(): string
+            {
+                return 'ID';
+            }
         };
-
-        $processor = new MeprBatchMigrator($fetch_batch, $limit, $offset);
 
         while ($processor->next_batch()) {
             $courses = $processor->get_items();
@@ -432,7 +502,7 @@ class MeprMigratorLearnDash extends MeprMigrator
         if ($processor->has_items()) {
             $this->send_success_response($data, [
                 'step'   => 'courses',
-                'offset' => $processor->get_offset(),
+                'cursor' => $processor->get_cursor(),
                 'limit'  => $processor->get_limit(),
                 'logs'   => $this->logs,
             ]);
@@ -454,7 +524,7 @@ class MeprMigratorLearnDash extends MeprMigrator
     }
 
     /**
-     * Get the ID of the MP Course that has been previously migrated for the given LD Course ID.
+     * Get the ID of the Courses course that has been previously migrated for the given LearnDash course ID.
      *
      * @param  integer $ld_course_id The LearnDash course ID.
      * @return integer
@@ -463,21 +533,612 @@ class MeprMigratorLearnDash extends MeprMigrator
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Batched migration query on core tables, no WP API.
         return (int) $wpdb->get_var(
             $wpdb->prepare(
                 "
                 SELECT p.ID
-                FROM $wpdb->posts p
-                INNER JOIN $wpdb->postmeta pm ON pm.post_id = p.ID AND pm.meta_key = '_mepr_learndash_course_id'
+                FROM %i p
+                INNER JOIN %i pm ON pm.post_id = p.ID AND pm.meta_key = '_mepr_learndash_course_id'
                 WHERE p.post_type = %s
                 AND p.post_status = 'publish'
                 AND pm.meta_value = %d
                 ",
+                $wpdb->posts,
+                $wpdb->postmeta,
                 Course::$cpt,
                 $ld_course_id
             )
         );
+    }
+
+    /**
+     * Build a flat map of LearnDash course ID to Courses course ID for every migrated Courses course.
+     *
+     * Mirrors the per-row resolution that get_existing_course_id() does, but emits
+     * the whole table at once so callers can resolve LearnDash course IDs to Courses course IDs
+     * via a single PHP array lookup instead of one correlated subquery per activity row.
+     *
+     * @return array<int,int> A map keyed by LearnDash course ID with the Courses course ID as the value.
+     */
+    protected function build_course_id_map(): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Batched migration query on core tables, no WP API.
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "
+                SELECT pm.meta_value AS ld_course_id, p.ID AS courses_course_id
+                FROM %i p
+                INNER JOIN %i pm ON pm.post_id = p.ID AND pm.meta_key = '_mepr_learndash_course_id'
+                WHERE p.post_type = %s
+                AND p.post_status = 'publish'
+                ",
+                $wpdb->posts,
+                $wpdb->postmeta,
+                Course::$cpt
+            )
+        );
+
+        // $wpdb returns columns as strings; cast the key and value to int so the
+        // map is integer-typed for callers.
+        $map = [];
+        foreach ($rows ?: [] as $row) {
+            $map[(int) $row->ld_course_id] = (int) $row->courses_course_id;
+        }
+
+        return $map;
+    }
+
+    /**
+     * Build a nested map of (LearnDash course ID, LearnDash lesson/quiz ID) to Courses post ID for every migrated Courses post of the given type.
+     *
+     * Mirrors the get_existing_lesson_id() per-row resolution but emits the whole
+     * table at once. The composite key is load-bearing — LearnDash Shared Course
+     * Steps reuse one LearnDash lesson POST across multiple LearnDash courses, and the migrator
+     * un-shares this in migrate_courses (one Courses post per (LearnDash course, LearnDash lesson)
+     * pair, with both _mepr_learndash_course_id AND _mepr_learndash_lesson_id
+     * postmeta written together — see the update_post_meta pair around the
+     * migrate_lessons write site). A flat lesson-keyed map would silently collapse
+     * those legitimate duplicates and misattribute progress for shared lessons.
+     *
+     * @param  string $courses_post_type The Courses post type slug (Lesson::$cpt or Quiz::$cpt).
+     * @return array<int,array<int,int>> A map indexed first by LearnDash course ID, then by LearnDash lesson/quiz ID, with the Courses post ID as the value.
+     */
+    protected function build_composite_id_map(string $courses_post_type): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Batched migration query on core tables, no WP API.
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "
+                SELECT pm1.meta_value AS ld_course_id,
+                       pm2.meta_value AS ld_lesson_id,
+                       p.ID           AS courses_post_id
+                FROM %i p
+                INNER JOIN %i pm1 ON pm1.post_id = p.ID AND pm1.meta_key = '_mepr_learndash_course_id'
+                INNER JOIN %i pm2 ON pm2.post_id = p.ID AND pm2.meta_key = '_mepr_learndash_lesson_id'
+                WHERE p.post_type = %s
+                AND p.post_status = 'publish'
+                ",
+                $wpdb->posts,
+                $wpdb->postmeta,
+                $wpdb->postmeta,
+                $courses_post_type
+            )
+        );
+
+        // $wpdb returns columns as strings; cast the keys and values to int so the
+        // map is integer-typed for callers at both levels.
+        $map = [];
+        foreach ($rows ?: [] as $row) {
+            $map[(int) $row->ld_course_id][(int) $row->ld_lesson_id] = (int) $row->courses_post_id;
+        }
+
+        return $map;
+    }
+
+    /**
+     * Build a nested map of (LearnDash course ID, LearnDash topic ID) to Courses parent lesson ID.
+     *
+     * The LearnDash `lesson_id` postmeta on a sfwd-topic post points at its LearnDash parent
+     * lesson; we then resolve that parent to the Courses lesson post that mirrors it.
+     * The outer LearnDash-course dimension is a new pin compared to the previous per-row
+     * resolver — the old correlated subquery filtered on _mepr_learndash_lesson_id
+     * only, so on shared LearnDash parent lessons (one LearnDash parent reused across multiple
+     * LearnDash courses, un-shared into per-course Courses lessons by migrate_courses) it
+     * picked one Courses parent arbitrarily via LIMIT 1, independent of which course
+     * the activity belonged to. Indexing on [ld_course_id][ld_topic_id] pins the
+     * lookup to the Courses parent lesson belonging to the activity row's course.
+     *
+     * @return array<int,array<int,int>> A map indexed first by LearnDash course ID, then by LearnDash topic ID, with the Courses parent lesson ID as the value.
+     */
+    protected function build_topic_parent_lesson_map(): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Batched migration query on core tables, no WP API.
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "
+                SELECT courses_course_pm.meta_value AS ld_course_id,
+                       pm_topic.post_id        AS ld_topic_id,
+                       courses_lesson.ID            AS courses_parent_lesson_id
+                FROM %i pm_topic
+                INNER JOIN %i courses_lesson_pm
+                  ON courses_lesson_pm.meta_value = pm_topic.meta_value
+                 AND courses_lesson_pm.meta_key   = '_mepr_learndash_lesson_id'
+                INNER JOIN %i courses_lesson
+                  ON courses_lesson.ID          = courses_lesson_pm.post_id
+                 AND courses_lesson.post_type   = %s
+                 AND courses_lesson.post_status = 'publish'
+                INNER JOIN %i courses_course_pm
+                  ON courses_course_pm.post_id = courses_lesson.ID
+                 AND courses_course_pm.meta_key = '_mepr_learndash_course_id'
+                WHERE pm_topic.meta_key = 'lesson_id'
+                ",
+                $wpdb->postmeta,
+                $wpdb->postmeta,
+                $wpdb->posts,
+                Lesson::$cpt,
+                $wpdb->postmeta
+            )
+        );
+
+        // $wpdb returns columns as strings; cast the keys and values to int so the
+        // map is integer-typed for callers at both levels.
+        $map = [];
+        foreach ($rows ?: [] as $row) {
+            $map[(int) $row->ld_course_id][(int) $row->ld_topic_id] = (int) $row->courses_parent_lesson_id;
+        }
+
+        return $map;
+    }
+
+    /**
+     * Bulk-write a buffered list of user-progress rows in a single INSERT IGNORE.
+     *
+     * Each entry in $rows is a positional 5-tuple shaped
+     * [int $user_id, int $lesson_id, int $course_id, string $created_at, string $completed_at].
+     * Column order in the INSERT matches the tuple order verbatim — the table's
+     * `id` (auto_increment) and `progress` (DEFAULT 100.00) columns are omitted so
+     * the storage layer fills them with the same defaults the per-row store() path
+     * relied on. Idempotency is handled by the UNIQUE KEY user_lesson_course on
+     * the user-progress table: duplicate (user_id, lesson_id, course_id) tuples
+     * become silent no-ops at INSERT-IGNORE time.
+     *
+     * The empty-buffer guard is the first statement — a batch where every row
+     * was orphan-skipped must not emit `INSERT IGNORE ... VALUES ` (a syntax
+     * error). A failed write is recorded to the migration log so a lost batch
+     * surfaces in the migrator UI rather than passing silently.
+     *
+     * @param  array<int,array{0:int,1:int,2:int,3:string,4:string}> $rows The buffered (user_id, lesson_id, course_id, created_at, completed_at) tuples.
+     * @return void
+     */
+    protected function bulk_insert_user_progress(array $rows): void
+    {
+        if (empty($rows)) {
+            return;
+        }
+
+        global $wpdb;
+
+        foreach (array_chunk($rows, self::BULK_INSERT_CHUNK) as $chunk) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+            $result = $wpdb->query(
+                // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Placeholders built with array_fill() and spread args.
+                $wpdb->prepare(
+                    'INSERT IGNORE INTO %i
+                        (user_id, lesson_id, course_id, created_at, completed_at)
+                        VALUES ' . implode(', ', array_fill(0, count($chunk), '(%d, %d, %d, %s, %s)')),
+                    ...array_merge(["{$wpdb->prefix}mpcs_user_progress"], ...$chunk)
+                )
+            );
+
+            if (false === $result) {
+                $this->log_bulk_write_failure("{$wpdb->prefix}mpcs_user_progress");
+            }
+        }
+    }
+
+    /**
+     * Record a migration log entry when a bulk write fails, so a lost batch
+     * surfaces in the migrator UI instead of passing silently.
+     *
+     * @param  string $table The table the failed write targeted.
+     * @return void
+     */
+    private function log_bulk_write_failure(string $table): void
+    {
+        global $wpdb;
+
+        $this->logs[] = sprintf(
+            // Translators: %1$s: the database table, %2$s: the database error message.
+            __('A batch write to %1$s failed during migration and was skipped: %2$s', 'memberpress'),
+            $table,
+            $wpdb->last_error
+        );
+    }
+
+    /**
+     * Fetch LearnDash activity metadata for a batch of activity IDs in one query,
+     * pivoted to [activity_id][meta_key] => meta_value, so the attempts loop
+     * resolves each row's metadata from memory instead of a per-row query.
+     *
+     * @param  array<int,int> $activity_ids The activity IDs in the current batch.
+     * @return array<int,array<string,string>> Metadata indexed by activity ID then meta key.
+     */
+    protected function fetch_activity_meta_map(array $activity_ids): array
+    {
+        if (empty($activity_ids)) {
+            return [];
+        }
+
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                'SELECT activity_id, activity_meta_key, activity_meta_value
+                FROM %i
+                WHERE activity_id IN (' . implode(', ', array_fill(0, count($activity_ids), '%d')) . ')',
+                ...array_merge(["{$wpdb->prefix}learndash_user_activity_meta"], $activity_ids)
+            )
+        );
+
+        $map = [];
+        foreach ($rows ?: [] as $row) {
+            $map[(int) $row->activity_id][$row->activity_meta_key] = $row->activity_meta_value;
+        }
+
+        return $map;
+    }
+
+    /**
+     * Build the set of LearnDash activity IDs that are the best-score attempt for their
+     * (user, post, course) group, so migrate_attempts can keyset-paginate the
+     * activity table with a flat query and skip the non-best attempts in PHP
+     * instead of running a per-row correlated best-score subquery.
+     *
+     * Best = highest `percentage`, ties broken by highest activity_id (matching
+     * the prior ORDER BY percentage DESC, activity_id DESC). The query is
+     * set-based — a GROUP BY for the per-group max percentage joined back to the
+     * activities at that max — and avoids window functions for MySQL 5.7 support.
+     *
+     * @return array<int,bool> Map of best activity_id => true.
+     */
+    protected function build_best_quiz_activity_ids(): array
+    {
+        global $wpdb;
+        $activity_table = "{$wpdb->prefix}learndash_user_activity";
+        $meta_table     = "{$wpdb->prefix}learndash_user_activity_meta";
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $ids = $wpdb->get_col(
+            $wpdb->prepare(
+                "SELECT MAX(ua.activity_id) AS best_activity_id
+            FROM %i ua
+            INNER JOIN %i uam
+              ON uam.activity_id = ua.activity_id AND uam.activity_meta_key = 'percentage'
+            INNER JOIN (
+                SELECT ua2.user_id, ua2.post_id, ua2.course_id,
+                       MAX(CAST(uam2.activity_meta_value AS DECIMAL(10, 2))) AS max_pct
+                FROM %i ua2
+                INNER JOIN %i uam2
+                  ON uam2.activity_id = ua2.activity_id AND uam2.activity_meta_key = 'percentage'
+                WHERE ua2.activity_type = 'quiz' AND ua2.activity_completed > 0 AND ua2.user_id > 0
+                GROUP BY ua2.user_id, ua2.post_id, ua2.course_id
+            ) m ON m.user_id = ua.user_id AND m.post_id = ua.post_id AND m.course_id = ua.course_id
+               AND CAST(uam.activity_meta_value AS DECIMAL(10, 2)) = m.max_pct
+            WHERE ua.activity_type = 'quiz' AND ua.activity_completed > 0 AND ua.user_id > 0
+            GROUP BY ua.user_id, ua.post_id, ua.course_id",
+                $activity_table,
+                $meta_table,
+                $activity_table,
+                $meta_table
+            )
+        );
+
+        $set = [];
+        foreach ($ids ?: [] as $id) {
+            $set[(int) $id] = true;
+        }
+
+        return $set;
+    }
+
+    /**
+     * Bulk-insert the Courses quiz attempts for one batch and return a
+     * (quiz_id:user_id) => attempt_id map covering every pair in the batch.
+     *
+     * Idempotency rides on a single batch-level existence pre-check rather than
+     * a per-row Attempt::get_one(): mpcs_attempts has no unique key on
+     * (quiz_id, user_id) — the product allows multiple attempts per user per
+     * quiz — so pairs already present are filtered out before the INSERT. The
+     * migrator collapses each LearnDash (user, quiz) to one best-score Courses attempt, so
+     * there is exactly one buffered row per pair.
+     *
+     * @param  array<int,array{quiz_id:int,user_id:int,points_awarded:int,points_possible:int,score:int,started_at:string,finished_at:string}> $rows The buffered attempt rows.
+     * @return array<string,int> Map of "quiz_id:user_id" to the Courses attempt ID.
+     */
+    protected function bulk_insert_attempts(array $rows): array
+    {
+        if (empty($rows)) {
+            return [];
+        }
+
+        global $wpdb;
+        $table = "{$wpdb->prefix}mpcs_attempts";
+
+        // Row-value tuple args reused for both (quiz_id, user_id) IN (...) lookups.
+        $tuple_args = [$table];
+        foreach ($rows as $row) {
+            $tuple_args[] = $row['quiz_id'];
+            $tuple_args[] = $row['user_id'];
+        }
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $existing = $wpdb->get_results(
+            // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Placeholders built with array_fill() and spread args.
+            $wpdb->prepare(
+                'SELECT quiz_id, user_id FROM %i WHERE (quiz_id, user_id) IN ('
+                    . implode(', ', array_fill(0, count($rows), '(%d, %d)')) . ')',
+                ...$tuple_args
+            )
+        );
+
+        $existing_set = [];
+        foreach ($existing ?: [] as $row) {
+            $existing_set[$row->quiz_id . ':' . $row->user_id] = true;
+        }
+
+        $new_rows    = [];
+        $insert_args = [$table];
+        foreach ($rows as $row) {
+            if (isset($existing_set[$row['quiz_id'] . ':' . $row['user_id']])) {
+                continue;
+            }
+
+            $new_rows[] = $row;
+            array_push(
+                $insert_args,
+                $row['quiz_id'],
+                $row['user_id'],
+                Attempt::$complete_str,
+                $row['points_awarded'],
+                $row['points_possible'],
+                $row['score'],
+                $row['started_at'],
+                $row['finished_at']
+            );
+        }
+
+        if (!empty($new_rows)) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+            $result = $wpdb->query(
+                // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Placeholders built with array_fill() and spread args.
+                $wpdb->prepare(
+                    'INSERT INTO %i
+                        (quiz_id, user_id, status, points_awarded, points_possible, score, started_at, finished_at)
+                        VALUES ' . implode(', ', array_fill(0, count($new_rows), '(%d, %d, %s, %d, %d, %d, %s, %s)')),
+                    ...$insert_args
+                )
+            );
+
+            if (false === $result) {
+                $this->log_bulk_write_failure($table);
+            }
+        }
+
+        // Re-query the full batch so the answer pass can resolve attempt IDs for
+        // both freshly-inserted and pre-existing pairs. GROUP BY collapses each
+        // pair to its highest id in the engine, so at most one row per pair is
+        // fetched rather than every duplicate.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $id_rows = $wpdb->get_results(
+            // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Placeholders built with array_fill() and spread args.
+            $wpdb->prepare(
+                'SELECT quiz_id, user_id, MAX(id) AS id
+                    FROM %i
+                    WHERE (quiz_id, user_id) IN (' . implode(', ', array_fill(0, count($rows), '(%d, %d)')) . ')
+                    GROUP BY quiz_id, user_id',
+                ...$tuple_args
+            )
+        );
+
+        return $this->resolve_attempt_id_map($id_rows ?: []);
+    }
+
+    /**
+     * Key the re-queried attempt rows into a "quiz_id:user_id" => attempt_id map
+     * for the answer pass.
+     *
+     * The caller aggregates the re-query with GROUP BY quiz_id, user_id and
+     * MAX(id), so each pair arrives as a single row already resolved to its
+     * highest id — the attempt the answer pass must attach to. This helper only
+     * keys and int-casts those rows.
+     *
+     * @param  array<int,object> $id_rows One row per pair, holding id, quiz_id and user_id.
+     * @return array<string,int> Map of "quiz_id:user_id" to the attempt id.
+     */
+    protected function resolve_attempt_id_map(array $id_rows): array
+    {
+        $id_map = [];
+        foreach ($id_rows as $row) {
+            $id_map[$row->quiz_id . ':' . $row->user_id] = (int) $row->id;
+        }
+
+        return $id_map;
+    }
+
+    /**
+     * Bulk-insert a batch of answer rows.
+     *
+     * Idempotent via the mpcs_answers UNIQUE KEY (attempt_id, question_id):
+     * ON DUPLICATE KEY UPDATE rewrites an existing answer rather than failing,
+     * mirroring Answer::insert_or_replace_answer but for a whole batch in one
+     * statement. Chunked so a single INSERT stays under max_allowed_packet.
+     *
+     * @param  array<int,array{attempt_id:int,question_id:int,answer:string,points_possible:int,points_awarded:int,grader:int,answered_at:string,graded_at:string}> $rows The buffered answer rows.
+     * @return void
+     */
+    protected function bulk_insert_answers(array $rows): void
+    {
+        if (empty($rows)) {
+            return;
+        }
+
+        global $wpdb;
+        $table = "{$wpdb->prefix}mpcs_answers";
+
+        foreach (array_chunk($rows, self::BULK_INSERT_CHUNK) as $chunk) {
+            $args = [$table];
+
+            foreach ($chunk as $row) {
+                array_push(
+                    $args,
+                    $row['attempt_id'],
+                    $row['question_id'],
+                    $row['answer'],
+                    $row['points_possible'],
+                    $row['points_awarded'],
+                    $row['grader'],
+                    $row['answered_at'],
+                    $row['graded_at']
+                );
+            }
+
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+            $result = $wpdb->query(
+                // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Placeholders built with array_fill() and spread args.
+                $wpdb->prepare(
+                    'INSERT INTO %i
+                        (attempt_id, question_id, answer, points_possible, points_awarded, grader, answered_at, graded_at)
+                        VALUES ' . implode(', ', array_fill(0, count($chunk), '(%d, %d, %s, %d, %d, %d, %s, %s)')) . '
+                    ON DUPLICATE KEY UPDATE
+                        answer = VALUES(answer),
+                        points_possible = VALUES(points_possible),
+                        points_awarded = VALUES(points_awarded),
+                        grader = VALUES(grader),
+                        answered_at = VALUES(answered_at),
+                        graded_at = VALUES(graded_at)',
+                    ...$args
+                )
+            );
+
+            if (false === $result) {
+                $this->log_bulk_write_failure($table);
+            }
+        }
+    }
+
+    /**
+     * Write the answer rows for a batch of attempts.
+     *
+     * Only attempts whose LearnDash activity carried a statistic_ref_id have answers.
+     * The statistics for the whole batch are fetched in one IN (...) query and
+     * written with one bulk INSERT (idempotent via the mpcs_answers UNIQUE KEY),
+     * keyed to the attempt IDs resolved by bulk_insert_attempts().
+     *
+     * @param  array<int,array>  $attempt_rows   The buffered attempt rows for the batch.
+     * @param  array<string,int> $attempt_id_map Map of "quiz_id:user_id" to Courses attempt ID.
+     * @param  integer           $grader_user_id The grader user ID for migrated answers.
+     * @return void
+     */
+    protected function migrate_attempt_answers(array $attempt_rows, array $attempt_id_map, int $grader_user_id): void
+    {
+        global $wpdb;
+
+        // Resolve every attempt in this batch that carries answer statistics to
+        // its Courses attempt ID, keyed by statistic_ref_id for the batched fetch.
+        $refs = [];
+
+        foreach ($attempt_rows as $row) {
+            $statistic_ref_id = (int) $row['statistic_ref_id'];
+
+            if ($statistic_ref_id === 0) {
+                continue;
+            }
+
+            $attempt_id = (int) ($attempt_id_map[$row['quiz_id'] . ':' . $row['user_id']] ?? 0);
+
+            if ($attempt_id === 0) {
+                continue;
+            }
+
+            $refs[$statistic_ref_id] = [
+                'attempt_id'  => $attempt_id,
+                'quiz_id'     => (int) $row['quiz_id'],
+                'user_id'     => (int) $row['user_id'],
+                'answered_at' => $row['finished_at'],
+            ];
+        }
+
+        if (empty($refs)) {
+            return;
+        }
+
+        // One query for every answer statistic in the batch, instead of one per attempt.
+        $ref_ids = array_keys($refs);
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        $statistics = $wpdb->get_results(
+            $wpdb->prepare(
+                'SELECT s.statistic_ref_id, s.question_id, s.answer_data, s.points, q.points AS points_possible, q.answer_type
+                FROM %i s
+                INNER JOIN %i q ON q.id = s.question_id
+                WHERE s.statistic_ref_id IN (' . implode(', ', array_fill(0, count($ref_ids), '%d')) . ')
+                AND q.online = 1',
+                ...array_merge(
+                    ["{$wpdb->prefix}learndash_pro_quiz_statistic", "{$wpdb->prefix}learndash_pro_quiz_question"],
+                    $ref_ids
+                )
+            ),
+            ARRAY_A
+        );
+
+        // Cache each quiz's LearnDash-question -> Courses-question map; statistics share a quiz.
+        $migrated_questions = [];
+        $answer_rows        = [];
+
+        foreach ($statistics as $statistic) {
+            $ref = $refs[(int) $statistic['statistic_ref_id']] ?? null;
+
+            if ($ref === null) {
+                continue;
+            }
+
+            $quiz_id = $ref['quiz_id'];
+
+            if (!isset($migrated_questions[$quiz_id])) {
+                $map                          = get_post_meta($quiz_id, '_mepr_learndash_migrated_questions', true);
+                $migrated_questions[$quiz_id] = is_array($map) ? $map : [];
+            }
+
+            $ld_question_id = $statistic['question_id'];
+            $question_id    = !empty($migrated_questions[$quiz_id][$ld_question_id])
+                ? (int) $migrated_questions[$quiz_id][$ld_question_id]
+                : 0;
+
+            if ($question_id === 0) {
+                continue;
+            }
+
+            $answer_rows[] = [
+                'attempt_id'      => $ref['attempt_id'],
+                'question_id'     => $question_id,
+                'answer'          => maybe_serialize($this->get_answer_value($statistic, $ref['user_id'], $question_id)),
+                'points_possible' => (int) $statistic['points_possible'],
+                'points_awarded'  => (int) $statistic['points'],
+                'grader'          => $grader_user_id,
+                'answered_at'     => $ref['answered_at'],
+                'graded_at'       => $ref['answered_at'],
+            ];
+        }
+
+        $this->bulk_insert_answers($answer_rows);
     }
 
     /**
@@ -658,7 +1319,7 @@ class MeprMigratorLearnDash extends MeprMigrator
     }
 
     /**
-     * Get the materials for an LD Lesson, Topic or Quiz (if any).
+     * Get the materials for an LearnDash Lesson, Topic or Quiz (if any).
      *
      * @param  WP_Post $ld_lesson The LearnDash lesson, topic or quiz post instance.
      * @return string|null
@@ -697,8 +1358,8 @@ class MeprMigratorLearnDash extends MeprMigrator
     /**
      * Migrate a single quiz and the questions within it.
      *
-     * @param Quiz    $quiz      The MP Courses quiz instance.
-     * @param WP_Post $ld_lesson The LD Quiz post instance.
+     * @param Quiz    $quiz      The Courses quiz instance.
+     * @param WP_Post $ld_lesson The LearnDash Quiz post instance.
      *
      * @throws Exception If migration fails.
      */
@@ -709,13 +1370,14 @@ class MeprMigratorLearnDash extends MeprMigrator
         $quiz_pro_id = get_post_meta($ld_lesson->ID, 'quiz_pro_id', true);
 
         if (is_numeric($quiz_pro_id)) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
             $ld_questions = $wpdb->get_results(
                 $wpdb->prepare(
-                    "SELECT * FROM {$wpdb->prefix}learndash_pro_quiz_question
+                    'SELECT * FROM %i
                     WHERE quiz_id = %d
                     AND online = 1
-                    ORDER BY sort",
+                    ORDER BY sort',
+                    "{$wpdb->prefix}learndash_pro_quiz_question",
                     $quiz_pro_id
                 )
             );
@@ -893,7 +1555,7 @@ class MeprMigratorLearnDash extends MeprMigrator
     }
 
     /**
-     * Get the ID of the MP Lesson or Quiz that has been previously migrated for the given LD Lesson/Topic/Quiz ID.
+     * Get the ID of the Courses lesson or quiz that has been previously migrated for the given LearnDash lesson/topic/quiz ID.
      *
      * @param integer $ld_course_id The LearnDash course ID.
      * @param integer $ld_lesson_id The LearnDash lesson ID.
@@ -905,19 +1567,22 @@ class MeprMigratorLearnDash extends MeprMigrator
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Batched migration query on core tables, no WP API.
         return (int) $wpdb->get_var(
             $wpdb->prepare(
                 "
                 SELECT p.ID
-                FROM $wpdb->posts p
-                INNER JOIN $wpdb->postmeta pm1 ON pm1.post_id = p.ID AND pm1.meta_key = '_mepr_learndash_course_id'
-                INNER JOIN $wpdb->postmeta pm2 ON pm2.post_id = p.ID AND pm2.meta_key = '_mepr_learndash_lesson_id'
+                FROM %i p
+                INNER JOIN %i pm1 ON pm1.post_id = p.ID AND pm1.meta_key = '_mepr_learndash_course_id'
+                INNER JOIN %i pm2 ON pm2.post_id = p.ID AND pm2.meta_key = '_mepr_learndash_lesson_id'
                 WHERE p.post_type = %s
                 AND p.post_status = 'publish'
                 AND pm1.meta_value = %d
                 AND pm2.meta_value = %d
                 ",
+                $wpdb->posts,
+                $wpdb->postmeta,
+                $wpdb->postmeta,
                 $post_type,
                 $ld_course_id,
                 $ld_lesson_id
@@ -926,7 +1591,7 @@ class MeprMigratorLearnDash extends MeprMigrator
     }
 
     /**
-     * Get the array of course sections for the given LD Course ID.
+     * Get the array of course sections for the given LearnDash Course ID.
      *
      * @param  integer $ld_course_id The LearnDash course ID.
      * @return array
@@ -959,7 +1624,7 @@ class MeprMigratorLearnDash extends MeprMigrator
                 ksort($sections);
 
                 if (key($sections) !== 0) {
-                    // LD can have lessons outside (before) a section, but this isn't possible in Courses. So we force the
+                    // LearnDash can have lessons outside (before) a section, but this isn't possible in Courses. So we force the
                     // first section to start from index 0 to ensure that all lessons and quizzes are inside a section.
                     foreach ($sections as $key => $section) {
                         $sections[0] = $section;
@@ -1115,7 +1780,7 @@ class MeprMigratorLearnDash extends MeprMigrator
     }
 
     /**
-     * Convert the given fill in the blanks answer from LD format to MP format.
+     * Convert the given fill in the blanks answer from LearnDash format to Courses format.
      *
      * @param string $answer The fill in the blanks answer.
      *
@@ -1211,93 +1876,95 @@ class MeprMigratorLearnDash extends MeprMigrator
     {
         self::before_start();
 
-        list($limit, $offset) = $this->get_request_limit_offset($data, 10);
+        [$limit, $cursor] = $this->get_request_limit_cursor($data, 10);
 
-        $fetch_batch = function ($limit, $offset) {
-            global $wpdb;
+        $course_map        = $this->build_course_id_map();
+        $lesson_map        = $this->build_composite_id_map(Lesson::$cpt);
+        $parent_lesson_map = $this->build_topic_parent_lesson_map();
 
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-            $user_activity = $wpdb->get_results(
-                $wpdb->prepare(
-                    "SELECT
-                    ua.user_id,
-                    ua.activity_started,
-                    ua.activity_completed,
-                    p1.ID AS mp_lesson_id,
-                    p3.ID AS mp_course_id,
-                    p5.ID AS mp_parent_lesson_id
-                    FROM {$wpdb->prefix}learndash_user_activity ua
-                    INNER JOIN $wpdb->posts p1
-                    ON p1.ID = (
-                        SELECT p2.ID
-                        FROM $wpdb->posts p2
-                        INNER JOIN $wpdb->postmeta pm1 ON pm1.post_id = p2.ID AND pm1.meta_key = '_mepr_learndash_course_id'
-                        INNER JOIN $wpdb->postmeta pm2 ON pm2.post_id = p2.ID AND pm2.meta_key = '_mepr_learndash_lesson_id'
-                        WHERE p2.post_type = %s
-                        AND p2.post_status = 'publish'
-                        AND pm1.meta_value = ua.course_id
-                        AND pm2.meta_value = ua.post_id
-                        LIMIT 1
+        $processor = new class ($limit, $cursor) extends MeprBatchMigrator {
+            /**
+             * Fetches the next batch of LearnDash lesson/topic activity rows using keyset pagination on activity_id.
+             *
+             * @return array
+             */
+            protected function fetch_batch(): array
+            {
+                global $wpdb;
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+                return $wpdb->get_results(
+                    $wpdb->prepare(
+                        "SELECT
+                        ua.activity_id,
+                        ua.user_id,
+                        ua.course_id,
+                        ua.post_id,
+                        ua.activity_type,
+                        ua.activity_started,
+                        ua.activity_completed
+                        FROM %i ua
+                        WHERE ua.user_id > 0
+                        AND ua.activity_type IN ('lesson', 'topic')
+                        AND ua.activity_completed IS NOT NULL
+                        AND ua.activity_completed > 0
+                        AND ua.activity_id > %d
+                        ORDER BY ua.activity_id ASC
+                        LIMIT %d",
+                        "{$wpdb->prefix}learndash_user_activity",
+                        $this->cursor,
+                        $this->limit
                     )
-                    INNER JOIN $wpdb->posts p3
-                    ON p3.ID = (
-                        SELECT p4.ID
-                        FROM $wpdb->posts p4
-                        INNER JOIN $wpdb->postmeta pm3 ON pm3.post_id = p4.ID AND pm3.meta_key = '_mepr_learndash_course_id'
-                        WHERE p4.post_type = %s
-                        AND p4.post_status = 'publish'
-                        AND pm3.meta_value = ua.course_id
-                        LIMIT 1
-                    )
-                    LEFT JOIN $wpdb->posts p5
-                    ON p5.ID = (
-                        SELECT p6.ID
-                        FROM $wpdb->posts p6
-                        INNER JOIN $wpdb->postmeta pm4 ON pm4.post_id = p6.ID AND pm4.meta_key = '_mepr_learndash_lesson_id'
-                        INNER JOIN $wpdb->postmeta pm5 ON pm4.meta_value = pm5.meta_value AND pm5.meta_key = 'lesson_id'
-                        WHERE p6.post_type = %s
-                        AND p6.post_status = 'publish'
-                        AND pm5.post_id = ua.post_id
-                        LIMIT 1
-                    )
-                    WHERE ua.user_id > 0
-                    AND ua.activity_type IN ('lesson', 'topic')
-                    AND ua.activity_completed IS NOT NULL
-                    AND ua.activity_completed > 0
-                    ORDER BY ua.activity_id ASC
-                    LIMIT %d OFFSET %d",
-                    Lesson::$cpt,
-                    Course::$cpt,
-                    Lesson::$cpt,
-                    $limit,
-                    $offset
-                )
-            );
+                ) ?: [];
+            }
 
-            return is_array($user_activity) ? $user_activity : [];
+            /**
+             * The keyset cursor column — the user-activity PK.
+             *
+             * @return string
+             */
+            protected function cursor_column(): string
+            {
+                return 'activity_id';
+            }
         };
 
-        $processor = new MeprBatchMigrator($fetch_batch, $limit, $offset);
-
         while ($processor->next_batch()) {
+            // A per-batch buffer that resets each next_batch() cycle and flushes
+            // via one INSERT IGNORE at the bottom of the while body.
+            $progress_rows = [];
             $user_activity = $processor->get_items();
 
             foreach ($user_activity as $activity) {
-                $user_id    = (int) $activity->user_id;
-                $lesson_ids = array_filter([(int) $activity->mp_lesson_id, (int) $activity->mp_parent_lesson_id]);
+                $user_id   = (int) $activity->user_id;
+                $course_id = (int) $activity->course_id;
+                $post_id   = (int) $activity->post_id;
+
+                $courses_course_id        = $course_map[$course_id] ?? null;
+                $courses_lesson_id        = $lesson_map[$course_id][$post_id] ?? null;
+                $courses_parent_lesson_id = $parent_lesson_map[$course_id][$post_id] ?? null;
+
+                if ($courses_course_id === null) {
+                    // Matches the current INNER JOIN drop-row semantics on missing course.
+                    continue;
+                }
+
+                // Dedupe so a lesson that is its own parent does not buffer a duplicate progress row.
+                $lesson_ids       = array_unique(array_filter([(int) $courses_lesson_id, (int) $courses_parent_lesson_id]));
+                $created_at_str   = Utils::ts_to_mysql_date((int) $activity->activity_started);
+                $completed_at_str = Utils::ts_to_mysql_date((int) $activity->activity_completed);
 
                 foreach ($lesson_ids as $lesson_id) {
-                    if (!UserProgress::has_completed_lesson($user_id, $lesson_id)) {
-                        $user_progress               = new UserProgress();
-                        $user_progress->lesson_id    = $lesson_id;
-                        $user_progress->course_id    = (int) $activity->mp_course_id;
-                        $user_progress->user_id      = $user_id;
-                        $user_progress->created_at   = Utils::ts_to_mysql_date((int) $activity->activity_started);
-                        $user_progress->completed_at = Utils::ts_to_mysql_date((int) $activity->activity_completed);
-                        $user_progress->store();
-                    }
+                    $progress_rows[] = [
+                        $user_id,
+                        (int) $lesson_id,
+                        (int) $courses_course_id,
+                        $created_at_str,
+                        $completed_at_str,
+                    ];
                 }
             }
+
+            $this->bulk_insert_user_progress($progress_rows);
         }
 
         self::finish();
@@ -1305,7 +1972,7 @@ class MeprMigratorLearnDash extends MeprMigrator
         if ($processor->has_items()) {
             $this->send_success_response($data, [
                 'step'   => 'progress',
-                'offset' => $processor->get_offset(),
+                'cursor' => $processor->get_cursor(),
                 'limit'  => $processor->get_limit(),
                 'logs'   => $this->logs,
             ]);
@@ -1335,191 +2002,141 @@ class MeprMigratorLearnDash extends MeprMigrator
     {
         self::before_start();
 
-        list($limit, $offset) = $this->get_request_limit_offset($data, 10);
+        [$limit, $cursor] = $this->get_request_limit_cursor($data, 10);
 
-        $fetch_batch = function ($limit, $offset) {
-            global $wpdb;
+        $course_map        = $this->build_course_id_map();
+        $quiz_map          = $this->build_composite_id_map(Quiz::$cpt);
+        $parent_lesson_map = $this->build_topic_parent_lesson_map();
 
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-            $user_activity = $wpdb->get_results(
-                $wpdb->prepare(
-                    "SELECT
-                    ua.activity_id,
-                    ua.user_id,
-                    ua.activity_started,
-                    ua.activity_completed,
-                    p1.ID AS mp_lesson_id,
-                    p3.ID AS mp_course_id,
-                    uam.activity_meta_value AS score,
-                    p5.ID as mp_parent_lesson_id
-                    FROM {$wpdb->prefix}learndash_user_activity ua
-                    INNER JOIN $wpdb->posts p1
-                    ON p1.ID = (
-                        SELECT p2.ID
-                        FROM $wpdb->posts p2
-                        INNER JOIN $wpdb->postmeta pm1 ON pm1.post_id = p2.ID AND pm1.meta_key = '_mepr_learndash_course_id'
-                        INNER JOIN $wpdb->postmeta pm2 ON pm2.post_id = p2.ID AND pm2.meta_key = '_mepr_learndash_lesson_id'
-                        WHERE p2.post_type = %s
-                        AND p2.post_status = 'publish'
-                        AND pm1.meta_value = ua.course_id
-                        AND pm2.meta_value = ua.post_id
-                        LIMIT 1
-                    )
-                    INNER JOIN $wpdb->posts p3
-                    ON p3.ID = (
-                        SELECT p4.ID
-                        FROM $wpdb->posts p4
-                        INNER JOIN $wpdb->postmeta pm3 ON pm3.post_id = p4.ID AND pm3.meta_key = '_mepr_learndash_course_id'
-                        WHERE p4.post_type = %s
-                        AND p4.post_status = 'publish'
-                        AND pm3.meta_value = ua.course_id
-                        LIMIT 1
-                    )
-                    INNER JOIN {$wpdb->prefix}learndash_user_activity_meta uam
-                    ON uam.activity_meta_id = (
-                        SELECT uam2.activity_meta_id
-                        FROM {$wpdb->prefix}learndash_user_activity ua2
-                        INNER JOIN {$wpdb->prefix}learndash_user_activity_meta uam2
-                        ON uam2.activity_id = ua2.activity_id
-                        AND uam2.activity_meta_key = 'percentage'
-                        WHERE ua2.user_id = ua.user_id
-                        AND ua2.post_id = ua.post_id
-                        AND ua2.course_id = ua.course_id
-                        AND ua2.activity_type = 'quiz'
-                        ORDER BY CAST(uam2.activity_meta_value AS DECIMAL(10, 2)) DESC, ua2.activity_id DESC
-                        LIMIT 1
-                    )
-                    LEFT JOIN $wpdb->posts p5
-                    ON p5.ID = (
-                        SELECT p6.ID
-                        FROM $wpdb->posts p6
-                        INNER JOIN $wpdb->postmeta pm4 ON pm4.post_id = p6.ID AND pm4.meta_key = '_mepr_learndash_lesson_id'
-                        INNER JOIN $wpdb->postmeta pm5 ON pm4.meta_value = pm5.meta_value AND pm5.meta_key = 'lesson_id'
-                        WHERE p6.post_type = %s
-                        AND p6.post_status = 'publish'
-                        AND pm5.post_id = ua.post_id
-                        LIMIT 1
-                    )
-                    WHERE ua.user_id > 0
-                    AND ua.activity_type = 'quiz'
-                    AND ua.activity_completed IS NOT NULL
-                    AND ua.activity_completed > 0
-                    AND ua.activity_id = uam.activity_id
-                    ORDER BY ua.activity_id
-                    LIMIT %d OFFSET %d",
-                    Quiz::$cpt,
-                    Course::$cpt,
-                    Lesson::$cpt,
-                    $limit,
-                    $offset
-                )
-            );
+        // The best-score attempt's activity_id per (user, post, course); the
+        // loop below skips every other (non-best) attempt. Computing this set
+        // once lets fetch_batch paginate the activity table with a flat query
+        // instead of a per-row correlated best-score subquery.
+        $best_quiz_activity_ids = $this->build_best_quiz_activity_ids();
 
-            return is_array($user_activity) ? $user_activity : [];
+        $processor = new class ($limit, $cursor) extends MeprBatchMigrator {
+            /**
+             * Fetches the next batch of LearnDash quiz activity rows using keyset pagination on activity_id.
+             *
+             * @return array
+             */
+            protected function fetch_batch(): array
+            {
+                global $wpdb;
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+                return $wpdb->get_results(
+                    $wpdb->prepare(
+                        "SELECT
+                        ua.activity_id,
+                        ua.user_id,
+                        ua.course_id,
+                        ua.post_id,
+                        ua.activity_started,
+                        ua.activity_completed
+                        FROM %i ua
+                        WHERE ua.user_id > 0
+                        AND ua.activity_type = 'quiz'
+                        AND ua.activity_completed IS NOT NULL
+                        AND ua.activity_completed > 0
+                        AND ua.activity_id > %d
+                        ORDER BY ua.activity_id ASC
+                        LIMIT %d",
+                        "{$wpdb->prefix}learndash_user_activity",
+                        $this->cursor,
+                        $this->limit
+                    )
+                ) ?: [];
+            }
+
+            /**
+             * The keyset cursor column — the user-activity PK.
+             *
+             * @return string
+             */
+            protected function cursor_column(): string
+            {
+                return 'activity_id';
+            }
         };
-
-        $processor      = new MeprBatchMigrator($fetch_batch, $limit, $offset);
         $grader_user_id = $this->get_grader_user_id();
 
         while ($processor->next_batch()) {
+            // Per-batch buffers; each resets every next_batch() cycle and flushes
+            // via bulk writes at the bottom of the while body.
+            $progress_rows = [];
+            $attempt_rows  = [];
             $user_activity = $processor->get_items();
 
+            // Fetch every activity's metadata for the whole batch in one query.
+            $activity_ids = array_map(
+                static function ($activity) {
+                    return (int) $activity->activity_id;
+                },
+                $user_activity
+            );
+            $meta_map = $this->fetch_activity_meta_map($activity_ids);
+
             foreach ($user_activity as $activity) {
-                $user_id            = (int) $activity->user_id;
-                $quiz_id            = (int) $activity->mp_lesson_id;
+                if (!isset($best_quiz_activity_ids[(int) $activity->activity_id])) {
+                    // Only the best-score attempt per (user, quiz, course) migrates.
+                    continue;
+                }
+
+                $user_id   = (int) $activity->user_id;
+                $course_id = (int) $activity->course_id;
+                $post_id   = (int) $activity->post_id;
+
+                $courses_course_id        = $course_map[$course_id] ?? null;
+                $quiz_id                  = $quiz_map[$course_id][$post_id] ?? null;
+                $courses_parent_lesson_id = $parent_lesson_map[$course_id][$post_id] ?? null;
+
+                if ($courses_course_id === null) {
+                    // Skip the attempt when its course has no migrated Courses course.
+                    continue;
+                }
+
+                $quiz_id = (int) $quiz_id;
+
+                if ($quiz_id === 0) {
+                    // Skip the attempt when its quiz did not migrate; there is no Courses quiz to attach it to.
+                    continue;
+                }
+
                 $activity_started   = Utils::ts_to_mysql_date((int) $activity->activity_started);
                 $activity_completed = Utils::ts_to_mysql_date((int) $activity->activity_completed);
-                $lesson_ids         = array_filter([$quiz_id, (int) $activity->mp_parent_lesson_id]);
+                // Dedupe so a quiz that shares an id with its parent lesson does not buffer a duplicate progress row.
+                $lesson_ids         = array_unique(array_filter([$quiz_id, (int) $courses_parent_lesson_id]));
 
                 foreach ($lesson_ids as $lesson_id) {
-                    if (!UserProgress::has_completed_lesson($user_id, $lesson_id)) {
-                        $user_progress               = new UserProgress();
-                        $user_progress->lesson_id    = $lesson_id;
-                        $user_progress->course_id    = (int) $activity->mp_course_id;
-                        $user_progress->user_id      = $user_id;
-                        $user_progress->created_at   = $activity_started;
-                        $user_progress->completed_at = $activity_completed;
-                        $user_progress->store();
-                    }
+                    $progress_rows[] = [
+                        $user_id,
+                        (int) $lesson_id,
+                        (int) $courses_course_id,
+                        $activity_started,
+                        $activity_completed,
+                    ];
                 }
 
-                $metadata = $this->get_activity_metadata((int) $activity->activity_id);
-                $attempt  = Attempt::get_one([
-                    'quiz_id' => $quiz_id,
-                    'user_id' => $user_id,
-                ]);
+                $metadata = $meta_map[(int) $activity->activity_id] ?? [];
 
-                if (!$attempt instanceof Attempt) {
-                    $attempt = new Attempt();
-                }
-
-                $attempt->quiz_id         = $quiz_id;
-                $attempt->user_id         = $user_id;
-                $attempt->status          = Attempt::$complete_str;
-                $attempt->points_awarded  = (int) $metadata['points'] ?? 0;
-                $attempt->points_possible = (int) $metadata['total_points'] ?? 0;
-                $attempt->score           = round($metadata['percentage'] ?? 0);
-                $attempt->started_at      = $activity_started;
-                $attempt->finished_at     = $activity_completed;
-                $result                   = $attempt->store();
-
-                if ($result instanceof WP_Error || empty($attempt->id)) {
-                    continue;
-                }
-
-                $statistic_ref_id = $metadata['statistic_ref_id'] ?? 0;
-
-                if (empty($statistic_ref_id)) {
-                    continue;
-                }
-
-                $migrated_questions = get_post_meta($quiz_id, '_mepr_learndash_migrated_questions', true);
-                $migrated_questions = is_array($migrated_questions) ? $migrated_questions : [];
-
-                global $wpdb;
-
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-                $answers = $wpdb->get_results(
-                    $wpdb->prepare(
-                        "SELECT
-                            s.question_id,
-                            s.answer_data,
-                            s.points,
-                            q.points AS points_possible,
-                            q.answer_type
-                        FROM {$wpdb->prefix}learndash_pro_quiz_statistic s
-                        INNER JOIN {$wpdb->prefix}learndash_pro_quiz_question q
-                        ON q.id = s.question_id
-                        WHERE statistic_ref_id = %d
-                        AND q.online = 1",
-                        $statistic_ref_id
-                    ),
-                    ARRAY_A
-                );
-
-                foreach ($answers as $answer) {
-                    $ld_question_id = $answer['question_id'];
-
-                    if (!empty($migrated_questions[$ld_question_id])) {
-                        $question_id = (int) $migrated_questions[$ld_question_id];
-                    } else {
-                        $question_id = 0;
-                    }
-
-                    if ($question_id) {
-                        Answer::insert_or_replace_answer(
-                            $attempt->id,
-                            $question_id,
-                            $this->get_answer_value($answer, $user_id, $question_id),
-                            $answer['points_possible'],
-                            $answer['points'],
-                            $grader_user_id,
-                            $attempt->finished_at,
-                            $attempt->finished_at
-                        );
-                    }
-                }
+                $attempt_rows[] = [
+                    'quiz_id'          => $quiz_id,
+                    'user_id'          => $user_id,
+                    'points_awarded'   => (int) ($metadata['points'] ?? 0),
+                    'points_possible'  => (int) ($metadata['total_points'] ?? 0),
+                    'score'            => (int) round((float) ($metadata['percentage'] ?? 0)),
+                    'started_at'       => $activity_started,
+                    'finished_at'      => $activity_completed,
+                    'statistic_ref_id' => (int) ($metadata['statistic_ref_id'] ?? 0),
+                ];
             }
+
+            $this->bulk_insert_user_progress($progress_rows);
+
+            // Bulk-insert the attempts (idempotent via a batch existence pre-check),
+            // then write their answers keyed to the resolved attempt IDs.
+            $attempt_id_map = $this->bulk_insert_attempts($attempt_rows);
+            $this->migrate_attempt_answers($attempt_rows, $attempt_id_map, $grader_user_id);
         }
 
         self::finish();
@@ -1527,7 +2144,7 @@ class MeprMigratorLearnDash extends MeprMigrator
         if ($processor->has_items()) {
             $this->send_success_response($data, [
                 'step'   => 'attempts',
-                'offset' => $processor->get_offset(),
+                'cursor' => $processor->get_cursor(),
                 'limit'  => $processor->get_limit(),
                 'logs'   => $this->logs,
             ]);
@@ -1542,31 +2159,7 @@ class MeprMigratorLearnDash extends MeprMigrator
     }
 
     /**
-     * Get metadata for a specific activity.
-     *
-     * @param  integer $activity_id The ID of the activity.
-     * @return array              An array of metadata for the activity.
-     */
-    protected function get_activity_metadata(int $activity_id): array
-    {
-        global $wpdb;
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $metadata = $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT activity_meta_key, activity_meta_value
-                FROM {$wpdb->prefix}learndash_user_activity_meta
-                WHERE activity_id = %d",
-                $activity_id
-            ),
-            ARRAY_A
-        );
-
-        return wp_list_pluck($metadata, 'activity_meta_value', 'activity_meta_key');
-    }
-
-    /**
-     * Convert the answer from LD to MP format.
+     * Convert the answer from LearnDash to Courses format.
      *
      * @param array   $answer      The answer data.
      * @param integer $user_id     The user ID.
@@ -1617,7 +2210,7 @@ class MeprMigratorLearnDash extends MeprMigrator
 
                             if (is_int($index)) {
                                 $answer_data[$index] = $value;
-                                $updated++;
+                                ++$updated;
                             }
                         }
 
@@ -1638,7 +2231,7 @@ class MeprMigratorLearnDash extends MeprMigrator
 
                             if (is_int($index) && isset($question->answer[$key])) {
                                 $answer_data[$index] = $question->answer[$key];
-                                $updated++;
+                                ++$updated;
                             }
                         }
 
@@ -1703,9 +2296,9 @@ class MeprMigratorLearnDash extends MeprMigrator
     }
 
     /**
-     * Is the migration from LearnDash to MP Courses possible?
+     * Is the migration from LearnDash to Courses possible?
      *
-     * Currently, this just checks for at least one existing LD Course and that the quiz table exists.
+     * Currently, this just checks for at least one existing LearnDash Course and that the quiz table exists.
      *
      * @return boolean
      */

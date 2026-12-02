@@ -1,16 +1,25 @@
-<?php if (! defined('ABSPATH')) {
-    die('You are not allowed to call this page directly.');
-} ?>
-
 <?php
-MeprUpdateCtrl::manually_queue_update();
-$license                         = get_site_transient('mepr_license_info');
-$current_license                 = $license && isset($license['product_slug']) ? $license['product_slug'] : '';
+
+/**
+ * View admin/onboarding/parts/finish.
+ */
+
+use MemberPress\GroundLevel\Mothership\Manager\LicenseManager;
+use MemberPress\GroundLevel\Mothership\Transients\ActivationTransient;
+
+defined('ABSPATH') || exit;
+
+$license_manager = memberpress()->container()->get(LicenseManager::class);
+$license_manager->syncActivationTransient();
+
+$activation                      = memberpress()->container()->get(ActivationTransient::class);
+$current_license                 = $activation->productSlug;
 $features_list                   = MeprOnboardingHelper::features_list();
 $features_data                   = MeprOnboardingHelper::get_selected_features_data(get_current_user_id());
 $addons_not_installed            = isset($features_data['addons_not_installed']) ? $features_data['addons_not_installed'] : [];
 $addons_installed                = isset($features_data['addons_installed']) ? $features_data['addons_installed'] : [];
 $addons_upgrade_failed           = isset($features_data['addons_upgrade_failed']) ? $features_data['addons_upgrade_failed'] : [];
+$addons_failed                   = isset($features_data['addons_failed']) ? $features_data['addons_failed'] : [];
 $mepr_onboarding_payment_gateway = get_option('mepr_onboarding_payment_gateway');
 $upgraded_edition                = isset($data['edition']) ? sanitize_text_field($data['edition']) : '';
 
@@ -18,6 +27,7 @@ $upgrade_type = MeprOnboardingHelper::is_upgrade_required(
     [
         'addons_installed'     => $addons_installed,
         'addons_not_installed' => $addons_not_installed,
+        'addons_failed'        => $addons_failed,
         'payment_gateway'      => $mepr_onboarding_payment_gateway,
     ]
 );
@@ -127,8 +137,8 @@ if (!empty($upgraded_edition) && !empty($current_license) && $upgraded_edition !
         // Lets run the upgrade.
     else :
         echo '<input type="hidden" id="mepr_wizard_finalize_setup" value="1" />';
-        $editions = MeprUtils::is_incorrect_edition_installed();
-        if ($editions) {
+        $editions = $license_manager->isIncorrectEditionInstalled();
+        if (false !== $editions) {
             echo '<input type="hidden" id="mepr_wizard_install_correct_edition" value="1" />';
         }
         ?>

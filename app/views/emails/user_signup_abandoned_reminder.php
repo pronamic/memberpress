@@ -19,7 +19,7 @@
     ); ?></div>
     <div class="section" style="display: block; margin-bottom: 24px;"><?php printf(
         // Translators: %1$s: opening anchor tag, %2$s: closing anchor tag.
-        esc_html_x('We\'d be really sad if you missed out so we just wanted to drop you a line to let you to know that it\'s easy to <strong>%1$scomplete your signup today%2$s</strong>.', 'ui', 'memberpress'),
+        wp_kses(_x('We\'d be really sad if you missed out so we just wanted to drop you a line to let you to know that it\'s easy to <strong>%1$scomplete your signup today%2$s</strong>.', 'ui', 'memberpress'), ['strong' => []]),
         '<a href="{$subscr_renew_url}">',
         '</a>'
     ); ?></div>

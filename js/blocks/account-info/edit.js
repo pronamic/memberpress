@@ -41,7 +41,7 @@ export default function Edit({ attributes, setAttributes }) {
   return (
     <div {...blockProps}>
       <InspectorControls>
-        <PanelBody title="MemberPress Account Info" initialOpen={true}>
+        <PanelBody title={__("MemberPress Account Info", "memberpress")} initialOpen={true}>
           <SelectControl
             label={ __("Field Slug:", "memberpress") }
             value={ field }

@@ -34,8 +34,8 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
         add_action("load-{$hook}", [$this,'add_lifetime_screen_options']);
         add_filter("manage_{$hook}_columns", [$this, 'get_lifetime_columns']);
 
-        add_filter('set_screen_option_mp_lifetime_subs_perpage', [$this,'setup_screen_options_lifetime'], 10, 3);
-        add_filter('set_screen_option_mp_subs_perpage', [$this,'setup_screen_options_subs'], 10, 3);
+        add_filter('set_screen_option_mepr_lifetime_subs_perpage', [$this,'setup_screen_options_lifetime'], 10, 3);
+        add_filter('set_screen_option_mepr_subs_perpage', [$this,'setup_screen_options_subs'], 10, 3);
 
         add_action('mepr_table_controls_search', [$this, 'table_search_box']);
     }
@@ -65,11 +65,9 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
 
         if (isset($screen) && is_object($screen)) {
             return ( $this->get_hook(true) === $screen->id );
-        } elseif (isset($_GET['page'])) {
-            return ( 'memberpress-lifetimes' === $_GET['page'] );
-        } else {
-            return false;
         }
+
+        return 'memberpress-lifetimes' === MeprAppCtrl::get_param('page');
     }
 
     /**
@@ -79,7 +77,7 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
      */
     public function listing()
     {
-        $action = isset($_REQUEST['action']) ? sanitize_text_field(wp_unslash($_REQUEST['action'])) : 'list';
+        $action = MeprAppCtrl::get_param('action', 'list');
 
         switch ($action) {
             case 'new':
@@ -150,8 +148,10 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
     private function edit()
     {
         $mepr_options = MeprOptions::fetch();
-        if (isset($_REQUEST['id'])) {
-            $sub = new MeprSubscription(sanitize_text_field(wp_unslash($_REQUEST['id'])));
+        $sub_id       = MeprAppCtrl::get_param('id', null);
+
+        if ($sub_id !== null) {
+            $sub = new MeprSubscription($sub_id);
             if ($sub->id > 0) {
                 $user            = $sub->user();
                 $sub->user_login = $user->user_login;
@@ -175,6 +175,18 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Read a posted value as sanitized text.
+     *
+     * @param  array  $posted The submitted form data.
+     * @param  string $key    The posted field name.
+     * @return string|null The sanitized value, or null when the field was not posted.
+     */
+    private function posted_text($posted, $key)
+    {
+        return isset($posted[$key]) ? sanitize_text_field(wp_unslash($posted[$key])) : null;
+    }
+
+    /**
      * Create or update a subscription.
      *
      * @param  MeprSubscription $sub The subscription object.
@@ -184,11 +196,32 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
     {
         check_admin_referer('mepr_create_or_update_subscription', 'mepr_subscriptions_nonce');
 
-        extract($_POST, EXTR_SKIP);
-        $user = new MeprUser();
+        $posted                     = $_POST;
+        $user_login                 = $this->posted_text($posted, 'user_login');
+        $subscr_id                  = $this->posted_text($posted, 'subscr_id');
+        $product_id                 = isset($posted['product_id']) ? absint($posted['product_id']) : null;
+        $price                      = $this->posted_text($posted, 'price');
+        $period                     = $this->posted_text($posted, 'period');
+        $period_type                = $this->posted_text($posted, 'period_type');
+        $limit_cycles               = $this->posted_text($posted, 'limit_cycles');
+        $limit_cycles_num           = $this->posted_text($posted, 'limit_cycles_num');
+        $limit_cycles_action        = $this->posted_text($posted, 'limit_cycles_action');
+        $limit_cycles_expires_after = $this->posted_text($posted, 'limit_cycles_expires_after');
+        $limit_cycles_expires_type  = $this->posted_text($posted, 'limit_cycles_expires_type');
+        $tax_amount                 = $this->posted_text($posted, 'tax_amount');
+        $tax_rate                   = $this->posted_text($posted, 'tax_rate');
+        $status                     = $this->posted_text($posted, 'status');
+        $gateway                    = $this->posted_text($posted, 'gateway');
+        $trial                      = $this->posted_text($posted, 'trial');
+        $trial_days                 = $this->posted_text($posted, 'trial_days');
+        $trial_amount               = $this->posted_text($posted, 'trial_amount');
+        $trial_tax_amount           = $this->posted_text($posted, 'trial_tax_amount');
+        $trial_total                = $this->posted_text($posted, 'trial_total');
+        $created_at                 = $this->posted_text($posted, 'created_at');
+        $user                       = new MeprUser();
         $user->load_user_data_by_login($user_login);
         $sub->user_id                    = $user->ID;
-        $sub->subscr_id                  = wp_unslash($subscr_id);
+        $sub->subscr_id                  = $subscr_id;
         $sub->product_id                 = $product_id;
         $product                         = new MeprProduct($product_id);
         $sub->price                      = isset($price) ? MeprUtils::format_currency_us_float($price) : MeprUtils::format_currency_us_float($product->price);
@@ -224,9 +257,16 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
      */
     private function validate()
     {
-        $errors = [];
-        extract($_POST, EXTR_SKIP);
-        $user = new MeprUser();
+        check_admin_referer('mepr_create_or_update_subscription', 'mepr_subscriptions_nonce');
+
+        $posted     = $_POST;
+        $errors     = [];
+        $subscr_id  = $this->posted_text($posted, 'subscr_id');
+        $user_login = $this->posted_text($posted, 'user_login');
+        $product_id = isset($posted['product_id']) ? absint($posted['product_id']) : null;
+        $price      = $this->posted_text($posted, 'price');
+        $trial_days = $this->posted_text($posted, 'trial_days');
+        $user       = new MeprUser();
 
         if (isset($subscr_id) && !empty($subscr_id)) {
             if (preg_match('#[^a-zA-z0-9_\-]#', $subscr_id)) {
@@ -251,11 +291,13 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
             }
         }
         if (!isset($product_id) || empty($product_id)) {
-            $errors[] = __('Membership is required', 'memberpress');
+            // Translators: %s: product/membership noun, cart-aware.
+            $errors[] = sprintf(__('%s is required', 'memberpress'), MeprProduct::singular_label());
         } else {
             $product = new MeprProduct($product_id);
             if (!isset($product->ID)) {
-                $errors[] = __('A valid membership is required', 'memberpress');
+                // Translators: %s: product/membership noun, cart-aware.
+                $errors[] = sprintf(__('A valid %s is required', 'memberpress'), strtolower(MeprProduct::singular_label()));
             }
         }
         if (!isset($price) || empty($price)) {
@@ -327,6 +369,10 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
     public function edit_subscr_status()
     {
         check_ajax_referer('update_status_subscription', 'mepr_subscriptions_nonce');
+
+        if (!MeprUtils::is_mepr_admin()) {
+            wp_die(esc_html__('You do not have access.', 'memberpress'));
+        }
 
         if (
             !isset($_POST['id']) || empty($_POST['id']) ||
@@ -446,7 +492,7 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
         } catch (Exception $e) {
             wp_send_json([
                 'status'  => 'error',
-                'message' => $e->getMessage(),
+                'message' => MeprUtils::decode_text($e->getMessage()),
             ]);
         }
 
@@ -552,7 +598,7 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
 
         // The jQuery suggest plugin has already trimmed and escaped user input (\ becomes \\)
         // so we just need to sanitize the username.
-        $s = sanitize_user(wp_unslash($_GET['q'] ?? ''));
+        $s = sanitize_user(MeprAppCtrl::get_param('q'));
 
         // Require 5 chars for matching.
         if (strlen($s) < 5) {
@@ -575,6 +621,10 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
     {
         check_ajax_referer('export_subscriptions', 'mepr_subscriptions_nonce');
 
+        if (!MeprUtils::is_mepr_admin()) {
+            MeprUtils::exit_with_status(403, __('Forbidden', 'memberpress'));
+        }
+
         $filename = ( $lifetime ? 'non-recurring-' : '' ) . 'subscriptions-' . time();
 
         // Since we're running WP_List_Table headless we need to do this.
@@ -585,9 +635,10 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
         $tab    = new MeprSubscriptionsTable($screen, $this->get_columns(), $lifetime);
 
         if (isset($_REQUEST['all']) && !empty($_REQUEST['all'])) {
-            $search       = isset($_REQUEST['search']) && !empty($_REQUEST['search']) ? esc_sql(sanitize_text_field(wp_unslash($_REQUEST['search'])))  : '';
-            $search_field = isset($_REQUEST['search']) && !empty($_REQUEST['search-field'])  ? esc_sql(sanitize_text_field(wp_unslash($_REQUEST['search-field'])))  : 'any';
-            $search_field = isset($tab->db_search_cols[$search_field]) ? $tab->db_search_cols[$search_field] : 'any';
+            $params       = MeprUtils::list_search_params();
+            $search       = $params['search'];
+            $search_cols  = $lifetime ? $tab->non_recurring_db_search_cols : $tab->recurring_db_search_cols;
+            $search_field = $search_cols[$params['search-field']] ?? 'any';
 
             if ($lifetime) {
                 $all = MeprSubscription::lifetime_subscr_table(
@@ -597,8 +648,7 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
                     $search,
                     $search_field,
                     '',
-                    false,
-                    $_REQUEST
+                    false
                 );
             } else {
                 $all = MeprSubscription::subscr_table(
@@ -608,8 +658,7 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
                     $search,
                     $search_field,
                     '',
-                    false,
-                    $_REQUEST
+                    false
                 );
             }
 
@@ -662,7 +711,7 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
             $prefix . 'subscr_id'    => __('Subscription', 'memberpress'),
             $prefix . 'active'       => __('Active', 'memberpress'),
             $prefix . 'status'       => __('Auto Rebill', 'memberpress'),
-            $prefix . 'product'      => __('Membership', 'memberpress'),
+            $prefix . 'product'      => MeprProduct::singular_label(),
             $prefix . 'product_meta' => __('Terms', 'memberpress'),
             $prefix . 'propername'   => __('Name', 'memberpress'),
             $prefix . 'member'       => __('User', 'memberpress'),
@@ -699,7 +748,7 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
      * @param  string $optname The option name for the screen options.
      * @return void
      */
-    public function add_screen_options($optname = 'mp_subs_perpage')
+    public function add_screen_options($optname = 'mepr_subs_perpage')
     {
         add_screen_option('layout_columns');
         add_screen_option('per_page', [
@@ -716,7 +765,7 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
      */
     public function add_recurring_screen_options()
     {
-        $this->add_screen_options('mp_subs_perpage');
+        $this->add_screen_options('mepr_subs_perpage');
     }
 
     /**
@@ -726,7 +775,7 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
      */
     public function add_lifetime_screen_options()
     {
-        $this->add_screen_options('mp_lifetime_subs_perpage');
+        $this->add_screen_options('mepr_lifetime_subs_perpage');
     }
 
     /**
@@ -739,7 +788,7 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
      */
     public function setup_screen_options_lifetime($status, $option, $value)
     {
-        if ('mp_lifetime_subs_perpage' === $option) {
+        if ('mepr_lifetime_subs_perpage' === $option) {
             return $value;
         }
         return $status;
@@ -755,7 +804,7 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
      */
     public function setup_screen_options_subs($status, $option, $value)
     {
-        if ('mp_subs_perpage' === $option) {
+        if ('mepr_subs_perpage' === $option) {
             return $value;
         }
         return $status;
@@ -768,12 +817,12 @@ class MeprSubscriptionsCtrl extends MeprBaseCtrl
      */
     public function table_search_box()
     {
-        if (isset($_REQUEST['page']) && ($_REQUEST['page'] === 'memberpress-subscriptions' || $_REQUEST['page'] === 'memberpress-lifetimes')) {
+        if (in_array(MeprAppCtrl::get_param('page'), ['memberpress-subscriptions', 'memberpress-lifetimes'], true)) {
             $mepr_options = MeprOptions::fetch();
 
-            $membership = (isset($_REQUEST['membership']) ? sanitize_text_field(wp_unslash($_REQUEST['membership'])) : false);
-            $status     = (isset($_REQUEST['status']) ? sanitize_text_field(wp_unslash($_REQUEST['status'])) : 'all');
-            $gateway    = (isset($_REQUEST['gateway']) ? sanitize_text_field(wp_unslash($_REQUEST['gateway'])) : 'all');
+            $membership = MeprAppCtrl::get_param('membership', false);
+            $status     = MeprAppCtrl::get_param('status', 'all');
+            $gateway    = MeprAppCtrl::get_param('gateway', 'all');
 
             $args     = [
                 'orderby' => 'title',

@@ -18,6 +18,7 @@
   * @see https://developer.wordpress.org/block-editor/developers/block-api/#registering-a-block
   */
  registerBlockType('memberpress/checkout', {
+   apiVersion: 3,
    title: __("MP ReadyLaunch™ Registration", "memberpress"),
    icon: "cart", // https://developer.wordpress.org/resource/dashicons/
    category: "memberpress",

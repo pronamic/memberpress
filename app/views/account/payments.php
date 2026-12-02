@@ -12,7 +12,7 @@ if (!empty($payments)) {
         <tr>
           <th scope="col"><?php echo esc_html_x('Date', 'ui', 'memberpress'); ?></th>
           <th scope="col"><?php echo esc_html_x('Total', 'ui', 'memberpress'); ?></th>
-          <th scope="col"><?php echo esc_html_x('Membership', 'ui', 'memberpress'); ?></th>
+          <th scope="col"><?php echo esc_html_x('Product', 'ui', 'memberpress'); ?></th>
           <th scope="col"><?php echo esc_html_x('Method', 'ui', 'memberpress'); ?></th>
           <th scope="col"><?php echo esc_html_x('Status', 'ui', 'memberpress'); ?></th>
           <th scope="col"><?php echo esc_html_x('Invoice', 'ui', 'memberpress'); ?></th>
@@ -23,19 +23,22 @@ if (!empty($payments)) {
         <?php
         foreach ($payments as $payment) :
             $alt = (isset($alt) && !$alt);
-            $txn = new MeprTransaction($payment->id);
-            $pm  = $txn->payment_method();
-            $prd = $txn->product();
+            $txn          = new MeprTransaction($payment->id);
+            $pm           = $txn->payment_method();
+            $prd          = $txn->product();
+            $row_currency = ($txn->is_cart_order() && !empty($txn->currency))
+                ? $txn->currency
+                : MeprCurrencyService::get_primary_currency();
             ?>
             <tr class="mepr-payment-row <?php echo ($alt) ? 'mepr-alt-row' : ''; ?>">
               <td data-label="<?php echo esc_attr_x('Date', 'ui', 'memberpress'); ?>"><?php echo esc_html(MeprAppHelper::format_date($payment->created_at)); ?></td>
-              <td data-label="<?php echo esc_attr_x('Total', 'ui', 'memberpress'); ?>"><?php echo esc_html(MeprAppHelper::format_currency($payment->total <= 0.00 ? $payment->amount : $payment->total)); ?></td>
+              <td data-label="<?php echo esc_attr_x('Total', 'ui', 'memberpress'); ?>"><?php echo esc_html(MeprAppHelper::format_currency($payment->total <= 0.00 ? $payment->amount : $payment->total, true, true, false, $row_currency)); ?></td>
 
               <!-- MEMBERSHIP ACCESS URL -->
             <?php if (isset($prd->access_url) && !empty($prd->access_url)) : ?>
-                <td data-label="<?php echo esc_attr_x('Membership', 'ui', 'memberpress'); ?>"><a href="<?php echo esc_url(stripslashes($prd->access_url)); ?>"><?php echo esc_html(MeprHooks::apply_filters('mepr_account_payment_product_name', $prd->post_title, $txn)); ?></a></td>
+                <td data-label="<?php echo esc_attr_x('Product', 'ui', 'memberpress'); ?>"><a href="<?php echo esc_url(stripslashes($prd->access_url)); ?>"><?php echo esc_html(MeprHooks::apply_filters('mepr_account_payment_product_name', $prd->post_title, $txn)); ?></a></td>
             <?php else : ?>
-                <td data-label="<?php echo esc_attr_x('Membership', 'ui', 'memberpress'); ?>"><?php echo esc_html(MeprHooks::apply_filters('mepr_account_payment_product_name', $prd->post_title, $txn)); ?></td>
+                <td data-label="<?php echo esc_attr_x('Product', 'ui', 'memberpress'); ?>"><?php echo esc_html(MeprHooks::apply_filters('mepr_account_payment_product_name', $prd->post_title, $txn)); ?></td>
             <?php endif; ?>
 
               <td data-label="<?php echo esc_attr_x('Method', 'ui', 'memberpress'); ?>"><?php echo (is_object($pm) ? esc_html($pm->label) : esc_html_x('Unknown', 'ui', 'memberpress')); ?></td>

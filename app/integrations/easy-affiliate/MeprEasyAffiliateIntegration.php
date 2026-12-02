@@ -76,16 +76,33 @@ class MeprEasyAffiliateIntegration
         add_filter('esaf_commission_source', [self::class, 'commission_source'], 10, 2);
         add_filter('esaf_subscription_commissions', [self::class, 'subscription_commissions'], 10, 2);
 
-        // Affiliate Based Coupons.
+        /*
+         * Affiliate Based Coupons. The coupons module announces itself on
+         * mepr_coupons_loaded, so stripped builds simply never register this
+         * glue and EA never reaches the coupon classes. mepr:coupon-surface
+         */
+        add_action('mepr_coupons_loaded', [self::class, 'load_coupon_hooks']);
+
+        // Link the EA Transaction to the MemberPress Transaction.
+        add_filter('esaf_transaction_source_label', [self::class, 'transaction_source_label'], 10, 2);
+    }
+
+    /**
+     * Register the affiliate coupon glue.
+     *
+     * Runs on the mepr_coupons_loaded action fired by MeprCouponsCtrl, so
+     * these hooks only exist when the coupons feature ships and is active.
+     *
+     * @return void
+     */
+    public static function load_coupon_hooks()
+    {
         add_action('mepr_coupon_meta_boxes', [self::class, 'coupon_meta_boxes']);
         add_action('mepr_coupon_save_meta', [self::class, 'save_coupon']);
         add_action('mepr_coupon_admin_enqueue_script', [self::class, 'enqueue_coupon_scripts']);
         add_filter('esaf_dashboard_coupon_count', [self::class, 'coupon_count']);
         add_action('esaf_creatives_coupons', [self::class, 'display_my_coupons']);
         add_action('user_register', [self::class, 'save_coupon_referrer'], 20);
-
-        // Link the EA Transaction to the MemberPress Transaction.
-        add_filter('esaf_transaction_source_label', [self::class, 'transaction_source_label'], 10, 2);
     }
 
     /**
@@ -369,13 +386,21 @@ class MeprEasyAffiliateIntegration
      */
     public static function save_product($product)
     {
+        if (!wp_verify_nonce(sanitize_text_field(wp_unslash($_POST[MeprProduct::$nonce_str] ?? '')), MeprProduct::$nonce_str . wp_salt())) {
+            return;
+        }
+
         $options = Options::fetch();
 
         $enabled           = isset($_POST['wafp_enable_commission_group']);
         $commission_type   = isset($_POST['wafp-commission-type']) && is_string($_POST['wafp-commission-type']) && $_POST['wafp-commission-type'] === 'fixed' ? 'fixed' : 'percentage';
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
-        $commission_levels = isset($_POST['wafp-commission']) && is_array($_POST['wafp-commission']) ? $options->sanitize_commissions($_POST['wafp-commission'], $commission_type) : [];
+        $commission_levels = [];
         $recurring         = isset($_POST['wafp-subscription-commissions']) && is_string($_POST['wafp-subscription-commissions']) && $_POST['wafp-subscription-commissions'] === 'all';
+
+        if (isset($_POST['wafp-commission']) && is_array($_POST['wafp-commission'])) {
+            $commissions       = map_deep(wp_unslash($_POST['wafp-commission']), 'sanitize_text_field');
+            $commission_levels = $options->sanitize_commissions($commissions, $commission_type);
+        }
 
         update_post_meta($product->ID, 'wafp_commission_groups_enabled', $enabled);
         update_post_meta($product->ID, 'wafp_commission_type', $commission_type);
@@ -572,6 +597,10 @@ class MeprEasyAffiliateIntegration
      */
     public static function save_coupon($coupon)
     {
+        if (!wp_verify_nonce(sanitize_text_field(wp_unslash($_POST[MeprCoupon::$nonce_str] ?? '')), MeprCoupon::$nonce_str . wp_salt())) {
+            return;
+        }
+
         if (isset($_POST['mepr-associate-affiliate-enable']) && !empty($_POST['mepr-associate-affiliate-username'])) {
             $username = sanitize_text_field(wp_unslash($_POST['mepr-associate-affiliate-username']));
             $user     = get_user_by('login', $username);
@@ -664,6 +693,15 @@ class MeprEasyAffiliateIntegration
      */
     public static function save_coupon_referrer($user_id)
     {
+        if (empty($_POST['mepr_coupon_code'])) {
+            return;
+        }
+
+        if (!wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['mepr_checkout_nonce'] ?? '')), 'logged_in_purchase')) {
+            MeprUtils::debug_log('Easy Affiliate coupon referrer skipped: the request has no valid checkout nonce.');
+            return;
+        }
+
         $coupon_code = isset($_POST['mepr_coupon_code']) ? sanitize_text_field(wp_unslash($_POST['mepr_coupon_code'])) : '';
 
         if (empty($coupon_code)) {

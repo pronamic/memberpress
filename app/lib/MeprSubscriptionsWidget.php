@@ -15,7 +15,7 @@ class MeprSubscriptionsWidget extends WP_Widget
         parent::__construct(
             'mepr_subscriptions_widget', // Base ID.
             'MemberPress Subscriptions', // Name.
-            ['description' => __('Show a list of the current member\'s Subscriptions with optional links to each Membership\'s "Membership Access URL" setting.', 'memberpress')] // Args.
+            ['description' => __('Show a list of the current member\'s Subscriptions with optional links to each Product\'s "Product Access URL" setting.', 'memberpress')] // Args.
         );
     }
 
@@ -50,10 +50,10 @@ class MeprSubscriptionsWidget extends WP_Widget
         $show_link          = (isset($instance['show_link']) && $instance['show_link']);
         $user               = MeprUtils::get_currentuserinfo();
 
-        echo $before_widget; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo $before_widget; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Widget wrappers are theme-registered markup.
 
         if (!empty($title)) {
-            echo $before_title . esc_html($title) . $after_title; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            echo $before_title . esc_html($title) . $after_title; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Widget wrappers are theme-registered markup.
         }
 
         if ($user !== false && !empty($top_desc)) {
@@ -92,7 +92,7 @@ class MeprSubscriptionsWidget extends WP_Widget
             echo '<div><span class="mepr-subscriptions-widget-bottom-description">' . esc_html($bottom_desc) . '</span></div>';
         }
 
-        echo $after_widget; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo $after_widget; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Widget wrappers are theme-registered markup.
     }
 
     /**
@@ -153,8 +153,8 @@ class MeprSubscriptionsWidget extends WP_Widget
     </p>
     <p>
       <input type="checkbox" id="<?php echo esc_attr($this->get_field_id('show_link')); ?>" name="<?php echo esc_attr($this->get_field_name('show_link')); ?>" <?php checked($show_link); ?> />
-      <label for="<?php echo esc_attr($this->get_field_id('show_link')); ?>"><?php esc_html_e('Use Membership Access URLs?', 'memberpress'); ?></label><br/>
-      <small style="display:block;padding-left:24px;"><?php esc_html_e('Makes the Subscription name clickable, pointing to the Membership Access URL you have set in the Membership settings (Advanced tab).', 'memberpress'); ?></small>
+      <label for="<?php echo esc_attr($this->get_field_id('show_link')); ?>"><?php esc_html_e('Use Product Access URLs?', 'memberpress'); ?></label><br/>
+      <small style="display:block;padding-left:24px;"><?php esc_html_e('Makes the Subscription name clickable, pointing to the Product Access URL you have set in the Product settings (Advanced tab).', 'memberpress'); ?></small>
     </p>
         <?php
     }

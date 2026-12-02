@@ -1,5 +1,5 @@
 (function($) {
-  __ = wp.i18n.__;
+  var __ = wp.i18n.__;
 
   function resetToggle( $button, show ) {
     $button
@@ -15,6 +15,11 @@
   }
 
   $(document).ready( function() {
+    // Keep focus in the password field so the toggle doesn't trigger blur validation.
+    $('body').on('mousedown', 'button.mp-hide-pw', function (e) {
+      e.preventDefault();
+    });
+
     $('body').on('click', 'button.mp-hide-pw', function () {
       var $button = $(this),
         $pass = $button.siblings('#user_pass');

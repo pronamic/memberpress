@@ -6,6 +6,30 @@
   });
 
   /**
+   * Initialize Stripe, tolerating pinned Stripe.js builds that reject apiVersion.
+   *
+   * Another plugin may swap js.stripe.com/v3 for a pinned release, which throws
+   * when apiVersion is passed to the constructor; retry without it so the
+   * Payment Element still mounts (the API version is pinned server-side anyway).
+   *
+   * @param {object} $cardElement The jQuery card element holding the public key.
+   * @return {object} The Stripe instance.
+   */
+  function initStripe ($cardElement) {
+    var options = {
+      locale: $cardElement.data('locale-code').toLowerCase(),
+      apiVersion: MeprStripeGateway.api_version
+    };
+
+    try {
+      return Stripe($cardElement.data('stripe-public-key'), options);
+    } catch (e) {
+      delete options.apiVersion;
+      return Stripe($cardElement.data('stripe-public-key'), options);
+    }
+  }
+
+  /**
    * The MemberPress Stripe form class
    *
    * @constructor
@@ -35,10 +59,7 @@
     self.$form.find('.mepr-stripe-card-element').each(function () {
       var $cardElement = $(this),
           $cardErrors = $cardElement.closest('.mepr-stripe-elements').find('.mepr-stripe-card-errors'),
-          stripe = Stripe($cardElement.data('stripe-public-key'), {
-            locale: $cardElement.data('locale-code').toLowerCase(),
-            apiVersion: MeprStripeGateway.api_version
-          }),
+          stripe = initStripe($cardElement),
           paymentMethodId = $cardElement.data('payment-method-id'),
           elementsOptions = $cardElement.data('elements-options'),
           wrapperSelector = self.isSpc ? '.mepr-payment-method' : '.mp_payment_form_wrapper',
@@ -50,8 +71,7 @@
             $wrapper: $wrapper,
             stripe: stripe,
             elements: null,
-            paymentElement: null,
-            paymentElementComplete: false
+            paymentElement: null
           };
 
       self.paymentMethods.push(paymentMethod);
@@ -82,6 +102,10 @@
 
       delete options.applePay;
 
+      // Snapshot the server-provided options for the submit-time staleness check,
+      // before the client-side Elements additions below.
+      paymentMethod.appliedElementsContext = JSON.stringify(options);
+
       options = $.extend({
         currency: MeprStripeGateway.currency,
         appearance: MeprStripeGateway.elements_appearance
@@ -107,7 +131,7 @@
 
       paymentMethod.paymentElement.mount(paymentMethod.$cardElement[0]);
     } catch (e) {
-      paymentMethod.$cardErrors.html(e.message);
+      paymentMethod.$cardErrors.text(e.message);
       throw e;
     }
   };
@@ -154,15 +178,11 @@
   MeprStripeForm.prototype.attachPaymentElementHandlers = function (paymentMethod) {
     paymentMethod.paymentElement.on('loaderror', function (event) {
       if (event.error) {
-        paymentMethod.$cardErrors.html(event.error.message || 'Failed to create Payment element');
+        paymentMethod.$cardErrors.text(event.error.message || 'Failed to create Payment element');
       }
     });
 
     paymentMethod.paymentElement.on('change', function (event) {
-      if (typeof event.complete === 'boolean') {
-        paymentMethod.paymentElementComplete = event.complete;
-      }
-
       if (typeof event.value === 'object' && typeof event.value.type === 'string') {
         paymentMethod.paymentMethodType = event.value.type;
       } else {
@@ -191,6 +211,9 @@
             delete options.applePay;
 
             paymentMethod.elements.update(options);
+
+            // Snapshot the applied options for the submit-time staleness check.
+            paymentMethod.appliedElementsContext = JSON.stringify(options);
 
             // Destroy and recreate the payment element when the Apple Pay config needs
             // to be removed, since paymentElement.update() uses a shallow merge and
@@ -266,9 +289,10 @@
     if (self.selectedPaymentMethod) {
       e.preventDefault();
 
-      if (!self.selectedPaymentMethod.paymentElementComplete) {
-        self.selectedPaymentMethod.$cardErrors.text(MeprStripeGateway.payment_information_incomplete);
-        self.allowResubmission();
+      // Wait for an in-flight checkout state update, so the Payment Element is
+      // reconciled with the final order before confirming.
+      if (self.$form.data('meprCheckoutStateUpdating')) {
+        self.$form.data('meprSubmitWhenUpdated', true);
         return;
       }
 
@@ -283,10 +307,19 @@
 
       self.selectedPaymentMethod.$cardErrors.html('');
 
-      const { error } = await self.selectedPaymentMethod.elements.submit();
+      let result;
 
-      if (error) {
-        this.handlePaymentError(error.message);
+      // Covers a missing Elements instance as well as Stripe.js throwing.
+      try {
+        result = await self.selectedPaymentMethod.elements.submit();
+      } catch (err) {
+        self.handlePaymentError(MeprStripeGateway.error_please_try_again);
+        console.error(err);
+        return;
+      }
+
+      if (result.error) {
+        self.handlePaymentError(result.error.message);
         return;
       }
 
@@ -452,10 +485,10 @@
         var $field = this.$form.find('[name="' + key + '"]').first(),
             $label = $field.closest('.mp-form-row').find('.mp-form-label');
 
-        if ($.isNumeric(key) || !$label.length) {
+        if ((!isNaN(parseFloat(key)) && isFinite(key)) || !$label.length) {
           topErrors.push(errors[key]);
         } else {
-          $label.append($('<span class="mepr-validation-error">').html(errors[key]));
+          $label.append(MeprSafeMessage.render($('<span class="mepr-validation-error">')[0], errors[key]));
         }
       }
     }
@@ -465,7 +498,7 @@
           $wrap = $('<div class="mepr-top-error mepr_error">');
 
       for (var i = 0; i < topErrors.length; i++) {
-        $list.append($('<li>').html(MeprStripeGateway.top_error.replace('%s', topErrors[i])));
+        $list.append(MeprSafeMessage.render($('<li>')[0], MeprStripeGateway.top_error.replace('%s', topErrors[i])));
       }
 
       $wrap.append($list).prependTo(this.$form);
@@ -482,7 +515,7 @@
     this.allowResubmission();
 
     // Inform the user if there was an error
-    this.selectedPaymentMethod.$cardErrors.html(error);
+    this.selectedPaymentMethod.$cardErrors.text(error);
   };
 
   /**
@@ -541,6 +574,16 @@
     formData.delete('mepr_process_signup_form');
     formData.delete('mepr_process_payment_form');
 
+    // Report the applied Elements options so the server can detect a stale
+    // checkout. The field is absent when the Elements were never created (for
+    // example, outdated form templates or cached scripts), in which case the
+    // server skips the reconciliation. The standalone payment form never reports
+    // a context: its render and submit inputs are the same stored transaction
+    // state, so the contexts cannot diverge there.
+    if (self.isSpc && self.selectedPaymentMethod.appliedElementsContext) {
+      formData.append('mepr_stripe_elements_context', self.selectedPaymentMethod.appliedElementsContext);
+    }
+
     $.ajax({
       type: 'POST',
       url: MeprStripeGateway.ajax_url,
@@ -567,7 +610,13 @@
         if (response.success) {
             self.handleAction(response.data.action, response.data.client_secret, response.data.return_url);
         } else {
-            if (response.data.errors) {
+            if (response.data && response.data.checkout_state_changed) {
+                // Force a checkout-state refresh, which updates the invoice, the
+                // price string, and the Payment Element together, so the user can
+                // re-confirm the payment with the correct terms.
+                self.$form.trigger('meprUpdateCheckoutState', [true]);
+                self.handlePaymentError(MeprStripeGateway.checkout_state_changed);
+            } else if (response.data.errors) {
                 self.handleValidationErrors(response.data.errors);
             } else {
                 self.handlePaymentError(response.data);
@@ -600,6 +649,7 @@
   MeprStripeForm.prototype.debugCheckoutError = function (data) {
     data.transaction_id = this.$form.find('input[name="mepr_transaction_id"]').val();
     data.customer_email = this.$form.find('input[name="user_email"]').val();
+    data.checkout_token = this.$form.find('input[name="mepr_checkout_token"]').val();
 
     $.ajax({
       type: 'POST',

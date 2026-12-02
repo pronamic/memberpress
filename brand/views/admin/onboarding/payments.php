@@ -6,7 +6,7 @@
   $existing_gateway   = $mepr_options->payment_method('default', false);
   $onboarding_gateway = get_option('mepr_onboarding_payment_gateway');
 
-if (empty($onboarding_gateway) && $existing_gateway instanceof MeprBaseGateway) {
+if (empty($onboarding_gateway) && MeprOnboardingHelper::is_onboarding_gateway($existing_gateway)) {
     update_option('mepr_onboarding_payment_gateway', $existing_gateway->id);
 }
 ?>
@@ -87,8 +87,8 @@ if (empty($onboarding_gateway) && $existing_gateway instanceof MeprBaseGateway) 
     <p>
       <input type="checkbox" id="mepr_wizard_enable_stripe_tax" data-gateway-id="<?php echo esc_attr($existing_gateway->id); ?>">
       <label for="mepr_wizard_enable_stripe_tax">
-        <img class="mepr-wizard-stripe-tax-checked" src="<?php echo esc_url(MEPR_IMAGES_URL . '/onboarding/checkbox-checked.svg'); ?>" alt="">
-        <img class="mepr-wizard-stripe-tax-unchecked" src="<?php echo esc_url(MEPR_IMAGES_URL . '/onboarding/checkbox-unchecked.svg'); ?>" alt="">
+        <img class="mepr-wizard-stripe-tax-checked" src="<?php echo esc_url(MEPR_BRAND_URL . '/images/onboarding/checkbox-checked.svg'); ?>" alt="<?php esc_attr_e('Selected', 'memberpress'); ?>">
+        <img class="mepr-wizard-stripe-tax-unchecked" src="<?php echo esc_url(MEPR_BRAND_URL . '/images/onboarding/checkbox-unchecked.svg'); ?>" alt="<?php esc_attr_e('Not selected', 'memberpress'); ?>">
         <span id="mepr-wizard-stripe-tax-label"><?php esc_html_e('Just check this box to enable automatic tax rate lookups and calculations with Stripe.*', 'memberpress'); ?></span>
       </label>
     </p>

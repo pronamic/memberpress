@@ -5,11 +5,11 @@
 <div id="mepro-login-hero">
   <div class="mepro-boxed">
     <div class="mepro-login-contents">
+    <?php MeprView::render('/readylaunch/shared/errors', get_defined_vars()); ?>
 
       <div id="mepr-template-login" class="mp_wrapper">
         <h3><?php echo esc_html_x('Enter your new password', 'ui', 'memberpress'); ?></h3>
         <form name="mepr_reset_password_form" id="mepr_reset_password_form" class="mepr-form" action="" method="post">
-          <?php // Nonce not necessary on this form seeing as the user isn't logged in yet. ?>
           <div class="mp-form-row mepr_password">
             <div class="mp-form-label">
               <label for="mepr_user_password"><?php echo esc_html_x('Password', 'ui', 'memberpress'); ?>:</label>

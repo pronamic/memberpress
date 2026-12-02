@@ -2,11 +2,12 @@
 defined('ABSPATH') || exit;
 
 $mepr_current_user = MeprUtils::get_currentuserinfo();
-  $delim             = MeprAppCtrl::get_param_delimiter_char($account_url);
-  $logout_url        = MeprUtils::logout_url();
+  $delim           = MeprAppCtrl::get_param_delimiter_char($account_url);
+  $logout_url      = MeprUtils::logout_url();
+  $nav_style       = isset($nav_style) ? $nav_style : '';
 ?>
 <div class='mepr-account-container'>
-  <nav id="mepr-account-nav" aria-label="<?php esc_attr_e('Account Navigation', 'memberpress'); ?>" class="mepr-nav">
+  <nav id="mepr-account-nav" aria-label="<?php esc_attr_e('Account Navigation', 'memberpress'); ?>" class="mepr-nav mepr-rl-shell__menu"<?php echo $nav_style !== '' ? ' style="' . esc_attr($nav_style) . '"' : ''; ?>>
     <ul>
       <li class="mepr-nav-item <?php MeprAccountHelper::active_nav('home'); ?>">
         <a class=""
@@ -32,5 +33,7 @@ $mepr_current_user = MeprUtils::get_currentuserinfo();
     </ul>
 
   </nav>
-  <!-- This opening div is necessary for flex to work -->
-  <div id="mepr-account-content" class="mp_wrapper">
+  <?php if (empty($omit_content_wrapper)) : ?>
+    <!-- This opening div is necessary for flex to work -->
+    <div id="mepr-account-content" class="mp_wrapper">
+  <?php endif; ?>

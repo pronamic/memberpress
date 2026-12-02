@@ -12,7 +12,7 @@ export default function Edit({ attributes, setAttributes }) {
   return (
     <div {...blockProps}>
       <InspectorControls>
-        <PanelBody title="MemberPress Login Form" initialOpen={true}>
+        <PanelBody title={__("MemberPress Login Form", "memberpress")} initialOpen={true}>
 
           <ToggleControl
             label={ __("Login Redirect URL?", "memberpress") }

@@ -7,11 +7,6 @@ div.status_saving, div.status_editable {
   display:none;
 }
 
-div.status_initial a{
-  color:#21759B;
-  text-decoration:underline;
-}
-
 .column-col_delete_txn {
   width:18px;
 }
@@ -36,4 +31,17 @@ th#col_trans_num {
   cursor: pointer;
   color: #d2d2d2;
   margin-left: 5px;
+}
+
+.mepr-txn-qty-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 9px;
+  background: #f0f0f1;
+  color: #50575e;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  vertical-align: middle;
 }

@@ -2,13 +2,22 @@
     die('You are not allowed to call this page directly.');
 } ?>
 
+<?php
+// Generic sellable noun for option labels.
+$type_noun = MeprProduct::singular_label();
+?>
 <div class="product-options-panel">
   <div id="mepr-product-access-url">
-    <label for="<?php echo esc_attr(MeprProduct::$access_url_str); ?>"><?php esc_html_e('Membership Access URL', 'memberpress'); ?></label>
+    <?php // Translators: %s: product noun. ?>
+    <label for="<?php echo esc_attr(MeprProduct::$access_url_str); ?>"><?php echo esc_html(sprintf(__('%s Access URL', 'memberpress'), $type_noun)); ?></label>
     <?php MeprAppHelper::info_tooltip(
         'mepr-product-access-url',
-        __('Membership Access URL', 'memberpress'),
-        __('This is the URL where those who purchase this membership can get the content they now have access to.', 'memberpress') . '<br/><br/>' . __('When set, the Membership Access URL will make this membership name clickable when a member views their Subscriptions/Payments tabs on the Account page.', 'memberpress')
+        // Translators: %s: product noun.
+        sprintf(__('%s Access URL', 'memberpress'), $type_noun),
+        // Translators: %s: product noun.
+        sprintf(__('This is the URL where those who purchase this %s can get the content they now have access to.', 'memberpress'), $type_noun) . '<br/><br/>' .
+        // Translators: 1: product noun (2 uses).
+        sprintf(__('When set, the %1$s Access URL will make this %1$s name clickable when a member views their Subscriptions/Payments tabs on the Account page.', 'memberpress'), $type_noun)
     );
                 ?>
     &nbsp;&nbsp;
@@ -17,21 +26,29 @@
 
   <div id="mepr-register-price" class="mepr-product-adv-item">
     <label for="<?php echo esc_attr(MeprProduct::$register_price_action_str); ?>">
-      <span><?php esc_html_e('Membership Pricing Terms:', 'memberpress'); ?></span>
+      <?php // Translators: %s: product noun. ?>
+      <span><?php echo esc_html(sprintf(__('%s Pricing Terms:', 'memberpress'), $type_noun)); ?></span>
       <select name="<?php echo esc_attr(MeprProduct::$register_price_action_str); ?>" id="<?php echo esc_attr(MeprProduct::$register_price_action_str); ?>">
         <option value="default"<?php selected($product->register_price_action, 'default'); ?>><?php esc_html_e('Default', 'memberpress'); ?></option>
         <option value="custom"<?php selected($product->register_price_action, 'custom'); ?>><?php esc_html_e('Custom', 'memberpress'); ?></option>
         <option value="hidden"<?php selected($product->register_price_action, 'hidden'); ?>><?php esc_html_e('Hidden', 'memberpress'); ?></option>
       </select>
       <?php
+        $type_noun_lc = strtolower($type_noun);
         MeprAppHelper::info_tooltip(
             'mepr-register-price',
-            __('Membership Pricing Terms', 'memberpress'),
-            __('By default MemberPress will automatically generate the pricing terms for you on the membership registration page. But in some cases you\'ll want to either present custom text for the terms ... or hide it alltogether.', 'memberpress') . '<br/><br/>' .
-                                     __('This will allow you to customize the pricing terms on the <b>Registration, Payment, and Account Subscription\'s pages</b> for this membership. Here\'s a description of these options:', 'memberpress') . '<br/><br/>' .
-                                     __('<b>Default:</b> This will enable the system-generated membership terms.', 'memberpress') . '<br/><br/>' .
-                                     __('<b>Custom:</b> This will enable you to enter your own description for your membership terms.', 'memberpress') . '<br/><br/>' .
-            __('<b>Hidden:</b> This will hide the membership terms.', 'memberpress')
+            // Translators: %s: product noun.
+            sprintf(__('%s Pricing Terms', 'memberpress'), $type_noun),
+            // Translators: %s: product noun (lowercase).
+            sprintf(__('By default MemberPress will automatically generate the pricing terms for you on the %s registration page. But in some cases you\'ll want to either present custom text for the terms ... or hide it alltogether.', 'memberpress'), $type_noun_lc) . '<br/><br/>' .
+                                     // Translators: %s: product noun (lowercase).
+                                     sprintf(__('This will allow you to customize the pricing terms on the <b>Registration, Payment, and Account Subscription\'s pages</b> for this %s. Here\'s a description of these options:', 'memberpress'), $type_noun_lc) . '<br/><br/>' .
+                                     // Translators: %s: product noun (lowercase).
+                                     sprintf(__('<b>Default:</b> This will enable the system-generated %s terms.', 'memberpress'), $type_noun_lc) . '<br/><br/>' .
+                                     // Translators: %s: product noun (lowercase).
+                                     sprintf(__('<b>Custom:</b> This will enable you to enter your own description for your %s terms.', 'memberpress'), $type_noun_lc) . '<br/><br/>' .
+            // Translators: %s: product noun (lowercase).
+            sprintf(__('<b>Hidden:</b> This will hide the %s terms.', 'memberpress'), $type_noun_lc)
         );
         ?>
     </label>
@@ -60,7 +77,8 @@
         MeprAppHelper::info_tooltip(
             'mepr-custom-login-urls-default',
             __('Default Login Redirect URL', 'memberpress'),
-            __('If the member logging in has an active Subscription to this membership and none of the custom URLs below apply, they will be redirected to this URL after logging in.', 'memberpress') . '<br/><br/>' . __('Note: This overrides the Login Redirect URL setting in the MemberPress Options. Leave this option blank to use the Login Redirect URL in the MemberPress Options instead.', 'memberpress')
+            // Translators: %s: product noun (lowercase).
+            sprintf(__('If the member logging in has an active Subscription to this %s and none of the custom URLs below apply, they will be redirected to this URL after logging in.', 'memberpress'), strtolower($type_noun)) . '<br/><br/>' . __('Note: This overrides the Login Redirect URL setting in the MemberPress Options. Leave this option blank to use the Login Redirect URL in the MemberPress Options instead.', 'memberpress')
         );
         ?>
       <div id="custom-login-urls-list-area">

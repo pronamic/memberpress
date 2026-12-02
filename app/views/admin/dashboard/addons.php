@@ -4,28 +4,24 @@ if (!defined('ABSPATH')) {
     die('You are not allowed to call this page directly.');
 }
 
-if (!function_exists('is_plugin_active')) {
-    require_once ABSPATH . 'wp-admin/includes/plugin.php';
-}
-
 $images_url = MEPR_IMAGES_URL . '/dashboard';
 
 // Generic add-ons (third-party). Brand-specific add-ons are added via the filter.
 // Include 'plugin_file' so we can hide add-ons that are already installed.
 $addons = [
     [
-        'title'        => __('Easy Affiliate', 'memberpress'),
-        'description'  => __('Launch your own affiliate program and grow faster.', 'memberpress'),
-        'image'        => 'easyaffiliate.png',
-        'url'          => 'https://easyaffiliate.com/',
-        'plugin_file'  => 'easy-affiliate/easy-affiliate.php',
+        'title'       => __('Easy Affiliate', 'memberpress'),
+        'description' => __('Launch your own affiliate program and grow faster.', 'memberpress'),
+        'image'       => 'easyaffiliate.png',
+        'url'         => 'https://easyaffiliate.com/',
+        'plugin_file' => 'easy-affiliate/easy-affiliate.php',
     ],
     [
-        'title'        => __('Pretty Links', 'memberpress'),
-        'description'  => __('Organize and track all your promotional links.', 'memberpress'),
-        'image'        => 'prettylinks.png',
-        'url'          => 'https://prettylinks.com/',
-        'plugin_file'  => 'pretty-link/pretty-link.php',
+        'title'       => __('Pretty Links', 'memberpress'),
+        'description' => __('Organize and track all your promotional links.', 'memberpress'),
+        'image'       => 'prettylinks.png',
+        'url'         => 'https://prettylinks.com/',
+        'plugin_file' => 'pretty-link/pretty-link.php',
     ],
 ];
 
@@ -42,7 +38,7 @@ $addons = array_values(array_filter($addons, function ($addon) {
     if (empty($addon['plugin_file'])) {
         return true;
     }
-    return !is_plugin_active($addon['plugin_file']);
+    return !MeprUtils::is_plugin_active($addon['plugin_file']);
 }));
 ?>
 

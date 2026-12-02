@@ -12,7 +12,7 @@ $user_message       = MeprHooks::apply_filters('mepr_user_message', wpautop(do_s
 <?php if (!empty($welcome_message)) : ?>
   <div class="mepr-account-message mepr-account-welcome-message <?php echo $welcome_image ? 'has-welcome-image'  : ''  ?>">
     <?php
-    echo MeprAppHelper::wp_kses($welcome_message); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+    echo wp_kses($welcome_message, MeprAppHelper::kses_allowed_tags());
     ?>
   </div>
 <?php endif; ?>
@@ -71,26 +71,26 @@ $user_message       = MeprHooks::apply_filters('mepr_user_message', wpautop(do_s
       <dd class="mepr-profile-details__content"><?php echo wp_kses_post(implode('<br>', $address_values)); ?></dd>
       <?php } ?>
       <?php
-        echo $custom_fields_values; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo wp_kses($custom_fields_values, MeprAppHelper::kses_form_tags());
         MeprHooks::do_action('mepr_account_home_fields', $mepr_current_user);
         ?>
     </dl>
     <ul class="mepr-profile-wrapper__footer">
       <li>
-        <a class="mepr-button btn-outline btn btn-outline" href="<?php echo esc_url_raw(MeprHooks::apply_filters('mepr_account_nav_payments_link', $account_url . $delim . 'action=payments')); ?>"><?php echo esc_html_x('View Payments', 'ui', 'memberpress'); ?></a>
+        <a class="mepr-button btn-outline btn btn-outline" href="<?php echo esc_url(MeprHooks::apply_filters('mepr_account_nav_payments_link', $account_url . $delim . 'action=payments')); ?>"><?php echo esc_html_x('View Payments', 'ui', 'memberpress'); ?></a>
       </li>
       <li>
-        <a class="mepr-button btn-outline btn btn-outline" href="<?php echo esc_url_raw(MeprHooks::apply_filters('mepr_account_nav_subscriptions_link', $account_url . $delim . 'action=subscriptions')); ?>"><?php echo esc_html_x('View Subscriptions', 'ui', 'memberpress'); ?></a>
+        <a class="mepr-button btn-outline btn btn-outline" href="<?php echo esc_url(MeprHooks::apply_filters('mepr_account_nav_subscriptions_link', $account_url . $delim . 'action=subscriptions')); ?>"><?php echo esc_html_x('View Subscriptions', 'ui', 'memberpress'); ?></a>
       </li>
       <li>
-        <a class="mepr-button btn-outline btn btn-outline" href="<?php echo esc_url_raw(MeprHooks::apply_filters('mepr_account_nav_change_password', $account_url . $delim . 'action=newpassword')); ?>"><?php echo esc_html_x('Change Password', 'ui', 'memberpress'); ?></a>
+        <a class="mepr-button btn-outline btn btn-outline" href="<?php echo esc_url(MeprHooks::apply_filters('mepr_account_nav_change_password', $account_url . $delim . 'action=newpassword')); ?>"><?php echo esc_html_x('Change Password', 'ui', 'memberpress'); ?></a>
       </li>
     </ul>
   </div>
 
   <?php if ($show_welcome_image && $welcome_image) : ?>
   <div id="mepr-profile-image">
-    <img src="<?php echo esc_url_raw($welcome_image); ?>" />
+    <img src="<?php echo esc_url($welcome_image); ?>" />
   </div>
   <?php endif; ?>
 </div>

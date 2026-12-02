@@ -1,0 +1,22 @@
+{
+    "$schema": "https://schemas.wp.org/trunk/block.json",
+    "apiVersion": 3,
+    "name": "memberpress/thank-you-failure",
+    "title": "Thank You Failure",
+    "description": "Displays an error message when transaction fails or is not found",
+    "category": "memberpress",
+    "textdomain": "memberpress",
+    "ancestor": [
+        "memberpress/thank-you"
+    ],
+    "icon": "editor-ul",
+    "supports": {
+        "lock": false,
+        "spacing": {
+            "margin": true,
+            "padding": true
+        }
+    },
+    "editorStyle": "file:../../build/blocks.css",
+    "style": "file:../../build/style-blocks.css"
+}

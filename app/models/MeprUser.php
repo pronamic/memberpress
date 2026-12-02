@@ -16,42 +16,42 @@ class MeprUser extends MeprBaseModel
      *
      * @var string
      */
-    public static $id_str           = 'ID';
+    public static $id_str = 'ID';
 
     /**
      * Database field name for user first name
      *
      * @var string
      */
-    public static $first_name_str   = 'first_name';
+    public static $first_name_str = 'first_name';
 
     /**
      * Database field name for user last name
      *
      * @var string
      */
-    public static $last_name_str    = 'last_name';
+    public static $last_name_str = 'last_name';
 
     /**
      * Database field name for username
      *
      * @var string
      */
-    public static $username_str     = 'user_login';
+    public static $username_str = 'user_login';
 
     /**
      * Database field name for user email
      *
      * @var string
      */
-    public static $email_str        = 'user_email';
+    public static $email_str = 'user_email';
 
     /**
      * Database field name for user password
      *
      * @var string
      */
-    public static $password_str     = 'user_pass';
+    public static $password_str = 'user_pass';
 
     /**
      * Database field name for user message
@@ -65,14 +65,14 @@ class MeprUser extends MeprBaseModel
      *
      * @var string
      */
-    public static $uuid_str         = 'uuid';
+    public static $uuid_str = 'uuid';
 
     /**
      * Nonce field name for user operations
      *
      * @var string
      */
-    public static $nonce_str        = 'mepr_users_nonce';
+    public static $nonce_str = 'mepr_users_nonce';
 
     /**
      * Field used to prevent welcome notification from sending multiple times
@@ -401,26 +401,7 @@ class MeprUser extends MeprBaseModel
         $rule = new MeprRule($rule_id);
         $user = new \WP_User($this->ID);
 
-        $where_clause         = $wpdb->prepare(
-            "
-      WHERE rule_id=%d
-      AND ((access_type='member' AND access_operator='is' AND access_condition=%s)
-      ",
-            $rule_id,
-            $this->user_login
-        );
         $active_subscriptions = $this->active_product_subscriptions();
-        if (!empty($active_subscriptions)) {
-            $where_clause .= $wpdb->prepare(" OR (access_type='membership' AND access_operator='is' AND access_condition IN (" . implode(',', array_fill(0, count($active_subscriptions), '%d')) . '))', $active_subscriptions);
-        }
-        $where_clause .= ')';
-
-        $query = "
-      SELECT 1
-      FROM {$wpdb->mepr_rule_access_conditions}
-      {$where_clause}
-      LIMIT 1
-    ";
 
         // Check for role or capability.
         $has_role_or_cap = false;
@@ -436,7 +417,29 @@ class MeprUser extends MeprBaseModel
             }
         }
 
-        $user_has_access = (1 === $wpdb->query($query)) || $has_role_or_cap; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        /*
+         * The membership branch is switched off with a bound integer when the
+         * user has no active memberships, so the IN list always holds at least
+         * one value and never matches on its placeholder.
+         */
+        $membership_ids = empty($active_subscriptions) ? [0] : $active_subscriptions;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $user_has_access = (1 === $wpdb->query($wpdb->prepare(
+            'SELECT 1 FROM %i WHERE rule_id=%d ' .
+            "AND ((access_type='member' AND access_operator='is' AND access_condition=%s) " .
+            "OR (%d = 1 AND access_type='membership' AND access_operator='is' AND access_condition IN (" .
+            implode(',', array_fill(0, count($membership_ids), '%d')) . '))) LIMIT 1',
+            array_merge(
+                [
+                    $wpdb->mepr_rule_access_conditions,
+                    $rule_id,
+                    $this->user_login,
+                    empty($active_subscriptions) ? 0 : 1,
+                ],
+                $membership_ids
+            )
+        ))) || $has_role_or_cap;
 
         return MeprHooks::apply_filters('mepr_user_has_access_from_rule', $user_has_access, $this, $rule_id);
     }
@@ -636,7 +639,8 @@ class MeprUser extends MeprBaseModel
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             $res = $wpdb->get_col(
                 $wpdb->prepare(
-                    "SELECT product_id FROM {$wpdb->mepr_subscriptions} WHERE status = %s AND user_id = %d AND product_id = %d",
+                    'SELECT product_id FROM %i WHERE status = %s AND user_id = %d AND product_id = %d',
+                    $wpdb->mepr_subscriptions,
                     MeprSubscription::$active_str,
                     $this->ID,
                     $prd_id
@@ -646,7 +650,8 @@ class MeprUser extends MeprBaseModel
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             $res = $wpdb->get_col(
                 $wpdb->prepare(
-                    "SELECT product_id FROM {$wpdb->mepr_subscriptions} WHERE status = %s AND user_id = %d",
+                    'SELECT product_id FROM %i WHERE status = %s AND user_id = %d',
+                    $wpdb->mepr_subscriptions,
                     MeprSubscription::$active_str,
                     $this->ID
                 )
@@ -731,7 +736,9 @@ class MeprUser extends MeprBaseModel
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $result = $wpdb->get_var(
             $wpdb->prepare(
-                "SELECT id FROM {$wpdb->mepr_transactions} WHERE user_id = %d AND product_id = %d AND gateway = %s AND expires_at = '0000-00-00 00:00:00' ORDER BY id DESC LIMIT 1",
+                'SELECT id FROM %i WHERE user_id = %d AND product_id = %d AND gateway = %s ' .
+                "AND expires_at = '0000-00-00 00:00:00' ORDER BY id DESC LIMIT 1",
+                $wpdb->mepr_transactions,
                 $this->ID,
                 $product_id,
                 MeprTransaction::$fallback_gateway_str
@@ -827,9 +834,10 @@ class MeprUser extends MeprBaseModel
         $order = MeprHooks::apply_filters('mepr_user_membership_signup_date_txn_order', $order, $user_id, $product_id);
 
         // Grab  complete payment OR confirmed confirmation type for this user.
-        $txn_id = $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT id FROM {$wpdb->mepr_transactions} WHERE product_id = %d AND user_id = %d AND ( (txn_type IN (%s,%s,%s,%s) AND status = %s) OR (txn_type = %s AND status = %s) ) ORDER BY id {$order} LIMIT 1",
+        $txn_id = $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+            'SELECT id FROM %i WHERE product_id = %d AND user_id = %d ' .
+            'AND ( (txn_type IN (%s,%s,%s,%s) AND status = %s) OR (txn_type = %s AND status = %s) )',
+            $wpdb->mepr_transactions,
             $product_id,
             $user_id,
             MeprTransaction::$payment_str,
@@ -839,7 +847,7 @@ class MeprUser extends MeprBaseModel
             MeprTransaction::$complete_str,
             MeprTransaction::$subscription_confirmation_str,
             MeprTransaction::$confirmed_str
-        ));
+        ) . ('ASC' === strtoupper((string) $order) ? ' ORDER BY id ASC' : ' ORDER BY id DESC') . ' LIMIT 1');
 
         // No txn for this user for this product.
         if (empty($txn_id) || $txn_id <= 0) {
@@ -883,9 +891,11 @@ class MeprUser extends MeprBaseModel
 
         $select = ($return_txn) ? 'id' : 'expires_at';
 
-        $result = $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT {$select} FROM {$wpdb->mepr_transactions} WHERE status IN(%s, %s) AND product_id = %d AND user_id = %d ORDER BY expires_at DESC LIMIT 1",
+        $result = $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+            'SELECT %i FROM %i WHERE status IN(%s, %s) AND product_id = %d AND user_id = %d ' .
+            'ORDER BY expires_at DESC LIMIT 1',
+            $select,
+            $wpdb->mepr_transactions,
             MeprTransaction::$complete_str,
             MeprTransaction::$confirmed_str,
             $product_id,
@@ -978,11 +988,7 @@ class MeprUser extends MeprBaseModel
     public function destroy()
     {
         if (!function_exists('wp_delete_user')) {
-            if (!is_multisite()) {
-                require_once(ABSPATH . 'wp-admin/includes/user.php');
-            } else {
-                require_once(ABSPATH . 'wp-admin/includes/ms.php');
-            }
+            require_once ABSPATH . 'wp-admin/includes/user.php';
         }
 
         $res = wp_delete_user($this->ID);
@@ -1078,9 +1084,10 @@ class MeprUser extends MeprBaseModel
         // Translators: In this string, %s is the Blog Name/Title.
         $subject = apply_filters('retrieve_password_title', sprintf(__('[%s] Password Reset', 'memberpress'), $locals['mepr_blogname']), $locals['user_login'], $locals['user_data']); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHookname
 
-        ob_start();
-        MeprView::render('/emails/user_reset_password', get_defined_vars());
-        $message = ob_get_clean();
+        $view_vars = get_defined_vars();
+        $message   = MeprView::capture(static function () use ($view_vars) {
+            MeprView::render('/emails/user_reset_password', $view_vars);
+        });
 
         MeprUtils::wp_mail($this->formatted_email(), $subject, $message, ['Content-Type: text/html']);
     }
@@ -1096,9 +1103,10 @@ class MeprUser extends MeprBaseModel
         // Translators: In this string, %s is the Blog Name/Title.
         $subject = MeprHooks::apply_filters('mepr_set_new_password_title', sprintf(__('[%s] Set Your New Password', 'memberpress'), $locals['mepr_blogname']));
 
-        ob_start();
-        MeprView::render('/emails/user_set_password', get_defined_vars());
-        $message = ob_get_clean();
+        $view_vars = get_defined_vars();
+        $message   = MeprView::capture(static function () use ($view_vars) {
+            MeprView::render('/emails/user_set_password', $view_vars);
+        });
 
         MeprUtils::wp_mail($this->formatted_email(), $subject, $message, ['Content-Type: text/html']);
     }
@@ -1138,9 +1146,10 @@ class MeprUser extends MeprBaseModel
             // Translators: In this string, %s is the Blog Name/Title.
             $subject = MeprHooks::apply_filters('mepr_admin_pw_reset_title', sprintf(__('[%s] Password Lost/Changed', 'memberpress'), $mepr_blogname));
 
-            ob_start();
-            MeprView::render('/emails/admin_password_reset', get_defined_vars());
-            $message = ob_get_clean();
+            $view_vars = get_defined_vars();
+            $message   = MeprView::capture(static function () use ($view_vars) {
+                MeprView::render('/emails/admin_password_reset', $view_vars);
+            });
 
             MeprUtils::wp_mail_to_admin($subject, $message, ['Content-Type: text/html']);
 
@@ -1152,9 +1161,10 @@ class MeprUser extends MeprBaseModel
             // Translators: In this string, %s is the Blog Name/Title.
             $subject = MeprHooks::apply_filters('mepr_user_pw_reset_title', sprintf(_x('[%s] Your new Password', 'ui', 'memberpress'), $mepr_blogname));
 
-            ob_start();
-            MeprView::render('/emails/user_password_was_reset', get_defined_vars());
-            $message = ob_get_clean();
+            $view_vars = get_defined_vars();
+            $message   = MeprView::capture(static function () use ($view_vars) {
+                MeprView::render('/emails/user_password_was_reset', $view_vars);
+            });
 
             MeprUtils::wp_mail($recipient, $subject, $message, ['Content-Type: text/html']);
 
@@ -1207,7 +1217,7 @@ class MeprUser extends MeprBaseModel
         $mepr_options         = MeprOptions::fetch();
         $custom_fields_errors = [];
 
-        extract($params);
+        extract($params, EXTR_SKIP);
 
         if (!MeprUtils::is_user_logged_in()) {
             // Don't validate username shiz if there's no username yo!
@@ -1288,9 +1298,10 @@ class MeprUser extends MeprBaseModel
             $errors[] = __('You must enter both your First and Last name', 'memberpress');
         }
 
-        if (isset($mepr_coupon_code) && !empty($mepr_coupon_code) && !MeprCoupon::is_valid_coupon_code($mepr_coupon_code, $mepr_product_id)) {
-            $errors['mepr_coupon_code'] = __('Your coupon code is invalid.', 'memberpress');
-        }
+        /*
+         * Coupon code validation is added by the coupons module via the
+         * mepr_validate_signup filter that both checkout call sites apply.
+         */
 
         if ($mepr_options->require_tos && !isset($mepr_agree_to_tos)) {
             $errors[] = __('You must agree to the Terms of Service', 'memberpress');
@@ -1300,7 +1311,16 @@ class MeprUser extends MeprBaseModel
             $errors[] = __('You must agree to the Privacy Policy', 'memberpress');
         }
 
-        $product             = new MeprProduct($mepr_product_id);
+        // The posted membership ID must be a positive whole number naming an existing membership.
+        $mepr_product_id = filter_var($mepr_product_id ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $product         = $mepr_product_id === false ? null : new MeprProduct($mepr_product_id);
+
+        if ($product === null || empty($product->ID)) {
+            $errors[] = __('Sorry, we were unable to find the membership.', 'memberpress');
+
+            return $errors;
+        }
+
         $product_coupon_code = isset($mepr_coupon_code) ? $mepr_coupon_code : null;
         $product_price       = $product->adjusted_price($product_coupon_code);
         $pms                 = $mepr_options->payment_methods();
@@ -1337,7 +1357,30 @@ class MeprUser extends MeprBaseModel
 
         $pms = array_keys($pms);
 
-        if ((!isset($mepr_payment_method) or empty($mepr_payment_method)) and $product_price > 0.00) {
+        // Validate the posted order bumps against the product once. Reused below for the
+        // payment-method checks; an unrelated posted product ID therefore cannot force the
+        // payment-method requirement, and an invalid bump is reported here.
+        $order_bump_product_ids = isset($params['mepr_order_bumps']) && is_array($params['mepr_order_bumps']) ? array_filter(array_map('intval', $params['mepr_order_bumps'])) : [];
+        $order_bump_products    = [];
+        if (!empty($order_bump_product_ids)) {
+            try {
+                $order_bump_products = MeprCheckoutCtrl::get_order_bump_products($mepr_product_id, $order_bump_product_ids);
+            } catch (Exception $ex) {
+                $errors[] = $ex->getMessage();
+            }
+        }
+
+        // A coupon can zero the base product while a required order bump still needs paying for,
+        // so the payment-method check below still fires on an otherwise-free base.
+        $order_bump_payment_required = false;
+        foreach ($order_bump_products as $order_bump_product) {
+            if ($order_bump_product->is_payment_required()) {
+                $order_bump_payment_required = true;
+                break;
+            }
+        }
+
+        if (empty($mepr_payment_method) && ($product_price > 0.00 || $order_bump_payment_required)) {
             $errors[] = __('There are no active Payment Methods right now ... please contact the system administrator for help.', 'memberpress');
         }
 
@@ -1345,18 +1388,17 @@ class MeprUser extends MeprBaseModel
         // Don't allow payment methods not included in mepr option's pm's
         // Don't allow payment methods not included in custom pm's if we're customizing pm's.
         if (
-            isset($mepr_payment_method) and
-            !empty($mepr_payment_method) and
-            $product_price > 0.00 and
-            ( !in_array($mepr_payment_method, $pms, true) or
-            ( $product->customize_payment_methods and
-            isset($product->custom_payment_methods) and
-            is_array($product->custom_payment_methods) and
-            !in_array(
-                $mepr_payment_method,
-                $product->custom_payment_methods,
-                true
-            ) ) )
+            !empty($mepr_payment_method) &&
+            ($product_price > 0.00 || $order_bump_payment_required) &&
+            (
+                !in_array($mepr_payment_method, $pms, true) ||
+                (
+                    $product->customize_payment_methods &&
+                    isset($product->custom_payment_methods) &&
+                    is_array($product->custom_payment_methods) &&
+                    !in_array($mepr_payment_method, $product->custom_payment_methods, true)
+                )
+            )
         ) {
             $errors[] = __('Invalid Payment Method', 'memberpress');
         }
@@ -1365,8 +1407,6 @@ class MeprUser extends MeprBaseModel
         if (!isset($logged_in_purchase) || (isset($logged_in_purchase) && $mepr_options->show_fields_logged_in_purchases)) {
             $custom_fields_errors = MeprUsersCtrl::validate_extra_profile_fields(null, null, null, true, $product);
         }
-
-        $order_bump_product_ids = isset($_POST['mepr_order_bumps']) && is_array($_POST['mepr_order_bumps']) ? array_filter(array_map('intval', $_POST['mepr_order_bumps'])) : [];
 
         // Make sure this isn't the logged in purchases form.
         if (!isset($logged_in_purchase)) {
@@ -1385,14 +1425,6 @@ class MeprUser extends MeprBaseModel
             }
         }
 
-        if (!empty($order_bump_product_ids)) {
-            try {
-                MeprCheckoutCtrl::get_order_bump_products($mepr_product_id, $order_bump_product_ids);
-            } catch (\Exception $ex) {
-                $errors[] = $ex->getMessage();
-            }
-        }
-
         return array_merge($errors, $custom_fields_errors);
     }
 
@@ -1405,7 +1437,7 @@ class MeprUser extends MeprBaseModel
      */
     public static function validate_login($params, $errors)
     {
-        extract($params);
+        extract($params, EXTR_SKIP);
         $log = stripcslashes($log); // Necessary to allow apostrophes in email addresses. Yeah, I didn't know that was a thing either.
 
         if (empty($log)) {
@@ -1454,9 +1486,7 @@ class MeprUser extends MeprBaseModel
      */
     public static function validate_forgot_password($params, $errors)
     {
-        extract($params);
-
-        if (empty($mepr_user_or_email)) {
+        if (empty($params['mepr_user_or_email'])) {
             $errors[] = __('You must enter a Username or Email', 'memberpress');
         }
 
@@ -1582,8 +1612,8 @@ class MeprUser extends MeprBaseModel
     /**
      * Get the transactions for the user.
      *
-     * @param  string|null $where The where clause.
-     * @param  string      $order The order by clause.
+     * @param  string|null $where Extra WHERE conditions as raw SQL; any values in it must already be prepared.
+     * @param  string      $order The column to order by.
      * @param  string      $sort  The sort direction.
      * @return array
      */
@@ -1591,21 +1621,13 @@ class MeprUser extends MeprBaseModel
     {
         global $wpdb;
 
-        if (!is_null($where)) {
-            $q = $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT * FROM {$wpdb->mepr_transactions} WHERE user_id=%d AND {$where} ORDER BY {$order} {$sort}",
-                $this->ID
-            );
-        } else {
-            $q = $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT * FROM {$wpdb->mepr_transactions} WHERE user_id=%d ORDER BY {$order} {$sort}",
-                $this->ID
-            );
-        }
+        $sql = $wpdb->prepare('SELECT * FROM %i WHERE user_id=%d', $wpdb->mepr_transactions, $this->ID) .
+            (is_null($where) ? '' : " AND {$where}") .
+            $wpdb->prepare(' ORDER BY %i', $order) .
+            ('ASC' === strtoupper((string) $sort) ? ' ASC' : ' DESC');
 
-        return $wpdb->get_results($q); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery -- $where is a SQL fragment the caller has already prepared.
+        return $wpdb->get_results($sql);
     }
 
     /**
@@ -1621,16 +1643,13 @@ class MeprUser extends MeprBaseModel
     {
         global $wpdb;
 
-        $operator    = ($expired) ? '<=' : '>=';
         $db_lifetime = ($expired) ? '' : $wpdb->prepare('OR expires_at IS NULL OR expires_at = %s', MeprUtils::db_lifetime());
         $where       = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "product_id = %d AND (expires_at {$operator} %s {$db_lifetime}) AND txn_type = %s AND status = %s",
+            'product_id = %d AND txn_type = %s AND status = %s AND (expires_at ',
             $product_id,
-            MeprUtils::db_now(),
             MeprTransaction::$payment_str,
             MeprTransaction::$complete_str
-        );
+        ) . ($expired ? '<= ' : '>= ') . $wpdb->prepare('%s ', MeprUtils::db_now()) . $db_lifetime . ')';
 
         return $this->transactions($where);
     }
@@ -1648,7 +1667,8 @@ class MeprUser extends MeprBaseModel
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $txn_ids = $wpdb->get_col(
             $wpdb->prepare(
-                "SELECT id FROM {$wpdb->mepr_transactions} WHERE user_id=%d ORDER BY id DESC LIMIT %d",
+                'SELECT id FROM %i WHERE user_id=%d ORDER BY id DESC LIMIT %d',
+                $wpdb->mepr_transactions,
                 $this->ID,
                 $limit
             )
@@ -1679,7 +1699,8 @@ class MeprUser extends MeprBaseModel
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         $sub_ids = $wpdb->get_col(
             $wpdb->prepare(
-                "SELECT sub.id FROM {$wpdb->mepr_subscriptions} AS sub WHERE sub.user_id = %d ORDER BY id DESC LIMIT %d",
+                'SELECT sub.id FROM %i AS sub WHERE sub.user_id = %d ORDER BY id DESC LIMIT %d',
+                $wpdb->mepr_subscriptions,
                 $this->ID,
                 $limit
             )
@@ -1765,7 +1786,9 @@ class MeprUser extends MeprBaseModel
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         return $wpdb->get_col(
             $wpdb->prepare(
-                "SELECT DISTINCT(product_id) FROM {$wpdb->mepr_transactions} WHERE user_id = %d AND ( (txn_type IN (%s,%s,%s,%s) AND status = %s) OR ((txn_type = %s AND status = %s)) )",
+                'SELECT DISTINCT(product_id) FROM %i WHERE user_id = %d ' .
+                'AND ( (txn_type IN (%s,%s,%s,%s) AND status = %s) OR ((txn_type = %s AND status = %s)) )',
+                $wpdb->mepr_transactions,
                 $this->ID,
                 MeprTransaction::$payment_str,
                 MeprTransaction::$sub_account_str,
@@ -1789,61 +1812,58 @@ class MeprUser extends MeprBaseModel
     {
         global $wpdb;
 
-        $exp_op = (($type === 'expired') ? '<=' : '>');
-
         // Get all recurring subscriptions that
         // are expired but still have an active status.
-        $query = 'SELECT sub.id as id, tr.expires_at AS expires_at ' .
-               "FROM {$wpdb->mepr_subscriptions} AS sub " .
-               "JOIN {$wpdb->mepr_transactions} AS tr " .
-                 'ON tr.id = ( CASE ' .
-                              // When 1 or more lifetime txns exist for this sub.
-                              'WHEN ( SELECT COUNT(*) ' .
-                                       "FROM {$wpdb->mepr_transactions} AS etc " .
-                                      'WHERE etc.subscription_id=sub.id ' .
-                                        'AND etc.status IN (%s,%s) ' .
-                                        'AND etc.expires_at=%s ) > 0 ' .
-                              // Use the latest lifetime txn for expiring_txn.
-                              'THEN ( SELECT max(etl.id) ' .
-                                       "FROM {$wpdb->mepr_transactions} AS etl " .
-                                      'WHERE etl.subscription_id=sub.id ' .
-                                        'AND etl.status IN (%s,%s) ' .
-                                        'AND etl.expires_at=%s ) ' .
-                              // Otherwise use the latest complete txn for expiring_txn.
-                              'ELSE ( SELECT etr.id ' .
-                                       "FROM {$wpdb->mepr_transactions} AS etr " .
-                                      'WHERE etr.subscription_id=sub.id ' .
-                                        'AND etr.status IN (%s,%s) ' .
-                                      'ORDER BY etr.expires_at DESC ' .
-                                      'LIMIT 1 ) ' .
-                              'END ) ' .
-              'WHERE sub.user_id=%d ' .
-                'AND tr.expires_at IS NOT NULL ' .
-                'AND tr.expires_at > %s ' .
-                'AND DATE_ADD(tr.created_at, INTERVAL 1 DAY) <= %s ' . // At least a day old here.
-                "AND tr.expires_at {$exp_op} %s";
-
-        $prepared_query = $wpdb->prepare(
-            $query, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $res = $wpdb->get_results($wpdb->prepare(
+            'SELECT sub.id as id, tr.expires_at AS expires_at ' .
+            'FROM %i AS sub ' .
+            'JOIN %i AS tr ' .
+              'ON tr.id = ( CASE ' .
+                           // When 1 or more lifetime txns exist for this sub.
+                           'WHEN ( SELECT COUNT(*) ' .
+                                    'FROM %i AS etc ' .
+                                   'WHERE etc.subscription_id=sub.id ' .
+                                     'AND etc.status IN (%s,%s) ' .
+                                     'AND etc.expires_at=%s ) > 0 ' .
+                           // Use the latest lifetime txn for expiring_txn.
+                           'THEN ( SELECT max(etl.id) ' .
+                                    'FROM %i AS etl ' .
+                                   'WHERE etl.subscription_id=sub.id ' .
+                                     'AND etl.status IN (%s,%s) ' .
+                                     'AND etl.expires_at=%s ) ' .
+                           // Otherwise use the latest complete txn for expiring_txn.
+                           'ELSE ( SELECT etr.id ' .
+                                    'FROM %i AS etr ' .
+                                   'WHERE etr.subscription_id=sub.id ' .
+                                     'AND etr.status IN (%s,%s) ' .
+                                   'ORDER BY etr.expires_at DESC ' .
+                                   'LIMIT 1 ) ' .
+                           'END ) ' .
+            'WHERE sub.user_id=%d ' .
+              'AND tr.expires_at IS NOT NULL ' .
+              'AND tr.expires_at > %s ' .
+              'AND DATE_ADD(tr.created_at, INTERVAL 1 DAY) <= %s ', // At least a day old here.
+            $wpdb->mepr_subscriptions,
+            $wpdb->mepr_transactions,
+            $wpdb->mepr_transactions,
             MeprTransaction::$complete_str,
             MeprTransaction::$confirmed_str,
             MeprUtils::db_lifetime(),
+            $wpdb->mepr_transactions,
             MeprTransaction::$complete_str,
             MeprTransaction::$confirmed_str,
             MeprUtils::db_lifetime(),
+            $wpdb->mepr_transactions,
             MeprTransaction::$complete_str,
             MeprTransaction::$confirmed_str,
             $this->ID, // User ID.
             MeprUtils::db_lifetime(),
-            MeprUtils::db_now(),
             MeprUtils::db_now()
-        );
-
-        if ($exclude_stopped) {
-            $prepared_query .= $wpdb->prepare(' AND sub.status = %s', MeprSubscription::$active_str);
-        }
-
-        $res = $wpdb->get_results($prepared_query); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        ) .
+            ('expired' === $type ? 'AND tr.expires_at <= ' : 'AND tr.expires_at > ') .
+            $wpdb->prepare('%s', MeprUtils::db_now()) .
+            ($exclude_stopped ? $wpdb->prepare(' AND sub.status = %s', MeprSubscription::$active_str) : ''));
 
         return $res;
     }
@@ -1971,11 +1991,13 @@ class MeprUser extends MeprBaseModel
         // To update pricing terms string with AJAX, we need to send the POST address
         // This only runs when running AJAX, that's the only place the two actions are set.
         if ($this->use_address_from_request()) {
+            // phpcs:disable WordPress.Security.NonceVerification.Missing -- address preview for the checkout AJAX handlers.
             $one      = isset($_POST['mepr-address-one']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-one'])) : '';
             $city     = isset($_POST['mepr-address-city']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-city'])) : '';
             $state    = isset($_POST['mepr-address-state']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-state'])) : '';
             $country  = isset($_POST['mepr-address-country']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-country'])) : '';
             $postcode = isset($_POST['mepr-address-zip']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-zip'])) : '';
+            // phpcs:enable WordPress.Security.NonceVerification.Missing
         }
 
         // Countries that don't have states/provinces don't need state field.
@@ -1991,6 +2013,7 @@ class MeprUser extends MeprBaseModel
      */
     public function use_address_from_request()
     {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing -- address preview for the checkout AJAX handlers.
         $use_address_from_request = false;
         $action                   = isset($_POST['action']) ? sanitize_text_field(wp_unslash($_POST['action'])) : '';
 
@@ -2002,6 +2025,7 @@ class MeprUser extends MeprBaseModel
             }
         }
 
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
         return $use_address_from_request;
     }
 
@@ -2029,18 +2053,53 @@ class MeprUser extends MeprBaseModel
      */
     public function tax_rate($prd_id = null)
     {
-        $mepr_options = MeprOptions::fetch();
-
         // No taxes enabled?
         if (!get_option('mepr_calculate_taxes', false)) {
             return new MeprTaxRate();
         }
 
-        $country  = $mepr_options->attr('biz_country');
+        $address = $this->tax_address();
+
+        if ($address === null) {
+            return new MeprTaxRate();
+        }
+
+        return MeprTaxRate::find_rate([
+            'street'   => sprintf('%s %s', $address['line1'], $address['line2']),
+            'country'  => $address['country'],
+            'state'    => $address['state'],
+            'postcode' => $address['postal_code'],
+            'city'     => $address['city'],
+            'user'     => $this,
+            'prd_id'   => $prd_id,
+        ]);
+    }
+
+    /**
+     * Resolve the address the tax system prices this user's purchases with:
+     * the merchant's business address by default, replaced by the member's
+     * address (or the checkout request's, mid price-string AJAX) when the
+     * calculation location is 'customer' or the
+     * `mepr_tax_rate_use_customer_address` filter returns true. Returns null
+     * when tax is priced without an address — the member has no address
+     * while the default-address setting is 'none'.
+     *
+     * Values are returned as resolved — the state is not validated or
+     * converted — so tax_rate() and any consumer recording tax see the same
+     * inputs.
+     *
+     * @return array{line1:string,line2:string,postal_code:string,city:string,state:string,country:string}|null
+     */
+    public function tax_address(): ?array
+    {
+        $mepr_options = MeprOptions::fetch();
+
+        $line1    = $mepr_options->attr('biz_address1');
+        $line2    = $mepr_options->attr('biz_address2');
+        $city     = $mepr_options->attr('biz_city');
         $state    = $mepr_options->attr('biz_state');
         $postcode = $mepr_options->attr('biz_postcode');
-        $city     = $mepr_options->attr('biz_city');
-        $street   = sprintf('%s %s', $mepr_options->attr('biz_address1'), $mepr_options->attr('biz_address2'));
+        $country  = $mepr_options->attr('biz_country');
 
         if ($this->address_is_set()) {
             if (
@@ -2048,56 +2107,79 @@ class MeprUser extends MeprBaseModel
                 MeprHooks::apply_filters('mepr_tax_rate_use_customer_address', false, $this)
             ) {
                 if ($this->use_address_from_request()) {
-                    $one      = isset($_POST['mepr-address-one']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-one'])) : '';
-                    $two      = isset($_POST['mepr-address-two']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-two'])) : '';
+                    // phpcs:disable WordPress.Security.NonceVerification.Missing -- address preview for the checkout AJAX handlers.
+                    $line1    = isset($_POST['mepr-address-one']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-one'])) : '';
+                    $line2    = isset($_POST['mepr-address-two']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-two'])) : '';
                     $city     = isset($_POST['mepr-address-city']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-city'])) : '';
                     $state    = isset($_POST['mepr-address-state']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-state'])) : '';
                     $country  = isset($_POST['mepr-address-country']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-country'])) : '';
                     $postcode = isset($_POST['mepr-address-zip']) ? sanitize_text_field(wp_unslash($_POST['mepr-address-zip'])) : '';
-                    $street   = sprintf('%s %s', $one, $two);
+                    // phpcs:enable WordPress.Security.NonceVerification.Missing
                 } else {
-                    $country  = $this->address('country');
-                    $state    = $this->address('state');
-                    $postcode = $this->address('zip');
+                    $line1    = $this->address('one');
+                    $line2    = $this->address('two');
                     $city     = $this->address('city');
-                    $street   = sprintf('%s %s', $this->address('one'), $this->address('two'));
+                    $state    = $this->address('state');
+                    $country  = $this->address('country');
+                    $postcode = $this->address('zip');
                 }
             }
         } elseif ($mepr_options->attr('tax_default_address') === 'none') {
-            return new MeprTaxRate();
+            return null;
         }
 
-        $user = $this;
-
-        return MeprTaxRate::find_rate(compact('street', 'country', 'state', 'postcode', 'city', 'user', 'prd_id'));
+        return [
+            'line1'       => $line1,
+            'line2'       => $line2,
+            'postal_code' => $postcode,
+            'city'        => $city,
+            'state'       => $state,
+            'country'     => strtoupper((string) $country),
+        ];
     }
 
     /**
      * Calculate the tax for a subtotal.
      *
+     * For a reverse-charged business rate, no tax is collected: tax_amount
+     * zeroes. Under net-price VAT removal the stripped VAT books as
+     * tax_reversal_amount, exactly the amount removed from the advertised
+     * inclusive price, recorded so the invoice can show it. Without
+     * removal the customer pays the full price and no reversal books.
+     *
      * @param  float   $subtotal     The subtotal amount.
      * @param  integer $num_decimals The number of decimals.
      * @param  integer $prd_id       The product ID.
-     * @return array
+     * @return array{string, string, float, float, string, string, float} The amount, total, tax_rate, tax_amount, tax_desc, tax_class, and tax_reversal_amount.
      */
     public function calculate_tax($subtotal, $num_decimals = 2, $prd_id = null)
     {
         $rate = $this->tax_rate($prd_id);
 
-        // Calculate tax amount.
-        $tax_raw = $subtotal * ($rate->tax_rate / 100.00);
+        if (!empty($rate->components)) {
+            // An automatic-tax rate carries its component percentages
+            // (compound jurisdictions levy several on one sale). The
+            // estimate replicates Stripe's per-component rounding to match
+            // the charged amounts.
+            $tax_amount = MeprTaxRate::component_tax((float) $subtotal, $rate->components, $num_decimals);
+        } else {
+            // A rate without components (any rate-based engine) keeps the
+            // blended math.
+            $tax_raw = $subtotal * ($rate->tax_rate / 100.00);
 
-        // PHP 8.4+ changed round() behavior with PHP_ROUND_HALF_DOWN mode.
-        // Normalize floating-point artifacts for PHP 8.4+ compatibility.
-        if (version_compare(phpversion(), '8.4.0', '>=')) {
-            $tax_raw = round($tax_raw, 6);
+            // PHP 8.4+ changed round() behavior with PHP_ROUND_HALF_DOWN mode.
+            // Normalize floating-point artifacts for PHP 8.4+ compatibility.
+            if (version_compare(phpversion(), '8.4.0', '>=')) {
+                $tax_raw = round($tax_raw, 6);
+            }
+
+            $tax_amount = round($tax_raw, $num_decimals, PHP_ROUND_HALF_DOWN);
         }
 
-        $tax_amount          = round($tax_raw, $num_decimals, PHP_ROUND_HALF_DOWN);
         $total               = MeprUtils::format_float(($subtotal + $tax_amount), $num_decimals);
         $tax_reversal_amount = 0.00;
 
-        if ($rate->customer_type === 'business' && $rate->reversal) {
+        if ($rate->customer_type === 'business' && $rate->vat_removal) {
             if ($subtotal > 0) {
                 $minimum_amount = MeprUtils::get_minimum_amount();
 
@@ -2110,9 +2192,53 @@ class MeprUser extends MeprBaseModel
             $total               = MeprUtils::format_float($subtotal, $num_decimals);
             $tax_reversal_amount = $tax_amount;
             $tax_amount          = 0.00;
+        } elseif ($rate->customer_type === 'business' && $rate->reverse_charge) {
+            // Reverse-charge without removal: collect no tax and charge the
+            // listed price in full; the would-be rate is display-only and no
+            // reversal is booked (nothing is stripped from the price).
+            $total      = MeprUtils::format_float($subtotal, $num_decimals);
+            $tax_amount = 0.00;
         }
 
         return [MeprUtils::format_float($total - $tax_amount), $total, $rate->tax_rate, $tax_amount, $rate->tax_desc, $rate->tax_class, $tax_reversal_amount];
+    }
+
+    /**
+     * Calculate the tax fields for a known gross (tax-inclusive) amount.
+     *
+     * The gross is authoritative: the tax is carved out of it (per component
+     * under automatic tax) and the net is the remainder. The returned total
+     * therefore always equals the gross to the cent. Use this whenever the
+     * caller knows the amount the customer sees or was charged, such as an
+     * advertised inclusive price or a recorded charge. Recomposing a total
+     * from a rounded net and a rounded tax can drift a cent off the real
+     * amount. A VAT-removal result (a qualifying business charged the net
+     * price) keeps its net-total semantics from
+     * {@see self::calculate_tax()} untouched.
+     *
+     * @param  float        $gross        The tax-inclusive gross amount.
+     * @param  integer      $num_decimals The number of decimals.
+     * @param  integer|null $prd_id       The product ID.
+     * @return array{string, string, float, float, string, string, float} The amount, total, tax_rate, tax_amount, tax_desc, tax_class, and tax_reversal_amount.
+     */
+    public function calculate_tax_from_gross(float $gross, int $num_decimals = 2, ?int $prd_id = null): array
+    {
+        $prd      = empty($prd_id) ? null : new MeprProduct($prd_id);
+        $subtotal = $this->calculate_subtotal($gross, null, $num_decimals, $prd);
+        $result   = $this->calculate_tax($subtotal, $num_decimals, $prd_id);
+
+        // A positive tax_reversal_amount means VAT removal applied (a
+        // qualifying business charged the net price): the total IS the net
+        // with the removed VAT booked aside, so the gross is deliberately
+        // not preserved there.
+        if ($result[6] > 0) {
+            return $result;
+        }
+
+        $total      = MeprUtils::format_float($gross, $num_decimals);
+        $tax_amount = $result[3];
+
+        return [MeprUtils::format_float($gross - $tax_amount, $num_decimals), $total, $result[2], $tax_amount, $result[4], $result[5], $result[6]];
     }
 
     /**
@@ -2217,7 +2343,7 @@ class MeprUser extends MeprBaseModel
      */
     public static function manually_place_account_form($post)
     {
-        return ($post instanceof WP_Post && ( preg_match('~\[(mepr_account_form|mepr-account-form)~', $post->post_content) || has_block('memberpress/pro-account-tabs') ) );
+        return ($post instanceof WP_Post && ( preg_match('~\[(mepr_account_form|mepr-account-form)~', $post->post_content) || has_block('memberpress/pro-account-tabs') || has_block('memberpress/readylaunch-account') ) );
     }
 
     /**
@@ -2272,72 +2398,88 @@ class MeprUser extends MeprBaseModel
     }
 
     /**
-     * Get custom profile fields.
+     * Get custom profile field definitions for this member (membership active-field rules).
+     *
+     * When any membership uses "Customize User Information Fields", only fields set as Active
+     * Fields on the member's subscription(s) are included. Otherwise all global fields are
+     * included (including members without an active subscription).
+     *
+     * Registration forms use MeprProduct::custom_profile_fields(). For the account page use
+     * account_custom_profile_fields(), which also requires global Show in Account.
      *
      * @param  boolean $force_all Whether to force all fields.
      * @return array
      */
     public function custom_profile_fields($force_all = false)
     {
-        global $wpdb;
+        return $this->resolve_custom_profile_fields(
+            $force_all,
+            $this->show_all_custom_fields_on_account($force_all)
+        );
+    }
+
+    /**
+     * Get custom profile fields for the member account page.
+     *
+     * A field must be Active on a membership the user subscribes to (see custom_profile_fields())
+     * and have global Show in Account enabled.
+     *
+     * @param  boolean $force_all Whether to force all fields (ignores show_in_account).
+     * @return array
+     */
+    public function account_custom_profile_fields($force_all = false)
+    {
+        $show_all = $this->show_all_custom_fields_on_account($force_all);
+        $fields   = $this->resolve_custom_profile_fields($force_all, $show_all);
+
+        if ($show_all) {
+            return $fields;
+        }
+
+        return array_values(array_filter($fields, static function ($row) {
+            if (!is_object($row)) {
+                return false;
+            }
+
+            return !isset($row->show_in_account) || $row->show_in_account;
+        }));
+    }
+
+    /**
+     * Resolve custom fields from Active Field slugs on the member's subscriptions.
+     *
+     * @return array
+     */
+    private function fields_for_member_membership_active_slugs()
+    {
         $mepr_options = MeprOptions::fetch();
-        $slugs        = $rows = [];
+        $slugs        = [];
+        $rows         = [];
 
-        // If there's no custom fields why are we here?
-        if (empty($mepr_options->custom_fields)) {
-            return [];
-        }
-
-        // How many memberships have field customizations.
-        $count = $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-            "SELECT COUNT(*)
-            FROM {$wpdb->postmeta} AS pm
-            WHERE pm.meta_key = %s
-            AND pm.meta_value = %s
-            AND pm.post_id IN (
-                SELECT p.ID
-                FROM {$wpdb->posts} AS p
-                WHERE p.post_status = %s
-                AND p.post_type = %s
-            )",
-            MeprProduct::$customize_profile_fields_str,
-            '1',
-            'publish',
-            MeprProduct::$cpt
-        ));
-
-        // If force all fields enabled, or no memberships have customized fields, just return the MeprOptions->custom_fields.
-        if (MeprHooks::apply_filters('mepr_show_all_custom_fields_on_account', $force_all) || empty($count)) {
-            return $mepr_options->custom_fields;
-        }
-
-        // If the user hasn't purchased anything, and at least one membership has customized fields just show all fields.
         $prods = $this->active_product_subscriptions('products');
-        $prods = array_unique($prods);
 
         if (empty($prods)) {
             return [];
         }
 
-        // Loop through the memberships and get a unique array of slugs.
         foreach ($prods as $p) {
+            if (!$p instanceof MeprProduct) {
+                continue;
+            }
+
             if ($p->customize_profile_fields) {
-                $slugs = array_merge($slugs, $p->custom_profile_fields);
+                $slugs = array_merge($slugs, (array) $p->custom_profile_fields);
             } else {
-                // If at least one membership has customized fields disabled, just return all the fields.
                 return $mepr_options->custom_fields;
             }
         }
 
-        // Not sure why this would happen, but if it does let's return an empty array.
         if (empty($slugs)) {
             return [];
         }
 
-        // Array unique the slugs for fun (SORT_STRING requires php 5.2.9+).
         $slugs = array_unique($slugs, SORT_STRING);
 
-        // Pull in the fields that are actually called out in the slugs array.
         foreach ($mepr_options->custom_fields as $row) {
             if (in_array($row->field_key, $slugs, true)) {
                 $rows[] = $row;
@@ -2345,6 +2487,80 @@ class MeprUser extends MeprBaseModel
         }
 
         return $rows;
+    }
+
+    /**
+     * Whether to bypass membership active-field rules and use all global fields.
+     *
+     * @param  boolean $force_all Whether to force all fields.
+     * @return boolean
+     */
+    private function show_all_custom_fields_on_account($force_all)
+    {
+        return $force_all || MeprHooks::apply_filters('mepr_show_all_custom_fields_on_account', $force_all);
+    }
+
+    /**
+     * Resolve custom profile field definitions for this member.
+     *
+     * @param  boolean $force_all Whether to force all fields.
+     * @param  boolean $show_all  Whether show-all filter already evaluated.
+     * @return array
+     */
+    private function resolve_custom_profile_fields($force_all, $show_all)
+    {
+        $mepr_options = MeprOptions::fetch();
+        $fields       = is_array($mepr_options->custom_fields) ? $mepr_options->custom_fields : [];
+
+        if ($show_all || 0 === $this->count_memberships_with_customized_profile_fields()) {
+            return $this->apply_custom_profile_fields_filter($fields, $force_all);
+        }
+
+        return $this->apply_custom_profile_fields_filter(
+            $this->fields_for_member_membership_active_slugs(),
+            $force_all
+        );
+    }
+
+    /**
+     * Count published memberships with customized profile fields enabled.
+     *
+     * @return integer
+     */
+    private function count_memberships_with_customized_profile_fields()
+    {
+        global $wpdb;
+
+        return (int) $wpdb->get_var($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+            'SELECT COUNT(*)
+            FROM %i AS pm
+            WHERE pm.meta_key = %s
+            AND pm.meta_value = %s
+            AND pm.post_id IN (
+                SELECT p.ID
+                FROM %i AS p
+                WHERE p.post_status = %s
+                AND p.post_type = %s
+            )',
+            $wpdb->postmeta,
+            MeprProduct::$customize_profile_fields_str,
+            '1',
+            $wpdb->posts,
+            'publish',
+            MeprProduct::$cpt
+        ));
+    }
+
+    /**
+     * Apply the mepr_user_custom_profile_fields filter.
+     *
+     * @param  array   $fields    Field definitions.
+     * @param  boolean $force_all Whether all fields were forced.
+     * @return array
+     */
+    private function apply_custom_profile_fields_filter($fields, $force_all)
+    {
+        return MeprHooks::apply_filters('mepr_user_custom_profile_fields', $fields, $this, $force_all);
     }
 
     /**
@@ -2409,7 +2625,14 @@ class MeprUser extends MeprBaseModel
         $mepr_db = MeprDb::fetch();
 
         if (is_null($params)) {
-            $params = $_GET;
+            $params = MeprUtils::list_params([
+                'month'      => ['absint'],
+                'day'        => ['absint'],
+                'year'       => ['absint'],
+                'status'     => ['sanitize_key'],
+                'membership' => ['absint'],
+                'prd_id'     => ['absint'],
+            ]);
         }
 
         $mepr_options = MeprOptions::fetch();
@@ -2453,12 +2676,13 @@ class MeprUser extends MeprBaseModel
             // $blog_user_ids = get_users(array('blog_id'=>$blog_id,'fields'=>'ID'));
             // $args[] = 'u.ID IN (' . implode(',',$blog_user_ids) . ')';
             $args[] = $wpdb->prepare(
-                "
+                '
           (SELECT COUNT(*)
-             FROM {$wpdb->usermeta} AS um_cap
+             FROM %i AS um_cap
             WHERE um_cap.user_id=u.ID
               AND um_cap.meta_key=%s) > 0
-        ",
+        ',
+                $wpdb->usermeta,
                 $wpdb->get_blog_prefix() . 'user_level'
             );
         }
@@ -2524,12 +2748,18 @@ class MeprUser extends MeprBaseModel
         }
 
         $joins = [
-            "LEFT JOIN {$wpdb->usermeta} AS pm_first_name ON pm_first_name.user_id = u.ID AND pm_first_name.meta_key='first_name'",
-            "LEFT JOIN {$wpdb->usermeta} AS pm_last_name ON pm_last_name.user_id = u.ID AND pm_last_name.meta_key='last_name'",
-            "/* IMPORTANT */ JOIN {$mepr_db->members} AS m ON m.user_id=u.ID",
-            "LEFT JOIN {$mepr_db->transactions} AS first_txn ON m.first_txn_id=first_txn.id",
-            "LEFT JOIN {$mepr_db->transactions} AS latest_txn ON m.latest_txn_id=latest_txn.id",
-            "LEFT JOIN {$mepr_db->events} AS last_login ON m.last_login_id=last_login.id",
+            $wpdb->prepare(
+                "LEFT JOIN %i AS pm_first_name ON pm_first_name.user_id = u.ID AND pm_first_name.meta_key='first_name'",
+                $wpdb->usermeta
+            ),
+            $wpdb->prepare(
+                "LEFT JOIN %i AS pm_last_name ON pm_last_name.user_id = u.ID AND pm_last_name.meta_key='last_name'",
+                $wpdb->usermeta
+            ),
+            $wpdb->prepare('/* IMPORTANT */ JOIN %i AS m ON m.user_id=u.ID', $mepr_db->members),
+            $wpdb->prepare('LEFT JOIN %i AS first_txn ON m.first_txn_id=first_txn.id', $mepr_db->transactions),
+            $wpdb->prepare('LEFT JOIN %i AS latest_txn ON m.latest_txn_id=latest_txn.id', $mepr_db->transactions),
+            $wpdb->prepare('LEFT JOIN %i AS last_login ON m.last_login_id=last_login.id', $mepr_db->events),
         ];
 
         // Include custom fields in results?
@@ -2537,34 +2767,42 @@ class MeprUser extends MeprBaseModel
             $custom_fields = array_merge($mepr_options->address_fields, $mepr_options->custom_fields);
 
             foreach ($custom_fields as $i => $field) {
-                $col                     = "pm_col_{$i}";
-                // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                $col = "pm_col_{$i}";
+                // One row per user, read whole: GROUP_CONCAT truncates at group_concat_max_len
+                // (1KB default), corrupting serialized values. Oldest row wins, as get_user_meta() does.
                 $cols[$field->field_key] = $wpdb->prepare(
                     "
             IFNULL(
               (
-                SELECT GROUP_CONCAT({$col}.meta_value)
-                  FROM {$wpdb->usermeta} AS {$col}
-                 WHERE {$col}.meta_key=%s
-                   AND {$col}.user_id=u.ID
-                 GROUP BY {$col}.user_id
+                SELECT %i.meta_value
+                  FROM %i AS %i
+                 WHERE %i.meta_key=%s
+                   AND %i.user_id=u.ID
+                 ORDER BY %i.umeta_id ASC
+                 LIMIT 1
               ),
               ''
             )
           ",
-                    $field->field_key
-                ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                    $col,
+                    $wpdb->usermeta,
+                    $col,
+                    $col,
+                    $field->field_key,
+                    $col,
+                    $col
+                );
             }
 
             if (get_option('mepr_calculate_taxes') && get_option('mepr_vat_enabled')) {
-                $vat_id_keys = $vat_id_keys = ['mepr_vat_customer_type', 'mepr_vat_number'];
+                $vat_id_keys = ['mepr_vat_customer_type', 'mepr_vat_number'];
                 foreach ($vat_id_keys as $vat_id_key) {
                     $cols[$vat_id_key] = $wpdb->prepare(
                         "
             IFNULL(
               (
                 SELECT meta_value
-                FROM {$wpdb->usermeta}
+                FROM %i
                 WHERE meta_key = %s
                 AND user_id = u.ID
                 LIMIT 1
@@ -2572,6 +2810,7 @@ class MeprUser extends MeprBaseModel
               ''
             )
             ",
+                        $wpdb->usermeta,
                         $vat_id_key
                     );
                 }
@@ -2579,7 +2818,8 @@ class MeprUser extends MeprBaseModel
 
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery
             $stripe_customer_id_keys = $wpdb->get_col($wpdb->prepare(
-                "SELECT DISTINCT meta_key FROM {$wpdb->usermeta} WHERE meta_key LIKE %s",
+                'SELECT DISTINCT meta_key FROM %i WHERE meta_key LIKE %s',
+                $wpdb->usermeta,
                 $wpdb->esc_like('_mepr_stripe_customer_id_') . '%'
             ));
 
@@ -2590,7 +2830,7 @@ class MeprUser extends MeprBaseModel
             IFNULL(
               (
                 SELECT meta_value
-                FROM {$wpdb->usermeta}
+                FROM %i
                 WHERE meta_key = %s
                 AND user_id = u.ID
                 LIMIT 1
@@ -2598,6 +2838,7 @@ class MeprUser extends MeprBaseModel
               ''
             )
             ",
+                        $wpdb->usermeta,
                         $stripe_customer_id_key
                     );
                 }
@@ -2627,7 +2868,9 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $id = $wpdb->get_var(
                     $wpdb->prepare(
-                        "SELECT t.id FROM {$wpdb->mepr_transactions} AS t WHERE t.user_id = %d AND t.status IN (%s, %s) ORDER BY t.created_at ASC LIMIT 1",
+                        'SELECT t.id FROM %i AS t WHERE t.user_id = %d AND t.status IN (%s, %s) ' .
+                        'ORDER BY t.created_at ASC LIMIT 1',
+                        $wpdb->mepr_transactions,
                         $this->rec->ID,
                         MeprTransaction::$complete_str,
                         MeprTransaction::$confirmed_str
@@ -2656,7 +2899,9 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $id = $wpdb->get_var(
                     $wpdb->prepare(
-                        "SELECT t.id FROM {$wpdb->mepr_transactions} AS t WHERE t.user_id = %d AND t.status IN (%s, %s) ORDER BY t.created_at DESC LIMIT 1",
+                        'SELECT t.id FROM %i AS t WHERE t.user_id = %d AND t.status IN (%s, %s) ' .
+                        'ORDER BY t.created_at DESC LIMIT 1',
+                        $wpdb->mepr_transactions,
                         $this->rec->ID,
                         MeprTransaction::$complete_str,
                         MeprTransaction::$confirmed_str
@@ -2684,7 +2929,8 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 return $wpdb->get_var(
                     $wpdb->prepare(
-                        "SELECT COUNT(*) FROM {$wpdb->mepr_transactions} AS t WHERE t.user_id=%d AND t.status IN (%s,%s)",
+                        'SELECT COUNT(*) FROM %i AS t WHERE t.user_id=%d AND t.status IN (%s,%s)',
+                        $wpdb->mepr_transactions,
                         $this->rec->ID,
                         MeprTransaction::$complete_str,
                         MeprTransaction::$confirmed_str
@@ -2711,10 +2957,10 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 return $wpdb->get_var(
                     $wpdb->prepare(
-                        "
+                        '
                         SELECT COUNT(*)
-                            FROM {$wpdb->mepr_transactions} AS t
-                        JOIN {$wpdb->mepr_subscriptions} AS sub
+                            FROM %i AS t
+                        JOIN %i AS sub
                             ON t.subscription_id = sub.id
                         WHERE t.user_id = %d
                             AND t.txn_type = %s
@@ -2725,7 +2971,9 @@ class MeprUser extends MeprBaseModel
                             )
                             AND sub.trial IS TRUE
                         AND sub.trial_amount = 0.00
-                        ",
+                        ',
+                        $wpdb->mepr_transactions,
+                        $wpdb->mepr_subscriptions,
                         $this->rec->ID,
                         MeprTransaction::$subscription_confirmation_str,
                         MeprUtils::db_lifetime(),
@@ -2753,9 +3001,9 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 return $wpdb->get_var(
                     $wpdb->prepare(
-                        "
+                        '
                         SELECT COUNT(*)
-                            FROM {$wpdb->mepr_transactions} AS t
+                            FROM %i AS t
                         WHERE t.user_id=%d
                             AND t.status IN (%s,%s)
                             AND (
@@ -2763,7 +3011,8 @@ class MeprUser extends MeprBaseModel
                                 OR t.expires_at = %s
                                 OR t.expires_at > %s
                             )
-                        ",
+                        ',
+                        $wpdb->mepr_transactions,
                         $this->rec->ID,
                         MeprTransaction::$complete_str,
                         MeprTransaction::$confirmed_str,
@@ -2792,9 +3041,9 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 return $wpdb->get_var(
                     $wpdb->prepare(
-                        "
+                        '
                         SELECT COUNT(*)
-                            FROM {$wpdb->mepr_transactions} AS t
+                            FROM %i AS t
                         WHERE t.user_id = %d
                             AND t.status IN (%s,%s)
                             AND ( (
@@ -2803,7 +3052,8 @@ class MeprUser extends MeprBaseModel
                                 AND t.expires_at < %s
                                 )
                             )
-                        ",
+                        ',
+                        $wpdb->mepr_transactions,
                         $this->rec->ID,
                         MeprTransaction::$complete_str,
                         MeprTransaction::$confirmed_str,
@@ -2833,10 +3083,16 @@ class MeprUser extends MeprBaseModel
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                     $wpdb->get_var(
                         $wpdb->prepare(
-                            "SELECT sum(t.total) FROM {$wpdb->mepr_transactions} AS t WHERE t.user_id = %d AND t.status IN (%s,%s)",
+                            // A completed transaction carries spend. A
+                            // subscription's first period is booked on both a
+                            // payment row (complete) and a confirmation row
+                            // (confirmed); summing the completed rows avoids
+                            // double-counting it, since a confirmation row is
+                            // never complete.
+                            'SELECT sum(t.total) FROM %i AS t WHERE t.user_id = %d AND t.status = %s',
+                            $wpdb->mepr_transactions,
                             $this->rec->ID,
-                            MeprTransaction::$complete_str,
-                            MeprTransaction::$confirmed_str
+                            MeprTransaction::$complete_str
                         )
                     )
                 );
@@ -2861,7 +3117,8 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $ids = $wpdb->get_col(
                     $wpdb->prepare(
-                        "SELECT t.id FROM {$wpdb->mepr_transactions} AS t WHERE t.user_id = %d AND t.status = %s",
+                        'SELECT t.id FROM %i AS t WHERE t.user_id = %d AND t.status = %s',
+                        $wpdb->mepr_transactions,
                         $this->rec->ID,
                         MeprTransaction::$confirmed_str
                     )
@@ -2898,7 +3155,8 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $ids = $wpdb->get_col(
                     $wpdb->prepare(
-                        "SELECT t.id FROM {$wpdb->mepr_transactions} AS t WHERE t.user_id = %d AND t.status = %s AND t.amount > 0",
+                        'SELECT t.id FROM %i AS t WHERE t.user_id = %d AND t.status = %s AND t.amount > 0',
+                        $wpdb->mepr_transactions,
                         $this->rec->ID,
                         MeprTransaction::$complete_str
                     )
@@ -2935,7 +3193,8 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $ids = $wpdb->get_col(
                     $wpdb->prepare(
-                        "SELECT t.id FROM {$wpdb->mepr_transactions} AS t WHERE t.user_id = %d",
+                        'SELECT t.id FROM %i AS t WHERE t.user_id = %d',
+                        $wpdb->mepr_transactions,
                         $this->rec->ID
                     )
                 );
@@ -2971,7 +3230,8 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $ids = $wpdb->get_col(
                     $wpdb->prepare(
-                        "SELECT t.id FROM {$wpdb->mepr_transactions} AS t WHERE t.user_id = %d AND t.status = %s",
+                        'SELECT t.id FROM %i AS t WHERE t.user_id = %d AND t.status = %s',
+                        $wpdb->mepr_transactions,
                         $this->rec->ID,
                         MeprTransaction::$refunded_str
                     )
@@ -3008,7 +3268,8 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $ids = $wpdb->get_col(
                     $wpdb->prepare(
-                        "SELECT t.id FROM {$wpdb->mepr_transactions} AS t WHERE t.user_id = %d AND t.status = %s",
+                        'SELECT t.id FROM %i AS t WHERE t.user_id = %d AND t.status = %s',
+                        $wpdb->mepr_transactions,
                         $this->rec->ID,
                         MeprTransaction::$pending_str
                     )
@@ -3045,7 +3306,8 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $ids = $wpdb->get_col(
                     $wpdb->prepare(
-                        "SELECT t.id FROM {$wpdb->mepr_transactions} AS t WHERE t.user_id = %d AND t.status = %s",
+                        'SELECT t.id FROM %i AS t WHERE t.user_id = %d AND t.status = %s',
+                        $wpdb->mepr_transactions,
                         $this->rec->ID,
                         MeprTransaction::$failed_str
                     )
@@ -3082,9 +3344,9 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $ids = $wpdb->get_col(
                     $wpdb->prepare(
-                        "
+                        '
                         SELECT DISTINCT t.product_id
-                            FROM {$wpdb->mepr_transactions} AS t
+                            FROM %i AS t
                         WHERE t.user_id = %d
                             AND (
                                 t.expires_at IS NULL
@@ -3099,7 +3361,8 @@ class MeprUser extends MeprBaseModel
                                 AND t.status=%s
                                 )
                         )
-                        ",
+                        ',
+                        $wpdb->mepr_transactions,
                         $this->rec->ID,
                         MeprUtils::db_lifetime(),
                         MeprUtils::db_now(),
@@ -3144,7 +3407,8 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $ids = $wpdb->get_col(
                     $wpdb->prepare(
-                        "SELECT e.id FROM {$wpdb->mepr_events} AS e WHERE e.evt_id=%d AND e.evt_id_type=%s AND e.event=%s",
+                        'SELECT e.id FROM %i AS e WHERE e.evt_id=%d AND e.evt_id_type=%s AND e.event=%s',
+                        $wpdb->mepr_events,
                         $this->rec->ID,
                         MeprEvent::$users_str,
                         MeprEvent::$login_event_str
@@ -3182,7 +3446,9 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 $eid = $wpdb->get_var(
                     $wpdb->prepare(
-                        "SELECT e.id FROM {$wpdb->mepr_events} AS e WHERE e.evt_id=%d AND e.evt_id_type=%s AND e.event=%s ORDER BY e.created_at DESC LIMIT 1",
+                        'SELECT e.id FROM %i AS e WHERE e.evt_id=%d AND e.evt_id_type=%s AND e.event=%s ' .
+                        'ORDER BY e.created_at DESC LIMIT 1',
+                        $wpdb->mepr_events,
                         $this->rec->ID,
                         MeprEvent::$users_str,
                         MeprEvent::$login_event_str
@@ -3210,7 +3476,8 @@ class MeprUser extends MeprBaseModel
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
                 return $wpdb->get_var(
                     $wpdb->prepare(
-                        "SELECT COUNT(*) FROM {$wpdb->mepr_events} AS e WHERE e.evt_id=%d AND e.evt_id_type=%s AND e.event=%s",
+                        'SELECT COUNT(*) FROM %i AS e WHERE e.evt_id=%d AND e.evt_id_type=%s AND e.event=%s',
+                        $wpdb->mepr_events,
                         $this->rec->ID,
                         MeprEvent::$users_str,
                         MeprEvent::$login_event_str
@@ -3239,65 +3506,34 @@ class MeprUser extends MeprBaseModel
      * Utilizing this approach reduces the strain on the server and increases performance because these
      * queries are only run once when a user is updated and are usually only run for one member at a time.
      *
-     * @param  integer|null $u    User ID to get data for. If null, returns data for all users.
-     * @param  array        $cols Specific columns to fetch. Empty array means all columns.
-     * @return object|array       Member data object for a single user or array of objects for multiple users.
+     * Every derived column is recomputed together, so `updated_at` always
+     * marks a complete recompute and a row can never be left part fresh.
+     *
+     * @param  integer|null $u User ID to get data for. If null, returns data for all users.
+     * @return object|array    Member data object for a single user or array of objects for multiple users.
      */
-    public static function member_data($u = null, array $cols = [])
+    public static function member_data($u = null)
     {
         global $wpdb;
 
-        $select_cols = [];
-
-        // Empty cols indicates we're getting all columns.
-        if (empty($cols) || in_array('first_txn_id', $cols, true)) {
-            $select_cols['first_txn_id'] = self::member_col_first_txn_id();
-        }
-        if (empty($cols) || in_array('latest_txn_id', $cols, true)) {
-            $select_cols['latest_txn_id'] = self::member_col_latest_txn_id();
-        }
-        if (empty($cols) || in_array('txn_count', $cols, true)) {
-            $select_cols['txn_count'] = self::member_col_txn_count();
-        }
-        if (empty($cols) || in_array('expired_txn_count', $cols, true)) {
-            $select_cols['expired_txn_count'] = self::member_col_expired_txn_count();
-        }
-        if (empty($cols) || in_array('active_txn_count', $cols, true)) {
-            $select_cols['active_txn_count'] = self::member_col_active_txn_count();
-        }
-        if (empty($cols) || in_array('trial_txn_count', $cols, true)) {
-            $select_cols['trial_txn_count'] = self::member_col_trial_txn_count();
-        }
-        if (empty($cols) || in_array('sub_count', $cols, true)) {
-            $select_cols['sub_count'] = self::member_col_sub_count();
-        }
-        if (empty($cols) || in_array('pending_sub_count', $cols, true)) {
-            $select_cols['pending_sub_count'] = self::member_col_sub_count(MeprSubscription::$pending_str);
-        }
-        if (empty($cols) || in_array('active_sub_count', $cols, true)) {
-            $select_cols['active_sub_count'] = self::member_col_sub_count(MeprSubscription::$active_str);
-        }
-        if (empty($cols) || in_array('suspended_sub_count', $cols, true)) {
-            $select_cols['suspended_sub_count'] = self::member_col_sub_count(MeprSubscription::$suspended_str);
-        }
-        if (empty($cols) || in_array('cancelled_sub_count', $cols, true)) {
-            $select_cols['cancelled_sub_count'] = self::member_col_sub_count(MeprSubscription::$cancelled_str);
-        }
-        if (empty($cols) || in_array('memberships', $cols, true)) {
-            $select_cols['memberships'] = self::member_col_memberships();
-        }
-        if (empty($cols) || in_array('inactive_memberships', $cols, true)) {
-            $select_cols['inactive_memberships'] = self::member_col_inactive_memberships();
-        }
-        if (empty($cols) || in_array('last_login_id', $cols, true)) {
-            $select_cols['last_login_id'] = self::member_col_last_login_id();
-        }
-        if (empty($cols) || in_array('login_count', $cols, true)) {
-            $select_cols['login_count'] = self::member_col_login_count();
-        }
-        if (empty($cols) || in_array('total_spent', $cols, true)) {
-            $select_cols['total_spent'] = self::member_col_total_spent();
-        }
+        $select_cols = [
+            'first_txn_id'         => self::member_col_first_txn_id(),
+            'latest_txn_id'        => self::member_col_latest_txn_id(),
+            'txn_count'            => self::member_col_txn_count(),
+            'expired_txn_count'    => self::member_col_expired_txn_count(),
+            'active_txn_count'     => self::member_col_active_txn_count(),
+            'trial_txn_count'      => self::member_col_trial_txn_count(),
+            'sub_count'            => self::member_col_sub_count(),
+            'pending_sub_count'    => self::member_col_sub_count(MeprSubscription::$pending_str),
+            'active_sub_count'     => self::member_col_sub_count(MeprSubscription::$active_str),
+            'suspended_sub_count'  => self::member_col_sub_count(MeprSubscription::$suspended_str),
+            'cancelled_sub_count'  => self::member_col_sub_count(MeprSubscription::$cancelled_str),
+            'memberships'          => self::member_col_memberships(),
+            'inactive_memberships' => self::member_col_inactive_memberships(),
+            'last_login_id'        => self::member_col_last_login_id(),
+            'login_count'          => self::member_col_login_count(),
+            'total_spent'          => self::member_col_total_spent(),
+        ];
 
         $selects = '';
         foreach ($select_cols as $col_name => $col_query) {
@@ -3306,22 +3542,25 @@ class MeprUser extends MeprBaseModel
         // $selects = rtrim($selects, ',');
         $where = self::get_member_where($u);
 
-        $q = $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT u.ID AS user_id, {$selects} %s AS updated_at FROM {$wpdb->users} AS u {$where}",
-            MeprUtils::db_now()
-        );
+        $q = 'SELECT u.ID AS user_id, ' . $selects .
+            $wpdb->prepare(' %s AS updated_at FROM %i AS u ', MeprUtils::db_now(), $wpdb->users) . $where;
 
         if (!is_null($u)) {
             $q .= '
         LIMIT 1
       ';
 
-            $data = $wpdb->get_row($q); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $data = $wpdb->get_row($q); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Joins prepared column subqueries.
         } else {
-            $data = $wpdb->get_results($q); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $data = $wpdb->get_results($q); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Joins prepared column subqueries.
         }
 
+        foreach ((is_array($data) ? $data : [$data]) as $row) {
+            if (is_object($row)) {
+                $row->memberships          = self::sort_id_list($row->memberships);
+                $row->inactive_memberships = self::sort_id_list($row->inactive_memberships);
+            }
+        }
 
         $active_memberships = [];
         if (isset($data->memberships)) {
@@ -3349,6 +3588,27 @@ class MeprUser extends MeprBaseModel
         return $data;
     }
 
+    /**
+     * Sort a comma separated list of IDs in ascending numeric order.
+     *
+     * GROUP_CONCAT ordering is not portable across database engines, so the
+     * aggregated membership lists are ordered here instead.
+     *
+     * @param  string|null $list The comma separated IDs.
+     * @return string|null The sorted list, or the original value when empty.
+     */
+    private static function sort_id_list($list)
+    {
+        if (empty($list)) {
+            return $list;
+        }
+
+        $ids = explode(',', $list);
+        sort($ids, SORT_NUMERIC);
+
+        return implode(',', $ids);
+    }
+
     /***
      * SQL FOR MEMBER COLUMNS
      ***/
@@ -3358,8 +3618,8 @@ class MeprUser extends MeprBaseModel
         $mepr_db = MeprDb::fetch();
 
         return $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "(SELECT t.id FROM {$mepr_db->transactions} AS t WHERE t.user_id = u.ID AND t.status = %s ORDER BY t.created_at ASC LIMIT 1)",
+            '(SELECT t.id FROM %i AS t WHERE t.user_id = u.ID AND t.status = %s ORDER BY t.created_at ASC LIMIT 1)',
+            $mepr_db->transactions,
             MeprTransaction::$complete_str
         );
     }
@@ -3375,8 +3635,8 @@ class MeprUser extends MeprBaseModel
         $mepr_db = MeprDb::fetch();
 
         return $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "(SELECT t.id FROM {$mepr_db->transactions} AS t WHERE t.user_id = u.ID AND t.status = %s ORDER BY t.created_at DESC LIMIT 1)",
+            '(SELECT t.id FROM %i AS t WHERE t.user_id = u.ID AND t.status = %s ORDER BY t.created_at DESC LIMIT 1)',
+            $mepr_db->transactions,
             MeprTransaction::$complete_str
         );
     }
@@ -3392,8 +3652,8 @@ class MeprUser extends MeprBaseModel
         $mepr_db = MeprDb::fetch();
 
         return $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "(SELECT COUNT(*) FROM {$mepr_db->transactions} AS t WHERE t.user_id=u.ID AND t.txn_type IN (%s,%s,%s))",
+            '(SELECT COUNT(*) FROM %i AS t WHERE t.user_id=u.ID AND t.txn_type IN (%s,%s,%s))',
+            $mepr_db->transactions,
             MeprTransaction::$payment_str,
             MeprTransaction::$sub_account_str,
             MeprTransaction::$woo_txn_str
@@ -3410,11 +3670,10 @@ class MeprUser extends MeprBaseModel
         global $wpdb;
         $mepr_db = MeprDb::fetch();
 
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         return $wpdb->prepare(
-            "(
+            '(
         SELECT COUNT(*)
-          FROM {$mepr_db->transactions} AS t
+          FROM %i AS t
          WHERE t.user_id = u.ID
            AND t.status = %s
            AND t.txn_type IN (%s,%s,%s)
@@ -3424,14 +3683,15 @@ class MeprUser extends MeprBaseModel
                AND t.expires_at < %s
              )
            )
-      )",
+      )',
+            $mepr_db->transactions,
             MeprTransaction::$complete_str,
             MeprTransaction::$payment_str,
             MeprTransaction::$sub_account_str,
             MeprTransaction::$woo_txn_str,
             MeprUtils::db_lifetime(),
             MeprUtils::db_now()
-        ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        );
     }
 
     /**
@@ -3444,11 +3704,10 @@ class MeprUser extends MeprBaseModel
         global $wpdb;
         $mepr_db = MeprDb::fetch();
 
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         return $wpdb->prepare(
-            "(
+            '(
         SELECT COUNT(*)
-          FROM {$mepr_db->transactions} AS t
+          FROM %i AS t
          WHERE t.user_id=u.ID
            AND t.status = %s
            AND t.txn_type IN (%s,%s,%s)
@@ -3457,14 +3716,15 @@ class MeprUser extends MeprBaseModel
              OR t.expires_at = %s
              OR t.expires_at > %s
            )
-      )",
+      )',
+            $mepr_db->transactions,
             MeprTransaction::$complete_str,
             MeprTransaction::$payment_str,
             MeprTransaction::$sub_account_str,
             MeprTransaction::$woo_txn_str,
             MeprUtils::db_lifetime(),
             MeprUtils::db_now()
-        ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        );
     }
 
     /**
@@ -3478,12 +3738,11 @@ class MeprUser extends MeprBaseModel
 
         $mepr_db = MeprDb::fetch();
 
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         return $wpdb->prepare(
-            "(
+            '(
         SELECT COUNT(*)
-          FROM {$mepr_db->transactions} AS t
-          JOIN {$mepr_db->subscriptions} AS sub
+          FROM %i AS t
+          JOIN %i AS sub
             ON t.subscription_id = sub.id
          WHERE t.user_id=u.ID
            AND t.txn_type = %s
@@ -3494,11 +3753,13 @@ class MeprUser extends MeprBaseModel
            )
            AND sub.trial IS TRUE
            AND sub.trial_amount = 0.00
-      )",
+      )',
+            $mepr_db->transactions,
+            $mepr_db->subscriptions,
             MeprTransaction::$subscription_confirmation_str,
             MeprUtils::db_lifetime(),
             MeprUtils::db_now()
-        ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        );
     }
 
     /**
@@ -3512,14 +3773,17 @@ class MeprUser extends MeprBaseModel
         global $wpdb;
         $mepr_db = MeprDb::fetch();
 
-        $where_status = (empty($status) ? '' : $wpdb->prepare('AND s.status=%s', $status));
-
-        return "(
+        return $wpdb->prepare(
+            '(
       SELECT COUNT(*)
-        FROM {$mepr_db->subscriptions} AS s
+        FROM %i AS s
        WHERE s.user_id=u.ID
-       {$where_status}
-    )";
+         AND (%d = 0 OR s.status=%s)
+    )',
+            $mepr_db->subscriptions,
+            empty($status) ? 0 : 1,
+            (string) $status
+        );
     }
 
     /**
@@ -3532,15 +3796,10 @@ class MeprUser extends MeprBaseModel
         global $wpdb;
         $mepr_db = MeprDb::fetch();
 
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         return $wpdb->prepare(
-            "(
-        SELECT GROUP_CONCAT(
-                 DISTINCT t.product_id
-                 ORDER BY t.product_id
-                 SEPARATOR ','
-               )
-          FROM {$mepr_db->transactions} AS t
+            '(
+        SELECT GROUP_CONCAT(DISTINCT t.product_id)
+          FROM %i AS t
          WHERE t.user_id = u.ID
            AND (
              t.expires_at < %s
@@ -3550,13 +3809,14 @@ class MeprUser extends MeprBaseModel
                 t.txn_type IN (%s,%s)
                 AND t.status=%s
            )
-      )",
+      )',
+            $mepr_db->transactions,
             MeprUtils::db_now(),
             MeprUtils::db_lifetime(),
             MeprTransaction::$payment_str,
             MeprTransaction::$sub_account_str,
             MeprTransaction::$complete_str
-        ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        );
     }
 
     /**
@@ -3569,15 +3829,10 @@ class MeprUser extends MeprBaseModel
         global $wpdb;
         $mepr_db = MeprDb::fetch();
 
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         return $wpdb->prepare(
-            "(
-        SELECT GROUP_CONCAT(
-                 DISTINCT t.product_id
-                 ORDER BY t.product_id
-                 SEPARATOR ','
-               )
-          FROM {$mepr_db->transactions} AS t
+            '(
+        SELECT GROUP_CONCAT(DISTINCT t.product_id)
+          FROM %i AS t
          WHERE t.user_id = u.ID
            AND (
              t.expires_at > %s
@@ -3592,7 +3847,8 @@ class MeprUser extends MeprBaseModel
                 AND t.status=%s
              )
            )
-      )",
+      )',
+            $mepr_db->transactions,
             MeprUtils::db_now(),
             MeprUtils::db_lifetime(),
             MeprTransaction::$payment_str,
@@ -3602,7 +3858,7 @@ class MeprUser extends MeprBaseModel
             MeprTransaction::$complete_str,
             MeprTransaction::$subscription_confirmation_str,
             MeprTransaction::$confirmed_str
-        ); // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        );
     }
 
     /**
@@ -3616,8 +3872,9 @@ class MeprUser extends MeprBaseModel
         $mepr_db = MeprDb::fetch();
 
         return $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "(SELECT e.id FROM {$mepr_db->events} AS e WHERE e.evt_id=u.ID AND e.evt_id_type=%s AND e.event=%s ORDER BY e.created_at DESC LIMIT 1)",
+            '(SELECT e.id FROM %i AS e WHERE e.evt_id=u.ID AND e.evt_id_type=%s AND e.event=%s ' .
+            'ORDER BY e.created_at DESC LIMIT 1)',
+            $mepr_db->events,
             MeprEvent::$users_str,
             MeprEvent::$login_event_str
         );
@@ -3634,8 +3891,8 @@ class MeprUser extends MeprBaseModel
         $mepr_db = MeprDb::fetch();
 
         return $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "(SELECT COUNT(*) FROM {$mepr_db->events} AS e WHERE e.evt_id=u.ID AND e.evt_id_type=%s AND e.event=%s)",
+            '(SELECT COUNT(*) FROM %i AS e WHERE e.evt_id=u.ID AND e.evt_id_type=%s AND e.event=%s)',
+            $mepr_db->events,
             MeprEvent::$users_str,
             MeprEvent::$login_event_str
         );
@@ -3652,54 +3909,64 @@ class MeprUser extends MeprBaseModel
         $mepr_db = MeprDb::fetch();
 
         return $wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "(SELECT sum(t.total) FROM {$mepr_db->transactions} AS t WHERE t.user_id=u.ID AND t.status IN (%s))",
+            '(SELECT sum(t.total) FROM %i AS t WHERE t.user_id=u.ID AND t.status IN (%s))',
+            $mepr_db->transactions,
             MeprTransaction::$complete_str
         );
     }
 
     /**
      * Update the member data for this user.
-     *
-     * @param string[] $cols Restrict the update to these columns.
      */
-    public function update_member_data($cols = [])
+    public function update_member_data()
     {
-        self::update_member_data_static($this->ID, $cols);
+        self::update_member_data_static($this->ID);
     }
 
     /**
      * Update the member data for the given user.
      *
-     * @param integer  $user_id The ID of the user.
-     * @param string[] $cols    Restrict the update to these columns.
+     * @param  integer $user_id The ID of the user.
+     * @return boolean True when the row was written, or cleared for a user
+     *                 who is gone; false when a query failed and the row was
+     *                 left as it was.
      */
-    public static function update_member_data_static($user_id, $cols = [])
+    public static function update_member_data_static($user_id)
     {
+        global $wpdb;
+
         if (empty($user_id)) {
-            return;
+            return false;
         }
 
         $mepr_db = MeprDb::fetch();
 
         // Return if the `members` table does not exist (fix for multisite).
         if (!$mepr_db->table_exists($mepr_db->members)) {
-            return;
+            return false;
         }
 
-        $data = self::member_data($user_id, $cols);
+        $data = self::member_data($user_id);
 
         if (!empty($data) && is_object($data) && isset($data->user_id)) {
             $member = $mepr_db->get_one_record($mepr_db->members, ['user_id' => $data->user_id]);
 
             if (empty($member)) {
-                $mepr_db->create_record($mepr_db->members, $data);
-            } else {
-                $mepr_db->update_record($mepr_db->members, $member->id, $data);
+                return false !== $mepr_db->create_record($mepr_db->members, $data);
             }
-        } else {
-            $mepr_db->delete_records($mepr_db->members, ['user_id' => $user_id]);
+
+            return false !== $mepr_db->update_record($mepr_db->members, $member->id, $data);
         }
+
+        if (empty($wpdb->last_error)) {
+            // A failed recompute is reported by wpdb as a null result, exactly
+            // as a user who does not exist is, so the row is only cleared when
+            // the read succeeded and the user really is gone. On error the row
+            // is left in place for a later sync to retry.
+            return false !== $mepr_db->delete_records($mepr_db->members, ['user_id' => $user_id]);
+        }
+
+        return false;
     }
 
     /**
@@ -3713,103 +3980,71 @@ class MeprUser extends MeprBaseModel
     {
         global $wpdb;
 
-        $where = '';
-
-        if (is_multisite()) {
-            $where = $wpdb->prepare(
-                "WHERE (SELECT COUNT(*)
-                 FROM $wpdb->usermeta AS um_cap
-                WHERE um_cap.user_id=ID
-                  AND um_cap.meta_key=%s) > 0",
-                $wpdb->get_blog_prefix() . 'user_level'
-            );
-        }
-
-        if ($exclude_already_updated) {
-            if (empty($where)) {
-                $where = 'WHERE';
-            } else {
-                $where = "$where AND ";
-            }
-
-            $where = "$where ID NOT IN (SELECT user_id FROM $wpdb->mepr_members)";
-        }
-
-        if (!empty($limit)) {
-            $limit = "LIMIT $limit";
-        }
-
-        $user_ids = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "SELECT ID FROM $wpdb->users $where $limit"
-        );
+        /*
+         * An empty limit means every matching user. The multisite and
+         * exclusion switches are bound as integers so a single literal query
+         * covers every combination. The exclusion correlates on the outer
+         * alias, so it reads as the users row it means rather than depending
+         * on how the server resolves an unqualified column across the two
+         * tables in scope.
+         */
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $user_ids = $wpdb->get_col($wpdb->prepare(
+            'SELECT u.ID FROM %i AS u WHERE 1=1 ' .
+            'AND (%d = 0 OR (SELECT COUNT(*) FROM %i AS um_cap ' .
+            'WHERE um_cap.user_id=u.ID AND um_cap.meta_key=%s) > 0) ' .
+            'AND (%d = 0 OR NOT EXISTS (SELECT 1 FROM %i AS m WHERE m.user_id = u.ID)) ' .
+            'LIMIT %d',
+            $wpdb->users,
+            is_multisite() ? 1 : 0,
+            $wpdb->usermeta,
+            $wpdb->get_blog_prefix() . 'user_level',
+            $exclude_already_updated ? 1 : 0,
+            $wpdb->mepr_members,
+            empty($limit) ? PHP_INT_MAX : $limit
+        ));
 
         return array_map('intval', $user_ids);
     }
 
     /**
-     * Update member data for all users.
+     * Get the user IDs of members table rows that are due for a re-sync.
      *
-     * @param boolean  $exclude_already_updated Exclude members who have already been updated.
-     * @param integer  $limit                   Limit the update to this number of members.
-     * @param string[] $cols                    Restrict the update to these columns.
-     */
-    public static function update_all_member_data($exclude_already_updated = false, $limit = 0, $cols = [])
-    {
-        $user_ids = self::get_update_all_member_data_user_ids($exclude_already_updated, $limit);
-
-        foreach ($user_ids as $user_id) {
-            MeprUser::update_member_data_static($user_id, $cols);
-        }
-    }
-
-    /**
-     * Update all member data that was updated at least 1 day ago
+     * Selects rows whose updated_at is NULL, the lifetime placeholder, or
+     * older than the given age, oldest first, so a rolling sweep revisits
+     * every row on a predictable cycle.
      *
-     * @param integer $limit The limit of users to update.
+     * @param  integer $limit       The maximum number of user IDs to return.
+     * @param  integer $stale_after The minimum age of a row, in seconds, before it is due.
+     * @return integer[] The array of user IDs.
      */
-    public static function update_existing_member_data($limit)
+    public static function get_stale_member_user_ids(int $limit, int $stale_after): array
     {
         global $wpdb;
 
-        $ms_where = '';
-        if (is_multisite()) {
-            // $blog_id = get_current_blog_id();
-            // $blog_user_ids = get_users(array('blog_id'=>$blog_id,'fields'=>'ID'));
-            // $ms_where = 'm.user_id IN (' . implode(',',$blog_user_ids) . ') AND';
-            $ms_where = $wpdb->prepare(
-                "
-          (SELECT COUNT(*)
-             FROM {$wpdb->usermeta} AS um_cap
-            WHERE um_cap.user_id=m.user_id
-              AND um_cap.meta_key=%s) > 0
-        ",
-                $wpdb->get_blog_prefix() . 'user_level'
-            );
-        }
-
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $uids = $wpdb->get_col($wpdb->prepare(
-            "SELECT m.user_id
-            FROM {$wpdb->mepr_members} AS m
-            WHERE {$ms_where} (
-                    m.updated_at IS NULL
-                    OR m.updated_at = %s
-                    OR m.updated_at <= DATE_SUB(%s,INTERVAL 2 DAY)
-                )
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $user_ids = $wpdb->get_col($wpdb->prepare(
+            'SELECT m.user_id FROM %i AS m WHERE ' .
+            '(%d = 0 OR (SELECT COUNT(*) FROM %i AS um_cap ' .
+            'WHERE um_cap.user_id=m.user_id AND um_cap.meta_key=%s) > 0) ' .
+            'AND (
+                m.updated_at IS NULL
+                OR m.updated_at = %s
+                OR m.updated_at <= DATE_SUB(%s, INTERVAL %d SECOND)
+            )
             ORDER BY m.updated_at
-            LIMIT %d",
+            LIMIT %d',
+            $wpdb->mepr_members,
+            is_multisite() ? 1 : 0,
+            $wpdb->usermeta,
+            $wpdb->get_blog_prefix() . 'user_level',
             MeprUtils::db_lifetime(),
             MeprUtils::db_now(),
+            $stale_after,
             $limit
         ));
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
-        foreach ($uids as $uid) {
-            $u     = new MeprUser();
-            $u->ID = $uid;
-            $u->update_member_data();
-        }
+        return array_map('intval', $user_ids);
     }
 
     /**
@@ -3824,10 +4059,41 @@ class MeprUser extends MeprBaseModel
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         return $wpdb->query(
             $wpdb->prepare(
-                "DELETE FROM {$wpdb->mepr_members} WHERE user_id=%s",
+                'DELETE FROM %i WHERE user_id=%s',
+                $wpdb->mepr_members,
                 $this->ID
             )
         );
+    }
+
+    /**
+     * Delete member rows whose user no longer exists.
+     *
+     * Such a row is unreachable on multisite, where both selectors require the
+     * current blog's capability meta and a deleted user has none, so no
+     * recompute can visit the row and remove it. It also counts towards the
+     * table size the sweep paces against, so clearing it keeps that arithmetic
+     * honest.
+     *
+     * @return integer The number of rows deleted.
+     */
+    public static function delete_orphan_member_data(): int
+    {
+        global $wpdb;
+
+        // Every row looks orphaned against an empty users table, so match only
+        // when there is something to match against.
+        if (!$wpdb->get_var($wpdb->prepare('SELECT EXISTS (SELECT 1 FROM %i)', $wpdb->users))) {
+            return 0;
+        }
+
+        return (int) $wpdb->query($wpdb->prepare(
+            'DELETE FROM %i
+            WHERE NOT EXISTS (SELECT 1 FROM %i AS u WHERE u.ID = %i.user_id)',
+            $wpdb->mepr_members,
+            $wpdb->users,
+            $wpdb->mepr_members
+        ));
     }
 
     /**
@@ -3840,17 +4106,16 @@ class MeprUser extends MeprBaseModel
         global $wpdb;
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->query("DELETE FROM {$wpdb->mepr_members}");
+        return $wpdb->query($wpdb->prepare('DELETE FROM %i', $wpdb->mepr_members));
     }
 
     /**
      * Get the where clause for the member data.
      *
-     * @param  mixed  $u      The user or users to get the member data for.
-     * @param  string $id_col The column to use for the user ID.
+     * @param  mixed $u The user or users to get the member data for.
      * @return string The where clause.
      */
-    private static function get_member_where($u = null, $id_col = 'u.ID')
+    private static function get_member_where($u = null)
     {
         global $wpdb;
 
@@ -3858,16 +4123,13 @@ class MeprUser extends MeprBaseModel
 
         if (!is_null($u)) {
             if (is_array($u)) {
-                $uids  = implode(',', $u);
-                $where = "
-          WHERE {$id_col} IN ({$uids})
-        ";
-            } else {
-                $where = $wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "WHERE {$id_col} = %d",
+                // An empty list matches nothing, and `IN ()` is not valid SQL.
+                $where = empty($u) ? 'WHERE 0' : $wpdb->prepare(
+                    'WHERE u.ID IN (' . implode(',', array_fill(0, count($u), '%d')) . ')',
                     $u
                 );
+            } else {
+                $where = $wpdb->prepare('WHERE u.ID = %d', $u);
             }
         }
 
@@ -3877,29 +4139,71 @@ class MeprUser extends MeprBaseModel
     /**
      * Get the Stripe Customer ID
      *
-     * @param  string $gateway_id The gateway ID.
+     * @param  string      $gateway_id    The gateway ID.
+     * @param  string|null $currency_code ISO 4217 currency code. Null uses active currency.
      * @return string|false
      */
-    public function get_stripe_customer_id($gateway_id)
+    public function get_stripe_customer_id($gateway_id, $currency_code = null)
     {
-        $mepr_options = MeprOptions::fetch();
-        $meta_key     = sprintf('_mepr_stripe_customer_id_%s_%s', $gateway_id, $mepr_options->currency_code);
+        if ($currency_code === null) {
+            $currency_code = MeprCurrencyService::get_active_currency();
+        }
 
-        return get_user_meta($this->ID, $meta_key, true);
+        return get_user_meta(
+            $this->ID,
+            self::stripe_customer_id_meta_key_prefix($gateway_id) . strtoupper($currency_code),
+            true
+        );
+    }
+
+    /**
+     * Get the member's Stripe Customer IDs on a gateway, one per currency.
+     *
+     * Matches the per-currency meta keys exactly, so a live gateway id never
+     * picks up the test-mode keys stored under "{gateway_id}_test", and keeps
+     * only values that are Stripe Customer IDs.
+     *
+     * @param  string $gateway_id The gateway ID, as returned by get_meta_gateway_id().
+     * @return string[] The distinct customer IDs.
+     */
+    public function get_stripe_customer_ids(string $gateway_id): array
+    {
+        $all_meta = get_user_meta($this->ID);
+
+        if (!is_array($all_meta)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_filter(
+            array_map(
+                fn(string $meta_key): string => $all_meta[$meta_key][0],
+                preg_grep(
+                    '/^' . preg_quote(self::stripe_customer_id_meta_key_prefix($gateway_id), '/') . '[A-Z]{3}$/',
+                    array_keys($all_meta)
+                )
+            ),
+            fn(string $customer_id): bool => strpos($customer_id, 'cus_') === 0
+        )));
     }
 
     /**
      * Set the Stripe Customer ID
      *
-     * @param string $gateway_id  The gateway ID.
-     * @param string $customer_id The Stripe Customer ID.
+     * @param string      $gateway_id    The gateway ID.
+     * @param string      $customer_id   The Stripe Customer ID.
+     * @param string|null $currency_code ISO 4217 currency code. Null uses active currency.
      */
-    public function set_stripe_customer_id($gateway_id, $customer_id)
+    public function set_stripe_customer_id($gateway_id, $customer_id, $currency_code = null)
     {
-        $mepr_options = MeprOptions::fetch();
-        $meta_key     = sprintf('_mepr_stripe_customer_id_%s_%s', $gateway_id, $mepr_options->currency_code);
+        if ($currency_code === null) {
+            $currency_code = MeprCurrencyService::get_active_currency();
+        }
 
-        update_user_meta($this->ID, $meta_key, $customer_id);
+        update_user_meta(
+            $this->ID,
+            self::stripe_customer_id_meta_key_prefix($gateway_id) . strtoupper($currency_code),
+            $customer_id
+        );
     }
 
     /**
@@ -3917,8 +4221,9 @@ class MeprUser extends MeprBaseModel
         global $wpdb;
 
         $meta_ids = $wpdb->get_col($wpdb->prepare( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-            "SELECT umeta_id FROM {$wpdb->usermeta} WHERE meta_key LIKE %s AND meta_value = %s",
-            $wpdb->esc_like('_mepr_stripe_customer_id_' . $gateway_id) . '%',
+            'SELECT umeta_id FROM %i WHERE meta_key LIKE %s AND meta_value = %s',
+            $wpdb->usermeta,
+            $wpdb->esc_like(self::stripe_customer_id_meta_key_prefix($gateway_id)) . '%',
             $customer_id
         ));
 
@@ -3927,5 +4232,17 @@ class MeprUser extends MeprBaseModel
                 delete_metadata_by_mid('user', $meta_id);
             }
         }
+    }
+
+    /**
+     * The meta key prefix for a member's Stripe Customer IDs on a gateway. Each
+     * key ends with the ISO 4217 code of the currency the customer charges in.
+     *
+     * @param  string $gateway_id The gateway ID, as returned by get_meta_gateway_id().
+     * @return string
+     */
+    private static function stripe_customer_id_meta_key_prefix(string $gateway_id): string
+    {
+        return "_mepr_stripe_customer_id_{$gateway_id}_";
     }
 }

@@ -10,6 +10,20 @@ if (!defined('ABSPATH')) {
 class MeprBbPressIntegration
 {
     /**
+     * Whether a sidebar is currently being rendered.
+     *
+     * @var boolean
+     */
+    private static $in_sidebar = false;
+
+    /**
+     * Whether the current page contains the forum index shortcode.
+     *
+     * @var boolean
+     */
+    private static $is_shortcode = false;
+
+    /**
      * Constructor.
      *
      * @return void
@@ -77,7 +91,7 @@ class MeprBbPressIntegration
         }
 
         if (strpos($wp_query->queried_object->post_content, '[bbp-forum-index') !== false) {
-            $_REQUEST['mepr_is_bbp_shortcode'] = true; // Set this so we can later check for it in hide_forums.
+            self::$is_shortcode = true; // Set this so we can later check for it in hide_forums.
         }
 
         return $bool;
@@ -168,7 +182,7 @@ class MeprBbPressIntegration
      */
     public static function in_sidebar($index, $bool)
     {
-        $_REQUEST['mepr_bbpress_in_sidebar'] = true;
+        self::$in_sidebar = true;
     }
 
     /**
@@ -180,7 +194,7 @@ class MeprBbPressIntegration
      */
     public static function out_sidebar($index, $bool)
     {
-        $_REQUEST['mepr_bbpress_in_sidebar'] = false;
+        self::$in_sidebar = false;
     }
 
     /**
@@ -193,11 +207,7 @@ class MeprBbPressIntegration
      */
     public static function hide_forums($status, $forum_id)
     {
-        if (isset($_REQUEST['mepr_is_bbp_shortcode'])) {
-            return $status;
-        }
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-        if (isset($_REQUEST['mepr_bbpress_in_sidebar']) && wp_unslash($_REQUEST['mepr_bbpress_in_sidebar'])) {
+        if (self::$is_shortcode || self::$in_sidebar) {
             return $status;
         }
 

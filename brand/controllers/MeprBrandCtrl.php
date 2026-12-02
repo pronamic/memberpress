@@ -40,14 +40,21 @@ class MeprBrandCtrl extends MeprBaseCtrl
     /**
      * Determine whether to display the Order Bumps upsell on the Edit Membership page.
      *
+     * Always false when an Order Bumps / Funnels version constant is defined.
+     *
      * @param  boolean $display Whether to display.
      * @return boolean
      */
     public function display_order_bumps_upsell(bool $display): bool
     {
+        // Order bumps ship via the Order Bumps add-on or MemberPress Funnels —
+        // never upsell a feature the site already has.
+        if (defined('MPOB_VERSION') || defined('MPF_VERSION')) {
+            return false;
+        }
+
         if (
-            !defined('MCOB_VERSION')
-            && class_exists('MeprOnboardingHelper')
+            class_exists('MeprOnboardingHelper')
             && !MeprOnboardingHelper::is_pro_edition(MEPR_EDITION)
             && !MeprOnboardingHelper::is_elite_edition(MEPR_EDITION)
             && !MeprOnboardingHelper::is_scale_edition(MEPR_EDITION)

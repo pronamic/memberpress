@@ -47,8 +47,8 @@ class MeprAccountLinksWidget extends WP_Widget
         extract($args);
         $title = MeprHooks::apply_filters('mepr_login_title', $instance['title']);
 
-        echo $before_widget; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-        echo $before_title . esc_html($title) . $after_title; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo $before_widget; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Widget wrappers are theme-registered markup.
+        echo $before_title . esc_html($title) . $after_title; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Widget wrappers are theme-registered markup.
 
         if (MeprUtils::is_user_logged_in()) {
             $account_url = $mepr_options->account_page_url();
@@ -59,7 +59,7 @@ class MeprAccountLinksWidget extends WP_Widget
             MeprView::render('/account/logged_out_widget', get_defined_vars());
         }
 
-        echo $after_widget; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo $after_widget; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Widget wrappers are theme-registered markup.
     }
 
     /**

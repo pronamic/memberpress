@@ -205,7 +205,7 @@ class MeprRemindersHelper
         <?php endforeach; ?>
       </select>
       <span class="description">
-        <small><?php esc_html_e('Hold the Control Key (Command Key on the Mac) in order to select or deselect multiple memberships', 'memberpress'); ?></small>
+        <small><?php esc_html_e('Hold the Control Key (Command Key on the Mac) in order to select or deselect multiple products', 'memberpress'); ?></small>
       </span>
         <?php
     }

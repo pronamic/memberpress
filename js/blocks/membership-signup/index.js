@@ -8,14 +8,15 @@ import Edit from './edit';
 import './editor.scss';
 
 registerBlockType("memberpress/membership-signup", {
+  apiVersion: 3,
   title: __("Registration", "memberpress"),
   icon: "groups", // https://developer.wordpress.org/resource/dashicons/
   category: "memberpress",
   description: __(
-    "Display a signup form for a MemberPress membership.",
+    "Display a signup form for a MemberPress membership product.",
     "memberpress"
   ),
-  keywords: [__("membership signup form", "memberpress")],
+  keywords: [__("membership product signup form", "memberpress")],
   attributes: {
     membership: { type: "string" }
   },

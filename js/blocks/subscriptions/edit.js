@@ -41,7 +41,7 @@ export default function Edit({ attributes, setAttributes }) {
   return (
     <div {...blockProps}>
       <InspectorControls>
-        <PanelBody title="MemberPress Subscriptions" initialOpen={true}>
+        <PanelBody title={__("MemberPress Subscriptions", "memberpress")} initialOpen={true}>
           <SelectControl
             label={ __("Sort by:", "memberpress") }
             value={ order_by }
@@ -83,8 +83,8 @@ export default function Edit({ attributes, setAttributes }) {
           />
 
           <ToggleControl
-            label={ __("Use Membership Access URLs", "memberpress") }
-            help={ __("Makes the Subscription name clickable, pointing to the Membership Access URL you have set in the Membership settings (Advanced tab)", "memberpress") }
+            label={ __("Use Product Access URLs", "memberpress") }
+            help={ __("Makes the Subscription name clickable, pointing to the Product Access URL you have set in the Product settings (Advanced tab)", "memberpress") }
             checked={ use_access_url }
             onChange={() => setAttributes({ use_access_url: !use_access_url })}
           />

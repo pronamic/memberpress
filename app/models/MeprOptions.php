@@ -18,6 +18,15 @@ class MeprOptions
     public $dynamic_attrs;
 
     /**
+     * True when fetch() could not read a usable mepr_options value.
+     * store() must not persist factory defaults in that state. Recomputed by fetch(true);
+     * reset() clears it only after the row is actually gone.
+     *
+     * @var boolean
+     */
+    private static $read_failed = false;
+
+    /**
      * Constructor for the MeprOptions class.
      *
      * @param array $options Optional. The options to initialize with.
@@ -43,6 +52,16 @@ class MeprOptions
 
         if (!isset($mepr_options) or $force) {
             $mepr_options_array = get_option(MEPR_OPTIONS_SLUG);
+            self::$read_failed  = false;
+
+            // The option read was not an array (legacy objects still convert below): a present DB row must not be overwritten.
+            if (
+                !is_array($mepr_options_array)
+                && !($mepr_options_array instanceof MeprOptions)
+                && self::options_row_exists()
+            ) {
+                self::mark_read_failed();
+            }
 
             if (!$mepr_options_array) {
                 $mepr_options = new MeprOptions(); // Just grab the defaults.
@@ -60,6 +79,100 @@ class MeprOptions
         $mepr_options->set_strings(); // Keep strings fresh (not db cached).
         $mepr_options->wpml_custom_fields();  // Need to store as an array for WPML - this converts back to objects :).
         return MeprHooks::apply_filters('mepr_fetch_options', $mepr_options);
+    }
+
+    /**
+     * Mark the current request so store() will not persist factory defaults.
+     *
+     * @return void
+     */
+    private static function mark_read_failed()
+    {
+        self::$read_failed = true;
+        MeprUtils::debug_log('Failed to read mepr_options; default values will not be saved.');
+    }
+
+    /**
+     * The validation error shown when the current request must not persist options.
+     *
+     * @return string
+     */
+    private static function read_failed_error()
+    {
+        return __('MemberPress could not save settings because its stored configuration could not be read. Try again, and if it keeps failing, contact support.', 'memberpress'); // phpcs:ignore Generic.Files.LineLength.TooLong
+    }
+
+    /**
+     * Whether the mepr_options row exists, bypassing the object cache.
+     *
+     * Used only to tell a missing option (fresh install) from a present but unreadable value.
+     * A failed query is treated as present so the row is never overwritten on a database error.
+     *
+     * @return boolean
+     */
+    private static function options_row_exists()
+    {
+        global $wpdb;
+
+        $option_id = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+            $wpdb->prepare(
+                "SELECT option_id FROM {$wpdb->options} WHERE option_name = %s LIMIT 1",
+                MEPR_OPTIONS_SLUG
+            )
+        );
+
+        // $wpdb->flush() clears last_error at the start of each query(); this is this SELECT only.
+        return $option_id !== null || $wpdb->last_error !== '';
+    }
+
+    /**
+     * Whether the cart is turned ON for this site — the runtime status gate (distinct from the
+     * MEPR_CART capability constant).
+     *
+     * @return boolean
+     */
+    public static function cart_enabled()
+    {
+        // Read the standalone flag directly — constructing the singleton here (controller-load
+        // time) would freeze add-on dynamic attrs out of the registry.
+        return (bool) MeprHooks::apply_filters('mepr_cart_enabled', (bool) get_option('mepr-cart-enabled', false));
+    }
+
+    /**
+     * Number of cart orders on this site.
+     *
+     * @return integer
+     */
+    public static function cart_orders_count()
+    {
+        $mepr_db = MeprDb::fetch();
+
+        return $mepr_db->get_count($mepr_db->orders, ['order_type' => MeprOrder::$cart_type_str]);
+    }
+
+    /**
+     * Whether this site has any cart order — used to lock opt-out once orders exist.
+     *
+     * @return boolean
+     */
+    public static function has_cart_orders()
+    {
+        return self::cart_orders_count() > 0;
+    }
+
+    /**
+     * Whether the cart may be turned off: only before any cart order exists.
+     *
+     * Deliberately independent of cart_opt_in_mode. That flag is persisted by every store() call
+     * (see the cart block there), so an unrelated save can freeze it off and misclassify an
+     * existing install as a new one, leaving no way to opt out. Orders are the real constraint:
+     * with none, disabling orphans nothing.
+     *
+     * @return boolean
+     */
+    public static function can_disable_cart()
+    {
+        return !self::has_cart_orders();
     }
 
     /**
@@ -100,6 +213,11 @@ class MeprOptions
     public static function reset()
     {
         delete_option(MEPR_OPTIONS_SLUG);
+
+        // Only drop the guard when it is set and the row is actually gone.
+        if (self::$read_failed && !self::options_row_exists()) {
+            self::$read_failed = false;
+        }
     }
 
     /**
@@ -153,6 +271,30 @@ class MeprOptions
             $this->thankyou_page_id = 0;
         }
 
+        if (!isset($this->cart_page_id)) {
+            $this->cart_page_id = 0;
+        }
+
+        if (!isset($this->shop_page_id)) {
+            $this->shop_page_id = 0;
+        }
+
+        if (!isset($this->cart_checkout_page_id)) {
+            $this->cart_checkout_page_id = 0;
+        }
+
+        // Multi-step checkout settings: read from their own separate option keys.
+        $this->enable_checkout_wizard = (bool) get_option($this->enable_checkout_wizard_str, true);
+        $saved_steps                  = get_option($this->checkout_steps_str, []);
+        $this->checkout_steps         = MeprCheckoutStepsHelper::restore_stripped_keys(
+            is_array($saved_steps) ? $saved_steps : [],
+            $this->custom_fields ?? []
+        );
+
+        // Defaults = upgrading-install state (cart off, opt-in); MeprBootstrap::setup() flips both on a first install.
+        $this->cart_enabled     = (bool) get_option($this->cart_enabled_str, false);
+        $this->cart_opt_in_mode = (bool) get_option($this->cart_opt_in_mode_str, true);
+
         if (!isset($this->coaching_page_id)) {
             $this->coaching_page_id = 0;
         }
@@ -162,8 +304,7 @@ class MeprOptions
         }
 
         if (!isset($this->login_redirect_url)) {
-            $this->populate_rewrite();
-            $this->login_redirect_url = $this->account_page_url();
+            $this->login_redirect_url = '';
         }
 
         if (!isset($this->logout_redirect_url)) {
@@ -301,6 +442,10 @@ class MeprOptions
 
         if (!isset($this->activated_timestamp)) {
             $this->activated_timestamp = time();
+        }
+
+        if (!isset($this->enabled_currencies)) {
+            $this->enabled_currencies = [];
         }
 
         if (!isset($this->currency_code)) {
@@ -626,6 +771,18 @@ class MeprOptions
             $this->design_enable_pricing_template = false;
         }
 
+        if (!isset($this->design_enable_shop_template)) {
+            $this->design_enable_shop_template = 'on'; // Shop ReadyLaunch template is enabled by default.
+        }
+
+        if (!isset($this->design_enable_cart_template)) {
+            $this->design_enable_cart_template = 'on'; // Cart ReadyLaunch template is enabled by default.
+        }
+
+        if (!isset($this->design_enable_cart_checkout_template)) {
+            $this->design_enable_cart_checkout_template = 'on'; // Cart checkout ReadyLaunch template is enabled by default.
+        }
+
         if (!isset($this->design_pricing_title)) {
             $this->design_pricing_title = '';
         }
@@ -649,6 +806,14 @@ class MeprOptions
         if (!isset($this->rl_enable_wp_footer)) {
             $this->rl_enable_wp_footer = 'enabled';
         }
+
+        if (!isset($this->fse_mode_enabled)) {
+            $this->fse_mode_enabled = false;
+        }
+
+        if (!isset($this->fse_cpt_templates)) {
+            $this->fse_cpt_templates = [];
+        }
     }
 
     /**
@@ -661,6 +826,9 @@ class MeprOptions
         $this->account_page_id_str                      = 'mepr-account-page-id';
         $this->login_page_id_str                        = 'mepr-login-page-id';
         $this->thankyou_page_id_str                     = 'mepr-thankyou-page-id';
+        $this->cart_page_id_str                         = 'mepr-cart-page-id';
+        $this->cart_checkout_page_id_str                = 'mepr-cart-checkout-page-id';
+        $this->shop_page_id_str                         = 'mepr-shop-page-id';
         $this->coaching_page_id_str                     = 'mepr-coaching-page-id';
         $this->force_login_page_url_str                 = 'mepr-force-login-page-url';
         $this->login_redirect_url_str                   = 'mepr-login-redirect-url';
@@ -695,6 +863,7 @@ class MeprOptions
         $this->currency_code_str         = 'mepr-currency-code';
         $this->currency_symbol_str       = 'mepr-currency-symbol';
         $this->currency_symbol_after_str = 'mepr-currency-symbol-after';
+        $this->enabled_currencies_str    = 'mepr_options[enabled_currencies]';
         $this->language_code_str         = 'mepr-language-symbol';
         $this->integrations_str          = 'mepr-integrations';
 
@@ -770,10 +939,23 @@ class MeprOptions
         $this->design_enable_pricing_template_str     = 'mepr-design-enable-pricing-template';
         $this->design_pricing_title_str               = 'mepr-design-pricing-title';
         $this->design_pricing_cta_color_str           = 'mepr-design-pricing-cta-color';
-        $this->design_pricing_subheadline_str         = 'mepr-design-pricing-subheadline';
-        $this->rl_enable_coaching_template_str        = 'mepr-rl-enable-coaching-template';
-        $this->design_show_checkout_price_terms_str   = 'mepr-design-show-checkout-price-terms';
-        $this->rl_enable_wp_footer_str                = 'mepr-rl-enable-wp-footer';
+
+        // Multi-step checkout settings.
+        $this->enable_checkout_wizard_str               = 'mepr-enable-checkout-wizard';
+        $this->checkout_steps_str                       = 'mepr-checkout-steps';
+
+        // Cart enablement (own option keys, like enable_checkout_wizard above).
+        $this->cart_enabled_str                         = 'mepr-cart-enabled';
+        $this->cart_opt_in_mode_str                     = 'mepr-cart-opt-in-mode';
+        $this->cart_default_on_str                      = 'mepr-cart-default-on';
+        $this->cart_opted_out_str                       = 'mepr-cart-opted-out';
+        $this->design_pricing_subheadline_str           = 'mepr-design-pricing-subheadline';
+        $this->rl_enable_coaching_template_str          = 'mepr-rl-enable-coaching-template';
+        $this->design_show_checkout_price_terms_str     = 'mepr-design-show-checkout-price-terms';
+        $this->design_enable_shop_template_str          = 'mepr-design-enable-shop-template';
+        $this->design_enable_cart_template_str          = 'mepr-design-enable-cart-template';
+        $this->design_enable_cart_checkout_template_str = 'mepr-design-enable-cart-checkout-template';
+        $this->rl_enable_wp_footer_str                  = 'mepr-rl-enable-wp-footer';
     }
 
     /**
@@ -786,6 +968,14 @@ class MeprOptions
      */
     public function validate($params, $errors = [])
     {
+        $errors = is_array($errors) ? $errors : [];
+
+        // Fail the save early so the settings form never mutates or reports success on an unreadable row.
+        if (self::$read_failed) {
+            $errors[] = self::read_failed_error();
+            return $errors;
+        }
+
         // Validate all of the integrations ...
         if (!empty($params[$this->integrations_str]) and is_array($params[$this->integrations_str])) {
             foreach ($params[$this->integrations_str] as $pmt) {
@@ -889,6 +1079,39 @@ class MeprOptions
             $this->thankyou_page_id = (int)$params[$this->thankyou_page_id_str];
         }
 
+        if (isset($params[$this->cart_page_id_str])) {
+            if (
+                !is_numeric($params[$this->cart_page_id_str]) and
+                preg_match('#^__auto_page:(.*?)$#', $params[$this->cart_page_id_str], $matches)
+            ) {
+                $this->cart_page_id = $_POST[$this->cart_page_id_str] = MeprAppHelper::auto_add_page($matches[1], '<!-- wp:memberpress/cart /-->');
+            } else {
+                $this->cart_page_id = (int)$params[$this->cart_page_id_str];
+            }
+        }
+
+        if (isset($params[$this->shop_page_id_str])) {
+            if (
+                !is_numeric($params[$this->shop_page_id_str]) and
+                preg_match('#^__auto_page:(.*?)$#', $params[$this->shop_page_id_str], $matches)
+            ) {
+                $this->shop_page_id = $_POST[$this->shop_page_id_str] = MeprAppHelper::auto_add_page($matches[1], '<!-- wp:memberpress/shop /-->');
+            } else {
+                $this->shop_page_id = (int)$params[$this->shop_page_id_str];
+            }
+        }
+
+        if (isset($params[$this->cart_checkout_page_id_str])) {
+            if (
+                !is_numeric($params[$this->cart_checkout_page_id_str]) and
+                preg_match('#^__auto_page:(.*?)$#', $params[$this->cart_checkout_page_id_str], $matches)
+            ) {
+                $this->cart_checkout_page_id = $_POST[$this->cart_checkout_page_id_str] = MeprAppHelper::auto_add_page($matches[1], '<!-- wp:shortcode -->[mepr_checkout]<!-- /wp:shortcode -->');
+            } else {
+                $this->cart_checkout_page_id = (int)$params[$this->cart_checkout_page_id_str];
+            }
+        }
+
         if (isset($params[$this->coaching_page_id_str])) {
             if (
                 !is_numeric($params[$this->coaching_page_id_str]) &&
@@ -902,7 +1125,7 @@ class MeprOptions
 
         $this->force_login_page_url = isset($params[$this->force_login_page_url_str]);
 
-        $this->login_redirect_url = (isset($params[$this->login_redirect_url_str]) && !empty($params[$this->login_redirect_url_str])) ? trim(stripslashes($params[$this->login_redirect_url_str])) : $this->account_page_url();
+        $this->login_redirect_url = isset($params[$this->login_redirect_url_str]) ? trim(stripslashes($params[$this->login_redirect_url_str])) : '';
 
         $this->logout_redirect_url = (isset($params[$this->logout_redirect_url_str]) && !empty($params[$this->logout_redirect_url_str])) ? trim(stripslashes($params[$this->logout_redirect_url_str])) : '';
 
@@ -931,13 +1154,22 @@ class MeprOptions
         $this->currency_code         = $currency_code;
         $this->currency_symbol       = stripslashes($params[$this->currency_symbol_str]);
         $this->currency_symbol_after = isset($params[$this->currency_symbol_after_str]);
-        $this->language_code         = stripslashes($params[$this->language_code_str]);
+
+        // Multi-currency: save enabled secondary currencies from checkbox array.
+        if (isset($params['mepr_options']['enabled_currencies']) && is_array($params['mepr_options']['enabled_currencies'])) {
+            $this->enabled_currencies = array_map('sanitize_text_field', $params['mepr_options']['enabled_currencies']);
+        } else {
+            $this->enabled_currencies = [];
+        }
+
+        $this->language_code = stripslashes($params[$this->language_code_str]);
 
         if (isset($params[$this->integrations_str])) {
             foreach ($params[$this->integrations_str] as $intg_key => $intg) {
-                $params[$this->integrations_str][$intg_key]['use_icon']  = isset($params[$this->integrations_str][$intg_key]['use_icon']);
-                $params[$this->integrations_str][$intg_key]['use_label'] = isset($params[$this->integrations_str][$intg_key]['use_label']);
-                $params[$this->integrations_str][$intg_key]['use_desc']  = isset($params[$this->integrations_str][$intg_key]['use_desc']);
+                $params[$this->integrations_str][$intg_key]['use_icon']         = isset($params[$this->integrations_str][$intg_key]['use_icon']);
+                $params[$this->integrations_str][$intg_key]['use_label']        = isset($params[$this->integrations_str][$intg_key]['use_label']);
+                $params[$this->integrations_str][$intg_key]['use_desc']         = isset($params[$this->integrations_str][$intg_key]['use_desc']);
+                $params[$this->integrations_str][$intg_key]['enable_for_cart']  = isset($params[$this->integrations_str][$intg_key]['enable_for_cart']);
 
                 if (isset($intg['gateway'])) {
                     if ($intg['gateway'] === 'MeprStripeGateway') {
@@ -979,7 +1211,8 @@ class MeprOptions
         $this->enable_spc                       = isset($params[$this->enable_spc_str]);
         $this->enable_spc_invoice               = isset($params[$this->enable_spc_invoice_str]);
         $this->enable_math_captcha              = isset($params[$this->enable_math_captcha_str]);
-        $this->coupon_field_enabled             = isset($params[$this->coupon_field_enabled_str]);
+        // The coupon_field_enabled flag is owned by MeprCouponsCtrl::store_options
+        // (mepr_process_options hook), so stripped builds cannot wipe it here.
         $this->require_tos                      = isset($params[$this->require_tos_str]);
         $this->tos_url                          = (isset($params[$this->tos_url_str])) ? trim(stripslashes($params[$this->tos_url_str])) : '';
         $this->tos_title                        = (isset($params[$this->tos_title_str]) && !empty($params[$this->tos_title_str])) ? trim(stripslashes($params[$this->tos_title_str])) : _x('I have read and agree to the Terms of Service', 'ui', 'memberpress');
@@ -1032,30 +1265,45 @@ class MeprOptions
         // We now support address being required -- handle that here.
         $this->address_fields = $this->update_address_fields_required();
         $this->custom_fields  = $this->update_custom_fields($params);
+        $this->wpml_custom_fields(); // Re-convert arrays back to objects after update.
 
-        // Design.
-        $this->design_logo_img                    = absint($params[$this->design_logo_img_str]);
-        $this->design_primary_color               = sanitize_text_field($params[$this->design_primary_color_str]);
-        $this->design_enable_checkout_template    = isset($params[$this->design_enable_checkout_template_str]);
-        $this->design_enable_login_template       = isset($params[$this->design_enable_login_template_str]);
-        $this->design_show_login_welcome_image    = isset($params[$this->design_show_login_welcome_image_str]);
-        $this->design_login_welcome_img           = absint($params[$this->design_login_welcome_img_str]);
-        $this->design_enable_account_template     = isset($params[$this->design_enable_account_template_str]);
-        $this->design_show_account_welcome_image  = isset($params[$this->design_show_account_welcome_image_str]);
-        $this->design_account_welcome_img         = absint($params[$this->design_account_welcome_img_str]);
-        $this->design_enable_courses_template     = isset($params[$this->design_enable_courses_template_str]);
-        $this->design_enable_thankyou_template    = isset($params[$this->design_enable_thankyou_template_str]);
-        $this->design_show_thankyou_welcome_image = isset($params[$this->design_show_thankyou_welcome_image_str]);
-        $this->design_thankyou_hide_invoice       = isset($params[$this->design_thankyou_hide_invoice_str]);
-        $this->design_thankyou_invoice_message    = wp_kses_post(stripslashes($params[$this->design_thankyou_invoice_message_str]));
-        $this->design_thankyou_welcome_img        = absint($params[$this->design_thankyou_welcome_img_str]);
-        $this->design_enable_pricing_template     = isset($params[$this->design_enable_pricing_template_str]);
-        $this->design_pricing_title               = sanitize_text_field($params[$this->design_pricing_title_str]);
-        $this->design_pricing_cta_color           = sanitize_text_field($params[$this->design_pricing_cta_color_str]);
-        $this->design_pricing_subheadline         = wp_kses_post(stripslashes($params[$this->design_pricing_subheadline_str]));
-        $this->rl_enable_coaching_template        = isset($params[$this->rl_enable_coaching_template_str]);
-        $this->design_show_checkout_price_terms   = isset($params[$this->design_show_checkout_price_terms_str]);
-        $this->rl_enable_wp_footer                = sanitize_text_field($params[$this->rl_enable_wp_footer_str]);
+        // Design (ReadyLaunch classic pane). When FSE mode is active the Design tab omits these
+        // fields from the form — skip reads so stored values stay intact (matches options.php).
+        if (! class_exists('MeprFseHelper') || ! MeprFseHelper::is_fse_mode_active()) {
+            $this->design_logo_img                      = absint($params[$this->design_logo_img_str]);
+            // Store a sanitized hex color; the read side already defaults invalid values.
+            $this->design_primary_color                 = sanitize_hex_color($params[$this->design_primary_color_str]) ?: '';
+            $this->design_enable_checkout_template      = isset($params[$this->design_enable_checkout_template_str]);
+            $this->design_enable_login_template         = isset($params[$this->design_enable_login_template_str]);
+            $this->design_show_login_welcome_image      = isset($params[$this->design_show_login_welcome_image_str]);
+            $this->design_login_welcome_img             = absint($params[$this->design_login_welcome_img_str]);
+            $this->design_enable_account_template       = isset($params[$this->design_enable_account_template_str]);
+            $this->design_show_account_welcome_image    = isset($params[$this->design_show_account_welcome_image_str]);
+            $this->design_account_welcome_img           = absint($params[$this->design_account_welcome_img_str]);
+            $this->design_enable_courses_template       = isset($params[$this->design_enable_courses_template_str]);
+            $this->design_enable_thankyou_template      = isset($params[$this->design_enable_thankyou_template_str]);
+            $this->design_show_thankyou_welcome_image   = isset($params[$this->design_show_thankyou_welcome_image_str]);
+            $this->design_thankyou_hide_invoice         = isset($params[$this->design_thankyou_hide_invoice_str]);
+            $this->design_thankyou_invoice_message      = wp_kses_post(stripslashes($params[$this->design_thankyou_invoice_message_str]));
+            $this->design_thankyou_welcome_img          = absint($params[$this->design_thankyou_welcome_img_str]);
+            $this->design_enable_pricing_template       = isset($params[$this->design_enable_pricing_template_str]);
+            $this->design_pricing_title                 = sanitize_text_field($params[$this->design_pricing_title_str]);
+            $this->design_pricing_cta_color             = sanitize_text_field($params[$this->design_pricing_cta_color_str]);
+            $this->design_pricing_subheadline           = wp_kses_post(stripslashes($params[$this->design_pricing_subheadline_str]));
+            $this->rl_enable_coaching_template          = isset($params[$this->rl_enable_coaching_template_str]);
+            $this->design_show_checkout_price_terms     = isset($params[$this->design_show_checkout_price_terms_str]);
+            $this->design_enable_shop_template          = isset($params[$this->design_enable_shop_template_str]);
+            $this->design_enable_cart_template          = isset($params[$this->design_enable_cart_template_str]);
+            $this->design_enable_cart_checkout_template = isset($params[$this->design_enable_cart_checkout_template_str]);
+            $this->rl_enable_wp_footer                  = sanitize_text_field($params[$this->rl_enable_wp_footer_str]);
+        }
+
+        // Multi-step checkout settings (stored as separate options; update in-memory state to reflect POST values).
+        $this->enable_checkout_wizard = isset($params[$this->enable_checkout_wizard_str]);
+        $this->checkout_steps         = MeprCheckoutStepsHelper::sanitize_steps(
+            $params[$this->checkout_steps_str] ?? [],
+            $this->custom_fields
+        );
     }
 
     /**
@@ -1107,15 +1355,13 @@ class MeprOptions
      */
     public function get_custom_field($field_key)
     {
-        $custom_field = null;
-
         foreach ($this->custom_fields as $custom_field) {
             if ($custom_field->field_key === $field_key) {
                 return $custom_field;
             }
         }
 
-        return $custom_field;
+        return null;
     }
 
     /**
@@ -1159,12 +1405,15 @@ class MeprOptions
                 }
                 $used[] = $slug;
 
-                $type            = $params[$this->custom_fields_str][$i]['type'];
-                $default         = isset($params[$this->custom_fields_str][$i]['default']) ? $params[$this->custom_fields_str][$i]['default'] : '';
-                $signup          = (isset($params[$this->custom_fields_str][$i]['signup']) || isset($params[$this->custom_fields_str][$i]['required']));
-                $show_in_account = isset($params[$this->custom_fields_str][$i]['show_in_account']);
-                $required        = isset($params[$this->custom_fields_str][$i]['required']);
-                $dropdown_ops    = [];
+                $type             = $params[$this->custom_fields_str][$i]['type'];
+                $default          = isset($params[$this->custom_fields_str][$i]['default']) ? $params[$this->custom_fields_str][$i]['default'] : '';
+                // Decoupling Required from show_on_signup is a cart feature: with the cart on, record the admin's
+                // actual visibility choice; with the cart off, the legacy bond returns and Required forces signup visibility.
+                $signup           = isset($params[$this->custom_fields_str][$i]['signup'])
+                    || (!MeprOptions::cart_enabled() && isset($params[$this->custom_fields_str][$i]['required']));
+                $show_in_account  = isset($params[$this->custom_fields_str][$i]['show_in_account']);
+                $required         = isset($params[$this->custom_fields_str][$i]['required']);
+                $dropdown_ops     = [];
 
                 if (in_array($type, ['dropdown','multiselect','radios','checkboxes'], true)) {
                     $options = $params[$this->custom_fields_str][$i]['option'];
@@ -1191,14 +1440,14 @@ class MeprOptions
                 if ($name !== '') { // If no name was left let's not save this line
                     // Due to WPML compat - we're no longer storing these as forced (object)'s - see $this->wpml_custom_fields().
                     $fields[] = [
-                        'field_key'       => $slug,
-                        'field_name'      => $name,
-                        'field_type'      => $type,
-                        'default_value'   => $default,
-                        'show_on_signup'  => $signup,
-                        'show_in_account' => $show_in_account,
-                        'required'        => $required,
-                        'options'         => $dropdown_ops,
+                        'field_key'        => $slug,
+                        'field_name'       => $name,
+                        'field_type'       => $type,
+                        'default_value'    => $default,
+                        'show_on_signup'   => $signup,
+                        'show_in_account'  => $show_in_account,
+                        'required'         => $required,
+                        'options'          => $dropdown_ops,
                     ];
                 }
             }
@@ -1229,18 +1478,50 @@ class MeprOptions
     /**
      * Store the options in the database.
      *
+     * After a failed read this is a no-op until the row is repaired and fetch(true)
+     * (or a successful reset()) recomputes the flag.
+     *
      * @param boolean $validate Whether to validate the options before storing.
      *
-     * @return array|void The validation errors or void if successful.
+     * @return array|null|void Validation errors when $validate is true; null when a failed
+     *                         read skipped the write; void after a successful unvalidated write.
      */
     public function store($validate = true)
     {
+        if (self::$read_failed) {
+            return $validate ? [self::read_failed_error()] : null;
+        }
+
+        if ($validate) {
+            check_admin_referer('mepr_update_options', 'mepr_options_nonce');
+        }
+
         $options = (array)$this;
         // Don't want to store any dynamic attributes.
         unset($options['dynamic_attrs']);
 
         // This is where we store our dynamic_attrs.
         $this->store_attrs();
+
+        // Encode the whole blob, not just emails: a utf8mb3 column strips 4-byte characters
+        // after serialize, which corrupts every field in mepr_options (license included).
+        MeprUtils::encode_emoji_recursive($options);
+
+        // Checkout wizard settings are stored as separate options (not in the main blob)
+        // so set_defaults() always reads fresh values via get_option().
+        if (isset($this->enable_checkout_wizard_str)) {
+            update_option($this->enable_checkout_wizard_str, $this->enable_checkout_wizard);
+            update_option($this->checkout_steps_str, $this->checkout_steps);
+        }
+
+        // Cart enablement options (own keys, like the wizard above). Persist as int 0/1, not bool:
+        // get_option() returns its default for a stored boolean false, so a false read via a truthy
+        // default (cart_opt_in_mode) is indistinguishable from "unset" — a fresh install's opt-in=false
+        // would read back true. A stored '0' is a real value and round-trips correctly.
+        if (isset($this->cart_enabled_str)) {
+            update_option($this->cart_enabled_str, (int) $this->cart_enabled);
+            update_option($this->cart_opt_in_mode_str, (int) $this->cart_opt_in_mode);
+        }
 
         if ($validate) {
             $errors = $this->validate($_POST);
@@ -1359,27 +1640,82 @@ class MeprOptions
     }
 
     /**
+     * Get the permalink of a configured page.
+     *
+     * @param mixed $page_id The page ID, as stored.
+     *
+     * @return string The permalink, or an empty string when no page is set or the page has no permalink.
+     */
+    private function page_permalink($page_id): string
+    {
+        if (!$this->is_page_set($page_id)) {
+            return '';
+        }
+
+        return (string) MeprUtils::get_permalink((int) $page_id);
+    }
+
+    /**
+     * Check whether a page ID setting points at a page.
+     *
+     * @param mixed $page_id The page ID, as stored.
+     *
+     * @return boolean True when the setting holds a positive page ID.
+     */
+    private function is_page_set($page_id): bool
+    {
+        return is_numeric($page_id) && (int) $page_id > 0;
+    }
+
+    /**
      * Get the URL of the account page.
+     *
+     * When an account page is set, the `mepr_account_page_permalink` filter receives its permalink,
+     * or the home page URL when the page has no permalink, so an integration can supply the link.
      *
      * @param string $args Optional. Additional query arguments.
      *
-     * @return string The account page URL.
+     * @return string The account page URL with any query arguments, or the bare home page URL when
+     *                neither the account page nor the filter provides one.
      */
     public function account_page_url($args = '')
     {
-        $link = home_url();
+        if (!$this->is_page_set($this->account_page_id)) {
+            return home_url();
+        }
 
-        if (isset($this->account_page_id) && (int)$this->account_page_id > 0) {
-            $link = MeprUtils::get_permalink($this->account_page_id);
+        $permalink = $this->page_permalink($this->account_page_id);
+        $link      = MeprHooks::apply_filters('mepr_account_page_permalink', $permalink ?: home_url());
 
-            $link = MeprHooks::apply_filters('mepr_account_page_permalink', $link);
+        if (empty($link) || ($permalink === '' && $link === home_url())) {
+            return home_url();
+        }
 
-            if (!empty($args)) {
-                $link .= MeprAppCtrl::get_param_delimiter_char($link) . $args;
-            }
+        if (!empty($args)) {
+            $link .= MeprAppCtrl::get_param_delimiter_char($link) . $args;
         }
 
         return $link;
+    }
+
+    /**
+     * Get the URL a member is sent to after login, or away from wp-admin.
+     *
+     * @return string The Login Redirect URL, or the account page URL when none is set (the home page URL when the account page has no permalink).
+     */
+    public function resolved_login_redirect_url(): string
+    {
+        return empty($this->login_redirect_url) ? $this->account_page_url() : $this->login_redirect_url;
+    }
+
+    /**
+     * Check whether the login page chosen in the settings exists.
+     *
+     * @return boolean True when a login page is set and has a permalink.
+     */
+    public function has_login_page(): bool
+    {
+        return $this->page_permalink($this->login_page_id) !== '';
     }
 
     /**
@@ -1387,39 +1723,40 @@ class MeprOptions
      *
      * @param string $args Optional. Additional query arguments.
      *
-     * @return string The login page URL.
+     * @return string The login page URL with any query arguments, or the bare home page URL when the login page has no permalink.
      */
     public function login_page_url($args = '')
     {
-        if (
-            isset($this->login_page_id) and
-            is_numeric($this->login_page_id) and
-            (int)$this->login_page_id > 0
-        ) {
-            $link = MeprUtils::get_permalink($this->login_page_id);
+        $link = $this->page_permalink($this->login_page_id);
 
-            if (!empty($args)) {
-                return $link . MeprAppCtrl::get_param_delimiter_char($link) . $args;
-            } else {
-                return $link;
-            }
+        if ($link === '') {
+            return home_url();
         }
 
-        return home_url(); // Default to the home url.
+        if (!empty($args)) {
+            $link .= MeprAppCtrl::get_param_delimiter_char($link) . $args;
+        }
+
+        return $link;
     }
 
     /**
      * Get the URL of the thank you page.
      *
-     * @param string $args Optional. Additional query arguments.
+     * @param string|array $args Optional. Additional query arguments. A transaction_id adds its view token.
      *
-     * @return string The thank you page URL.
+     * @return string The thank you page URL with any query arguments, or the bare home page URL when the thank you page has no permalink.
      */
     public function thankyou_page_url($args = '')
     {
         $thank_you_page_id = 0;
         $args_array        = wp_parse_args($args);
         $url               = home_url();
+
+        if ((int) ($args_array['transaction_id'] ?? 0) > 0) {
+            $args_array['view_token'] = MeprTransactionsHelper::thankyou_view_token($args_array['transaction_id']);
+            $args                     = $args_array;
+        }
 
         if (isset($args_array['membership_id'])) {
             $product = new MeprProduct($args_array['membership_id']);
@@ -1435,14 +1772,9 @@ class MeprOptions
             $thank_you_page_id = $this->thankyou_page_id;
         }
 
-        if (
-            isset($thank_you_page_id) &&
-            is_numeric($thank_you_page_id) &&
-            (int)$thank_you_page_id > 0
-        ) {
-            $thank_you_page_id = (int)$thank_you_page_id;
-            $link              = MeprUtils::get_permalink($thank_you_page_id);
+        $link = $this->page_permalink($thank_you_page_id);
 
+        if ($link !== '') {
             if (!empty($args)) {
                 if (is_array($args)) {
                     $args = http_build_query($args);
@@ -1457,6 +1789,64 @@ class MeprOptions
     }
 
     /**
+     * Get the URL of the cart page.
+     *
+     * @param string $args Optional. Additional query arguments.
+     *
+     * @return string The cart page URL, or the home page URL when the cart page has no permalink, with any query arguments.
+     */
+    public function cart_page_url($args = '')
+    {
+        $link = $this->page_permalink($this->cart_page_id) ?: home_url();
+
+        if (!empty($args)) {
+            $link = add_query_arg($args, $link);
+        }
+
+        return $link;
+    }
+
+    /**
+     * Get the URL of the shop page.
+     *
+     * @param string $args Optional. Additional query arguments.
+     *
+     * @return string The shop page URL, or the home page URL when the shop page has no permalink, with any query arguments.
+     */
+    public function shop_page_url($args = '')
+    {
+        $link = $this->page_permalink($this->shop_page_id) ?: home_url();
+
+        if (!empty($args)) {
+            $link = add_query_arg($args, $link);
+        }
+
+        return $link;
+    }
+
+    /**
+     * Get the URL of the cart checkout page.
+     *
+     * Returns the permalink of the designated cart checkout WP page when it has one,
+     * otherwise falls back to the cart page URL. The URL is filterable via
+     * `mepr_cart_checkout_page_url`.
+     *
+     * @param string $args Optional. Additional query arguments.
+     *
+     * @return string The checkout page URL.
+     */
+    public function checkout_page_url($args = '')
+    {
+        $link = $this->page_permalink($this->cart_checkout_page_id) ?: $this->cart_page_url();
+
+        if (!empty($args)) {
+            $link = add_query_arg($args, $link);
+        }
+
+        return MeprHooks::apply_filters('mepr_cart_checkout_page_url', $link, $args);
+    }
+
+    /**
      * Get the URL for the forgot password page.
      *
      * @return string The forgot password URL.
@@ -1465,15 +1855,12 @@ class MeprOptions
     {
         $mepr_options = MeprOptions::fetch();
 
-        $login_page_id = (!empty($mepr_options->login_page_id) && $mepr_options->login_page_id > 0) ? $mepr_options->login_page_id : 0;
-
-        if ($login_page_id) {
+        if ($mepr_options->has_login_page()) {
             $login_url           = $mepr_options->login_page_url();
             $login_delim         = MeprAppCtrl::get_param_delimiter_char($login_url);
             $forgot_password_url = "{$login_url}{$login_delim}action=forgot_password";
         } else {
-            $login_url           = home_url('/wp-login.php');
-            $forgot_password_url = home_url('/wp-login.php?action=lostpassword');
+            $forgot_password_url = wp_lostpassword_url();
         }
 
         return $forgot_password_url;

@@ -35,11 +35,7 @@ class MeprAvalaraTaxRateIntegration
     {
         $mepr_options = MeprOptions::fetch();
 
-        if (isset($_POST['mepr_tax_avalara_enabled']) and !empty($_POST['mepr_tax_avalara_enabled'])) {
-            $tax_avalara_enabled = isset($_POST['mepr_tax_avalara_enabled']);
-        } else {
-            $tax_avalara_enabled = get_option('mepr_tax_avalara_enabled');
-        }
+        $tax_avalara_enabled = !empty($_POST['mepr_tax_avalara_enabled']) ? true : get_option('mepr_tax_avalara_enabled'); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- re-displays a value submitted through the nonce-verified options form.
 
         if ($tax_avalara_enabled) {
             MeprView::render('/admin/taxes/avalara_options', get_defined_vars());
@@ -53,6 +49,8 @@ class MeprAvalaraTaxRateIntegration
      */
     public function store_options()
     {
+        check_admin_referer('mepr_update_options', 'mepr_options_nonce');
+
         update_option('mepr_tax_avalara_enabled', isset($_POST['mepr_tax_avalara_enabled']));
     }
 

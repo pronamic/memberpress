@@ -1,0 +1,1181 @@
+/* ==========================================================================
+   MemberPress — Customer Account Orders Tab
+   Order History list styled to Figma (MC Cart design tokens).
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   Orders list table
+   -------------------------------------------------------------------------- */
+
+.mepr-orders-wrap {
+    padding: 0;
+    font-family: var(--mepr-cart-font-family);
+    color: #171717;
+}
+
+/* Shared account-tab section heading (Orders / Payment Methods / peers). */
+.mepr-orders-title,
+.mepr-orders-wrap > h2,
+.mepr-payment-methods-title,
+.mepr-payment-methods-wrap > h2 {
+    margin: 0 0 var(--mepr-cart-space-6);
+    font-family: var(--mepr-cart-font-family);
+    font-size: 1.5rem; /* 24px */
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    line-height: 1.2;
+    color: var(--mepr-cart-color-text);
+}
+
+.mepr-orders-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border-radius: var(--mepr-cart-radius-md) var(--mepr-cart-radius-md) 0 0;
+}
+
+.mepr-orders-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--mepr-cart-font-size-base);
+}
+
+.mepr-orders-table thead th {
+    text-align: left;
+    padding: 15px var(--mepr-cart-space-6);
+    background: var(--mepr-cart-color-surface-subtle);
+    border-bottom: 1px solid var(--mepr-cart-color-border);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    font-size: var(--mepr-cart-font-size-xs);
+    line-height: 1.25;
+    text-transform: uppercase;
+    color: #404040;
+    white-space: nowrap;
+}
+
+.mepr-orders-table thead th:first-child {
+    border-radius: var(--mepr-cart-radius-md) 0 0 0;
+}
+
+.mepr-orders-table thead th:last-child {
+    border-radius: 0 var(--mepr-cart-radius-md) 0 0;
+}
+
+.mepr-orders-table tbody td {
+    padding: 17px var(--mepr-cart-space-6);
+    background: var(--mepr-cart-color-surface);
+    border-bottom: 1px solid var(--mepr-cart-color-border);
+    vertical-align: middle;
+    font-size: var(--mepr-cart-font-size-base);
+    line-height: 1.25;
+    font-weight: var(--mepr-cart-font-weight-regular);
+}
+
+.mepr-orders-table .mepr-orders-td--num {
+    color: #171717;
+    font-family: var(--mepr-cart-font-family);
+}
+
+.mepr-orders-table .mepr-orders-td--date,
+.mepr-orders-table .mepr-orders-td--items,
+.mepr-orders-table .mepr-orders-td--total {
+    color: #525252;
+    font-weight: var(--mepr-cart-font-weight-regular);
+}
+
+.mepr-orders-table .mepr-orders-td--actions {
+    white-space: nowrap;
+}
+
+.mepr-orders-view-link {
+    display: inline-block;
+    padding: 0;
+    background: transparent !important;
+    color: var(--mepr-cart-color-primary) !important;
+    border: 0;
+    border-radius: 0;
+    text-decoration: none !important;
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1.25;
+    transition: color var(--mepr-cart-transition, 0.15s ease);
+}
+
+.mepr-orders-view-link:hover,
+.mepr-orders-view-link:focus {
+    background: transparent !important;
+    color: var(--mepr-cart-color-primary-hover) !important;
+    text-decoration: underline !important;
+}
+
+/* --------------------------------------------------------------------------
+   Empty state
+   -------------------------------------------------------------------------- */
+
+.mepr-orders-empty {
+    padding: 2.5em 0;
+    text-align: center;
+    color: var(--mepr-cart-color-text-muted);
+}
+
+.mepr-orders-empty p {
+    margin-bottom: 1em;
+}
+
+.mepr-orders-empty a {
+    color: var(--mepr-cart-color-primary);
+    text-decoration: none;
+    font-weight: var(--mepr-cart-font-weight-medium);
+}
+
+.mepr-orders-empty a:hover {
+    text-decoration: underline;
+}
+
+/* --------------------------------------------------------------------------
+   Pagination (Figma)
+   -------------------------------------------------------------------------- */
+
+.mepr-orders-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--mepr-cart-space-2);
+    margin-top: var(--mepr-cart-space-6);
+    padding-top: 0;
+    border-top: 0;
+}
+
+.mepr-orders-page-btn {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 36px;
+    height: 36px;
+    padding: 0 var(--mepr-cart-space-3);
+    background: var(--mepr-cart-color-surface);
+    border: 1px solid var(--mepr-cart-color-border);
+    border-radius: var(--mepr-cart-radius-md);
+    color: var(--mepr-cart-neutral-700);
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    line-height: 1.25;
+    text-decoration: none !important;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.mepr-orders-page-btn--nav {
+    min-width: 80px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.mepr-orders-page-btn:hover,
+.mepr-orders-page-btn:focus {
+    background: var(--mepr-cart-color-surface-subtle);
+    color: var(--mepr-cart-neutral-700);
+    text-decoration: none !important;
+}
+
+.mepr-orders-page-btn--current {
+    background: var(--mepr-cart-color-primary);
+    border-color: var(--mepr-cart-color-primary);
+    color: var(--mepr-cart-color-on-primary);
+    cursor: default;
+}
+
+.mepr-orders-page-btn--current:hover,
+.mepr-orders-page-btn--current:focus {
+    background: var(--mepr-cart-color-primary);
+    color: var(--mepr-cart-color-on-primary);
+}
+
+.mepr-orders-page-btn--disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+.mepr-orders-page-ellipsis {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    height: 36px;
+    color: var(--mepr-cart-color-text-muted);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-medium);
+}
+
+/* --------------------------------------------------------------------------
+   Status badges (Figma Order History)
+   -------------------------------------------------------------------------- */
+
+.mepr-orders-wrap .mepr-order-status {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-height: 24px;
+    padding: 0 12px;
+    border-radius: var(--mepr-cart-radius-lg);
+    border: 1px solid transparent;
+    font-size: var(--mepr-cart-font-size-xs);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1.25;
+    text-transform: none;
+    white-space: nowrap;
+}
+
+.mepr-orders-wrap .mepr-order-status-complete {
+    background-color: #f0fdf3;
+    border-color: #bbf7d0;
+    color: #16803d;
+}
+
+.mepr-orders-wrap .mepr-order-status-pending {
+    background-color: #fefce8;
+    border-color: #fef08a;
+    color: #a16207;
+}
+
+.mepr-orders-wrap .mepr-order-status-refunded {
+    background-color: var(--mepr-cart-badge-error-bg);
+    border-color: var(--mepr-cart-badge-error-border);
+    color: var(--mepr-cart-badge-error-text);
+}
+
+.mepr-orders-wrap .mepr-order-status-failed,
+.mepr-orders-wrap .mepr-order-status-cancelled {
+    background-color: var(--mepr-cart-badge-neutral-bg);
+    border-color: var(--mepr-cart-badge-neutral-border);
+    color: var(--mepr-cart-badge-neutral-text);
+}
+
+/* --------------------------------------------------------------------------
+   Order detail
+   -------------------------------------------------------------------------- */
+
+.mepr-order-detail-wrap {
+    padding: 0;
+    font-family: var(--mepr-cart-font-family);
+    color: #171717;
+}
+
+.mepr-order-detail-back {
+    display: inline-block;
+    margin-bottom: var(--mepr-cart-space-3);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-regular);
+    line-height: 1.25;
+    color: var(--mepr-cart-color-primary);
+    text-decoration: none;
+}
+
+.mepr-order-detail-back:hover {
+    color: var(--mepr-cart-color-primary-hover);
+    text-decoration: underline;
+}
+
+.mepr-order-detail-back:focus-visible {
+    outline: none;
+    color: var(--mepr-cart-color-primary-hover);
+    text-decoration: underline;
+    border-radius: var(--mepr-cart-radius-sm);
+    box-shadow: var(--mepr-cart-focus-ring);
+}
+
+.mepr-order-detail-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--mepr-cart-space-3) var(--mepr-cart-space-4);
+    margin-bottom: var(--mepr-cart-space-3);
+    padding-bottom: var(--mepr-cart-space-3);
+    border-bottom: 1px solid var(--mepr-cart-color-border);
+}
+
+.mepr-order-detail-header__main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--mepr-cart-space-3);
+}
+
+.mepr-order-detail-header h1 {
+    margin: 0;
+    font-size: 1.375rem; /* 22px */
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    line-height: 1.25;
+    color: #171717;
+}
+
+.mepr-order-detail-date {
+    color: var(--mepr-cart-color-text-muted);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-regular);
+    line-height: 1.25;
+}
+
+/* Download PDF (pdf-invoice add-on) — Figma outline-primary header action */
+.mepr-order-detail-wrap .mepr-order-detail-download-pdf {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    flex-shrink: 0;
+    height: 28px;
+    padding: 0 var(--mepr-cart-space-3);
+    background: var(--mepr-cart-color-surface);
+    border: 1px solid var(--mepr-cart-color-primary);
+    border-radius: var(--mepr-cart-radius-sm);
+    box-shadow: var(--mepr-cart-shadow-xs);
+    color: var(--mepr-cart-color-primary);
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-sm);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1.25;
+    text-decoration: none !important;
+    white-space: nowrap;
+    transition: background-color var(--mepr-cart-transition),
+        border-color var(--mepr-cart-transition),
+        color var(--mepr-cart-transition),
+        box-shadow var(--mepr-cart-transition);
+}
+
+.mepr-order-detail-wrap .mepr-order-detail-download-pdf:visited {
+    color: var(--mepr-cart-color-primary);
+}
+
+.mepr-order-detail-wrap .mepr-order-detail-download-pdf:hover,
+.mepr-order-detail-wrap .mepr-order-detail-download-pdf:focus {
+    background: var(--mepr-cart-color-primary);
+    border-color: var(--mepr-cart-color-primary);
+    color: var(--mepr-cart-color-on-primary) !important;
+    text-decoration: none !important;
+    outline: 0;
+}
+
+.mepr-order-detail-wrap .mepr-order-detail-download-pdf:focus-visible {
+    box-shadow: var(--mepr-cart-focus-ring);
+}
+
+/* Reuse list badge look inside order detail */
+.mepr-order-detail-wrap .mepr-order-status {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-height: 24px;
+    padding: 0 12px;
+    border-radius: var(--mepr-cart-radius-lg);
+    border: 1px solid transparent;
+    font-size: var(--mepr-cart-font-size-xs);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1.25;
+    text-transform: none;
+    white-space: nowrap;
+}
+
+.mepr-order-detail-wrap .mepr-order-status-complete {
+    background-color: #f0fdf3;
+    border-color: #bbf7d0;
+    color: #16803d;
+}
+
+.mepr-order-detail-wrap .mepr-order-status-pending {
+    background-color: #fefce8;
+    border-color: #fef08a;
+    color: #a16207;
+}
+
+/* A free trial's confirmation row — access granted, nothing charged. */
+.mepr-order-detail-wrap .mepr-order-status-confirmed {
+    background-color: #f0fdf3;
+    border-color: #bbf7d0;
+    color: #16803d;
+}
+
+.mepr-order-detail-wrap .mepr-order-status-refunded {
+    background-color: var(--mepr-cart-badge-error-bg);
+    border-color: var(--mepr-cart-badge-error-border);
+    color: var(--mepr-cart-badge-error-text);
+}
+
+.mepr-order-detail-wrap .mepr-order-status-failed,
+.mepr-order-detail-wrap .mepr-order-status-cancelled {
+    background-color: var(--mepr-cart-badge-neutral-bg);
+    border-color: var(--mepr-cart-badge-neutral-border);
+    color: var(--mepr-cart-badge-neutral-text);
+}
+
+.mepr-order-items-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border-radius: var(--mepr-cart-radius-md) var(--mepr-cart-radius-md) 0 0;
+    margin-bottom: var(--mepr-cart-space-4);
+}
+
+/* Scoped under .mepr-order-detail-wrap to beat .mepr-account-container table rules */
+.mepr-order-detail-wrap .mepr-order-items-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    margin-bottom: 0;
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-regular);
+    line-height: 1.25;
+    color: #171717;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table thead th {
+    box-sizing: border-box;
+    padding: 15px var(--mepr-cart-space-6);
+    background: var(--mepr-cart-color-surface-subtle);
+    border-bottom: 1px solid var(--mepr-cart-color-border);
+    vertical-align: middle;
+    text-align: left;
+    font-family: var(--mepr-cart-font-family);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    font-size: var(--mepr-cart-font-size-xs);
+    line-height: 1.25;
+    text-transform: uppercase;
+    letter-spacing: 0;
+    color: #404040;
+    white-space: nowrap;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table thead th:first-child {
+    border-radius: var(--mepr-cart-radius-md) 0 0 0;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table thead th:last-child {
+    border-radius: 0 var(--mepr-cart-radius-md) 0 0;
+}
+
+/* Figma column widths (1160px frame); product takes remaining space */
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-col-qty {
+    width: 8%;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-col-price {
+    width: 11%;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-col-status {
+    width: 14%;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-col-tax {
+    width: 10%;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-col-total {
+    width: 12%;
+    text-align: right;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table tbody td {
+    box-sizing: border-box;
+    /* ~68px rows: (68 − 24px status badge) / 2 = 22px vertical; 24px horizontal */
+    padding: 22px var(--mepr-cart-space-6);
+    background: var(--mepr-cart-color-surface);
+    border-bottom: 1px solid var(--mepr-cart-color-border);
+    vertical-align: middle;
+    text-align: left;
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-regular);
+    line-height: 1.25;
+    color: #525252;
+}
+
+/*
+ * Product cell — Figma Table/Row 68px:
+ * - Simple (title only): title at ~25px → 25px top/bottom
+ * - Cancel/scheduled: title at ~8px, 28px btn at ~33px → 8px top / 7px bottom
+ */
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-name {
+    vertical-align: top;
+    padding-top: 25px;
+    padding-bottom: 25px;
+    color: #171717;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-name:has(.mepr-cancel-sub-btn),
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-name:has(.mepr-cancel-sub-scheduled) {
+    padding-top: var(--mepr-cart-space-2); /* 8px */
+    padding-bottom: 7px;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-title {
+    margin: 0;
+    font-family: var(--mepr-cart-font-family);
+    font-weight: var(--mepr-cart-font-weight-regular);
+    font-size: var(--mepr-cart-font-size-base);
+    line-height: 1.25;
+    color: #171717;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-byline {
+    margin-top: 2px;
+    color: var(--mepr-cart-color-text-muted);
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-byline small {
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-xs);
+    font-weight: var(--mepr-cart-font-weight-regular);
+    line-height: 1.25;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-qty,
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-price {
+    white-space: nowrap;
+    text-align: left;
+    color: #525252;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-tax {
+    text-align: left;
+    color: #525252;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-tax .description {
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-xs);
+    font-weight: var(--mepr-cart-font-weight-regular);
+    line-height: 1.25;
+    color: var(--mepr-cart-color-text-muted);
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-status {
+    text-align: left;
+    vertical-align: middle;
+}
+
+.mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-total {
+    white-space: nowrap;
+    text-align: right;
+    color: #525252;
+}
+
+/* --------------------------------------------------------------------------
+   Order totals
+   -------------------------------------------------------------------------- */
+
+/* Full table width; value track mirrors .mepr-order-col-total (12%) + cell padding. */
+.mepr-order-totals {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    margin-top: 0;
+    margin-bottom: var(--mepr-cart-space-6);
+}
+
+.mepr-order-totals-inner {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+}
+
+.mepr-order-totals-row {
+    display: grid;
+    grid-template-columns: 1fr 12%;
+    align-items: center;
+    gap: 0;
+    padding: 0 0 var(--mepr-cart-space-3);
+    font-size: var(--mepr-cart-font-size-base);
+    line-height: 1.25;
+    border-bottom: 0;
+    color: #525252;
+}
+
+.mepr-order-totals-row > span:first-child {
+    justify-self: end;
+    padding-right: var(--mepr-cart-space-6);
+    color: var(--mepr-cart-color-text-muted);
+    font-weight: var(--mepr-cart-font-weight-regular);
+    text-align: right;
+    white-space: nowrap;
+}
+
+.mepr-order-totals-row--muted {
+    color: var(--mepr-cart-color-text-muted);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-regular);
+}
+
+/* Scoped under .mepr-order-detail-wrap so both spans beat
+   `.mepr-order-totals-row > span:first-child` (muted / regular). */
+.mepr-order-detail-wrap .mepr-order-totals-row--total {
+    margin-top: var(--mepr-cart-space-1);
+    padding-top: var(--mepr-cart-space-3);
+    border-top: 1px solid var(--mepr-cart-color-border);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    color: #171717;
+}
+
+.mepr-order-detail-wrap .mepr-order-totals-row--total > span:first-child,
+.mepr-order-detail-wrap .mepr-order-totals-row--total > span:last-child {
+    color: #171717;
+    font-weight: var(--mepr-cart-font-weight-semibold);
+}
+
+.mepr-order-totals-row > span:last-child {
+    box-sizing: border-box;
+    padding-left: 0;
+    padding-right: var(--mepr-cart-space-6);
+    text-align: right;
+    white-space: nowrap;
+}
+
+/* --------------------------------------------------------------------------
+   Subscription cancel button (Figma outline-danger)
+   Scoped under .mepr-order-detail-wrap to beat .mepr-account-container button.
+   -------------------------------------------------------------------------- */
+
+.mepr-order-detail-wrap .mepr-cancel-sub-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    /* 8px title offset + ~17px line → btn starts at ~33px inside 68px row */
+    margin-top: var(--mepr-cart-space-2);
+    margin-bottom: 0;
+    height: 28px;
+    padding: 0 var(--mepr-cart-space-3);
+    background: var(--mepr-cart-color-surface);
+    border: 1px solid var(--mepr-cart-color-error);
+    color: var(--mepr-cart-color-error);
+    border-radius: var(--mepr-cart-radius-sm);
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-sm);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1.25;
+    cursor: pointer;
+    transition: background-color var(--mepr-cart-transition),
+        border-color var(--mepr-cart-transition),
+        color var(--mepr-cart-transition);
+}
+
+.mepr-order-detail-wrap .mepr-cancel-sub-btn:hover {
+    background: var(--mepr-cart-color-error);
+    border-color: var(--mepr-cart-color-error);
+    color: var(--mepr-cart-color-on-primary);
+}
+
+.mepr-order-detail-wrap .mepr-cancel-sub-btn:focus-visible {
+    outline: none;
+    background: var(--mepr-cart-color-error);
+    border-color: var(--mepr-cart-color-error);
+    color: var(--mepr-cart-color-on-primary);
+    box-shadow: var(--mepr-cart-focus-ring);
+}
+
+.mepr-cancel-sub-form {
+    margin-top: var(--mepr-cart-space-3);
+    padding: var(--mepr-cart-space-4);
+    background: var(--mepr-cart-badge-error-bg);
+    border: 1px solid var(--mepr-cart-badge-error-border);
+    border-radius: var(--mepr-cart-radius-md);
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-base);
+}
+
+.mepr-cancel-sub-form label {
+    display: block;
+    margin-bottom: var(--mepr-cart-space-2);
+    color: var(--mepr-cart-color-text-secondary);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+}
+
+.mepr-cancel-sub-form select,
+.mepr-cancel-sub-form textarea {
+    width: 100%;
+    box-sizing: border-box;
+    margin-bottom: var(--mepr-cart-space-3);
+    padding: var(--mepr-cart-space-2) var(--mepr-cart-space-3);
+    background: var(--mepr-cart-color-surface);
+    border: 1px solid var(--mepr-cart-color-border);
+    border-radius: var(--mepr-cart-radius-md);
+    color: var(--mepr-cart-color-text);
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-base);
+}
+
+.mepr-cancel-sub-form select:focus,
+.mepr-cancel-sub-form textarea:focus {
+    outline: none;
+    border-color: var(--mepr-cart-color-primary);
+    box-shadow: var(--mepr-cart-focus-ring);
+}
+
+.mepr-cancel-sub-form textarea {
+    resize: vertical;
+    min-height: 80px;
+}
+
+.mepr-cancel-sub-access-msg {
+    margin-bottom: var(--mepr-cart-space-3);
+    color: var(--mepr-cart-color-text-muted);
+    font-style: italic;
+}
+
+.mepr-cancel-sub-actions {
+    display: flex;
+    gap: var(--mepr-cart-space-2);
+    flex-wrap: wrap;
+}
+
+/* Scoped under .mepr-order-detail-wrap to beat .mepr-account-container button. */
+.mepr-order-detail-wrap .mepr-cancel-sub-confirm-btn {
+    padding: var(--mepr-cart-space-2) var(--mepr-cart-space-3);
+    background: var(--mepr-cart-color-error);
+    border: none;
+    border-radius: var(--mepr-cart-radius-md);
+    color: var(--mepr-cart-color-on-primary);
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    cursor: pointer;
+    transition: background-color var(--mepr-cart-transition);
+}
+
+.mepr-order-detail-wrap .mepr-cancel-sub-confirm-btn:hover {
+    background: var(--mepr-cart-color-error-hover);
+}
+
+.mepr-order-detail-wrap .mepr-cancel-sub-confirm-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--mepr-cart-focus-ring);
+}
+
+.mepr-order-detail-wrap .mepr-cancel-sub-keep-btn {
+    padding: var(--mepr-cart-space-2) var(--mepr-cart-space-3);
+    background: var(--mepr-cart-color-surface);
+    border: 1px solid var(--mepr-cart-color-border);
+    border-radius: var(--mepr-cart-radius-md);
+    color: var(--mepr-cart-color-text-secondary);
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-base);
+    cursor: pointer;
+    transition: background-color var(--mepr-cart-transition);
+}
+
+.mepr-order-detail-wrap .mepr-cancel-sub-keep-btn:hover {
+    background: var(--mepr-cart-color-surface-hover);
+}
+
+.mepr-order-detail-wrap .mepr-cancel-sub-keep-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--mepr-cart-focus-ring);
+}
+
+.mepr-cancel-sub-scheduled {
+    display: inline-block;
+    margin-top: var(--mepr-cart-space-2);
+    padding: var(--mepr-cart-space-1) var(--mepr-cart-space-2);
+    background: var(--mepr-cart-color-warning-bg);
+    border: 1px solid var(--mepr-cart-color-warning-border);
+    border-radius: var(--mepr-cart-radius-sm);
+    color: var(--mepr-cart-color-warning-text);
+    font-size: var(--mepr-cart-font-size-xs);
+    font-weight: var(--mepr-cart-font-weight-medium);
+}
+
+/* --------------------------------------------------------------------------
+   Payment Methods tab
+   -------------------------------------------------------------------------- */
+
+.mepr-payment-methods-wrap {
+    padding: 0;
+    font-family: var(--mepr-cart-font-family);
+    color: var(--mepr-cart-color-text);
+}
+
+/* Heading size/spacing: shared rule with .mepr-orders-title above. */
+
+.mepr-pm-table .mepr-pm-brand {
+    font-weight: var(--mepr-cart-font-weight-medium);
+    color: var(--mepr-cart-color-text);
+}
+
+/* Row pending delete confirm — soft primary wash only (no border accent). */
+.mepr-pm-table .mepr-pm-row--pending-delete td {
+    background: var(--mepr-cart-color-primary-soft);
+}
+
+.mepr-pm-default-badge {
+    display: inline-block;
+    padding: var(--mepr-cart-space-1) var(--mepr-cart-space-2);
+    background-color: var(--mepr-cart-badge-success-bg);
+    border: 1px solid var(--mepr-cart-badge-success-border);
+    color: var(--mepr-cart-badge-success-text);
+    border-radius: var(--mepr-cart-radius-sm);
+    font-size: var(--mepr-cart-font-size-xs);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    white-space: nowrap;
+}
+
+.mepr-pm-actions {
+    display: flex;
+    gap: var(--mepr-cart-space-2);
+    justify-content: flex-end;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+/*
+ * Set Default — secondary outline (matches delete sizing; not danger).
+ * Scoped under .mepr-payment-methods-wrap; !important beats .mepr-orders-view-link.
+ */
+.mepr-payment-methods-wrap .mepr-pm-set-default-btn {
+    display: inline-block;
+    padding: var(--mepr-cart-space-1) var(--mepr-cart-space-3);
+    background: var(--mepr-cart-color-surface) !important;
+    color: var(--mepr-cart-color-text-secondary) !important;
+    border: 1px solid var(--mepr-cart-color-border);
+    border-radius: var(--mepr-cart-radius-md);
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-sm);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1.25;
+    text-decoration: none !important;
+    cursor: pointer;
+    transition: background-color var(--mepr-cart-transition),
+        border-color var(--mepr-cart-transition),
+        color var(--mepr-cart-transition),
+        box-shadow var(--mepr-cart-transition);
+}
+
+.mepr-payment-methods-wrap .mepr-pm-set-default-btn:hover,
+.mepr-payment-methods-wrap .mepr-pm-set-default-btn:focus {
+    background: var(--mepr-cart-color-surface-hover) !important;
+    color: var(--mepr-cart-color-text-secondary) !important;
+    text-decoration: none !important;
+    outline: none;
+}
+
+.mepr-payment-methods-wrap .mepr-pm-set-default-btn:focus-visible {
+    box-shadow: var(--mepr-cart-focus-ring);
+}
+
+/* Scoped under .mepr-payment-methods-wrap to beat .mepr-account-container button. */
+.mepr-payment-methods-wrap .mepr-pm-delete-btn {
+    display: inline-block;
+    padding: var(--mepr-cart-space-1) var(--mepr-cart-space-3);
+    background: transparent;
+    color: var(--mepr-cart-color-danger);
+    border: 1px solid var(--mepr-cart-color-danger);
+    border-radius: var(--mepr-cart-radius-md);
+    font-family: var(--mepr-cart-font-family);
+    font-size: var(--mepr-cart-font-size-sm);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1.25;
+    cursor: pointer;
+    transition: background-color var(--mepr-cart-transition),
+        color var(--mepr-cart-transition);
+}
+
+.mepr-payment-methods-wrap .mepr-pm-delete-btn:hover,
+.mepr-payment-methods-wrap .mepr-pm-delete-btn:focus {
+    background: var(--mepr-cart-color-danger);
+    color: var(--mepr-cart-color-on-primary);
+}
+
+.mepr-payment-methods-wrap .mepr-pm-delete-btn:disabled,
+.mepr-payment-methods-wrap .mepr-pm-set-default-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.mepr-pm-notice {
+    padding: var(--mepr-cart-space-3) var(--mepr-cart-space-4);
+    border-radius: var(--mepr-cart-radius-md);
+    font-size: var(--mepr-cart-font-size-base);
+    margin-bottom: var(--mepr-cart-space-4);
+}
+
+.mepr-pm-notice--error {
+    background-color: var(--mepr-cart-badge-error-bg);
+    border: 1px solid var(--mepr-cart-badge-error-border);
+    color: var(--mepr-cart-badge-error-text);
+}
+
+.mepr-pm-notice--success {
+    background-color: var(--mepr-cart-badge-success-bg);
+    border: 1px solid var(--mepr-cart-badge-success-border);
+    color: var(--mepr-cart-badge-success-text);
+}
+
+/*
+ * Delete confirm modal — appended to body (peer: shop / admin order modals),
+ * so it sits outside .mepr-account-container and DS button styles apply as-is.
+ * Position only for the close chip; look comes from .mepr-ds-modal__close.
+ */
+#mepr-pm-delete-modal .mepr-ds-modal {
+    position: relative;
+}
+
+#mepr-pm-delete-modal .mepr-ds-modal__close {
+    position: absolute;
+    top: var(--mepr-cart-space-4);
+    right: var(--mepr-cart-space-4);
+    z-index: 1;
+}
+
+#mepr-pm-delete-modal .mepr-ds-modal__header {
+    padding-right: calc(var(--mepr-cart-space-6) + 40px); /* clear 32px close chip */
+}
+
+#mepr-pm-delete-modal .mepr-pm-delete-modal__message {
+    margin: 0;
+    font-size: var(--mepr-cart-font-size-base);
+    line-height: var(--mepr-cart-line-height);
+    color: var(--mepr-cart-color-text-secondary);
+}
+
+/* --------------------------------------------------------------------------
+   Billing address section
+   -------------------------------------------------------------------------- */
+
+.mepr-order-billing {
+    margin-top: var(--mepr-cart-space-6);
+    padding-top: var(--mepr-cart-space-5);
+    border-top: 1px solid var(--mepr-cart-color-border);
+    font-size: var(--mepr-cart-font-size-base);
+}
+
+.mepr-order-billing h2 {
+    font-size: 1rem; /* 16px */
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    line-height: 1.2;
+    margin: 0 0 var(--mepr-cart-space-2);
+    color: #171717;
+}
+
+.mepr-order-billing address {
+    font-style: normal;
+    color: #525252;
+    line-height: 1.55;
+    font-weight: var(--mepr-cart-font-weight-regular);
+}
+
+/* Order notes (Figma Order Details) */
+.mepr-order-notes {
+    margin-top: var(--mepr-cart-space-6);
+    padding-top: var(--mepr-cart-space-5);
+    border-top: 1px solid var(--mepr-cart-color-border);
+}
+
+.mepr-order-notes h2 {
+    margin: 0 0 var(--mepr-cart-space-4);
+    font-size: var(--mepr-cart-font-size-lg);
+    font-weight: var(--mepr-cart-font-weight-semibold);
+    line-height: 1.222; /* 22px / 18px */
+    color: #171717;
+}
+
+/* Beat .mepr-account-container ul { margin-left: 3em } from account.css */
+.mepr-order-detail-wrap .mepr-order-notes-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.mepr-order-note {
+    position: relative;
+    box-sizing: border-box;
+    min-height: 76px;
+    padding: 14px var(--mepr-cart-space-4);
+    background: #f9f9f9;
+    border: 1px solid var(--mepr-cart-color-border);
+    border-radius: var(--mepr-cart-radius-sm);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: var(--mepr-cart-space-1);
+}
+
+.mepr-order-note::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 4px;
+    background-color: var(--mepr-cart-color-primary);
+    border-radius: 2px;
+}
+
+.mepr-order-note-date {
+    font-size: var(--mepr-cart-font-size-xs);
+    font-weight: var(--mepr-cart-font-weight-medium);
+    line-height: 1.25;
+    color: var(--mepr-cart-color-text-muted);
+}
+
+.mepr-order-note-message {
+    margin: 0;
+    font-size: var(--mepr-cart-font-size-base);
+    font-weight: var(--mepr-cart-font-weight-regular);
+    line-height: 1.25;
+    color: #171717;
+}
+
+/* --------------------------------------------------------------------------
+   Responsive — stack on mobile
+   -------------------------------------------------------------------------- */
+
+@media screen and (max-width: 600px) {
+
+    .mepr-orders-table-wrap {
+        border-radius: 0;
+    }
+
+    .mepr-orders-table thead {
+        display: none;
+    }
+
+    .mepr-orders-table tbody tr {
+        display: block;
+        margin-bottom: var(--mepr-cart-space-4);
+        border: 1px solid var(--mepr-cart-color-border);
+        border-radius: var(--mepr-cart-radius-md);
+        padding: var(--mepr-cart-space-2);
+        background: var(--mepr-cart-color-surface);
+    }
+
+    .mepr-pm-table tbody tr.mepr-pm-row--pending-delete {
+        background: var(--mepr-cart-color-primary-soft);
+    }
+
+    .mepr-orders-table tbody td {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: var(--mepr-cart-space-2) var(--mepr-cart-space-3);
+        border-bottom: 1px solid var(--mepr-cart-color-border-subtle);
+        font-size: var(--mepr-cart-font-size-base);
+    }
+
+    .mepr-orders-table tbody td::before {
+        content: attr(data-label);
+        font-weight: var(--mepr-cart-font-weight-semibold);
+        color: #404040;
+        flex-shrink: 0;
+        margin-right: 1em;
+        text-transform: uppercase;
+        font-size: var(--mepr-cart-font-size-xs);
+    }
+
+    .mepr-orders-table tbody td:last-child {
+        border-bottom: none;
+    }
+
+    .mepr-orders-pagination {
+        justify-content: center;
+    }
+
+    .mepr-order-detail-header {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    .mepr-order-detail-header__main {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: var(--mepr-cart-space-2);
+    }
+
+    .mepr-order-detail-wrap .mepr-order-items-table thead {
+        display: none;
+    }
+
+    .mepr-order-detail-wrap .mepr-order-items-table tbody tr {
+        display: block;
+        margin-bottom: var(--mepr-cart-space-3);
+        border: 1px solid var(--mepr-cart-color-border);
+        border-radius: var(--mepr-cart-radius-md);
+        padding: var(--mepr-cart-space-3);
+        background: var(--mepr-cart-color-surface);
+    }
+
+    .mepr-order-detail-wrap .mepr-order-items-table tbody td {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        padding: var(--mepr-cart-space-2) 0;
+        border-bottom: 1px solid var(--mepr-cart-color-border-subtle);
+        font-family: var(--mepr-cart-font-family);
+        font-size: var(--mepr-cart-font-size-base);
+        font-weight: var(--mepr-cart-font-weight-regular);
+        text-align: right;
+    }
+
+    .mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-name {
+        padding-top: var(--mepr-cart-space-2);
+        padding-bottom: var(--mepr-cart-space-2);
+    }
+
+    .mepr-order-detail-wrap .mepr-order-items-table tbody td:last-child {
+        border-bottom: none;
+    }
+
+    .mepr-order-detail-wrap .mepr-order-items-table tbody td::before {
+        content: attr(data-label);
+        font-family: var(--mepr-cart-font-family);
+        font-weight: var(--mepr-cart-font-weight-semibold);
+        color: #404040;
+        flex-shrink: 0;
+        margin-right: 1em;
+        text-transform: uppercase;
+        font-size: var(--mepr-cart-font-size-xs);
+        text-align: left;
+    }
+
+    .mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-qty,
+    .mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-price,
+    .mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-tax,
+    .mepr-order-detail-wrap .mepr-order-items-table .mepr-order-item-total {
+        text-align: right;
+    }
+
+    .mepr-order-totals {
+        align-items: stretch;
+    }
+
+    .mepr-order-totals-inner {
+        width: 100%;
+        min-width: 0;
+        max-width: none;
+    }
+
+    /* Compact label↔value rows; no TOTAL-column track on stacked layout. */
+    .mepr-order-totals-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: var(--mepr-cart-space-6);
+    }
+
+    .mepr-order-totals-row > span:first-child {
+        justify-self: unset;
+        padding-right: 0;
+        text-align: left;
+    }
+
+    .mepr-order-totals-row > span:last-child {
+        padding-right: 0;
+    }
+}

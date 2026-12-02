@@ -6,7 +6,7 @@
   <?php if (!empty($welcome_message)) : ?>
     <div id="mepr-account-welcome-message">
         <?php
-        echo MeprAppHelper::wp_kses(MeprHooks::apply_filters('mepr_account_welcome_message', $welcome_message, $mepr_current_user)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo wp_kses(MeprHooks::apply_filters('mepr_account_welcome_message', $welcome_message, $mepr_current_user), MeprAppHelper::kses_allowed_tags());
         ?>
     </div>
   <?php endif; ?>

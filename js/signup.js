@@ -1,5 +1,28 @@
 (function($) {
   $(document).ready(function() {
+    // Keep the checkout nonces current after the server signs a new user in.
+    const applyNonceHeaders = function(getHeader) {
+      const nonce = getHeader('X-Mepr-Checkout-Nonce');
+      const couponNonce = getHeader('X-Mepr-Coupon-Nonce');
+
+      if(nonce) {
+        $('input[name="mepr_checkout_nonce"]').val(nonce);
+      }
+
+      if(couponNonce) {
+        MeprSignup.coupon_nonce = couponNonce;
+      }
+    };
+
+    $(document).ajaxComplete(function(event, xhr) {
+      applyNonceHeaders(function(name) { return xhr.getResponseHeader(name); });
+    });
+
+    // Gateways that submit with fetch() pass the response headers here.
+    $(document).on('meprNonceHeaders', function(event, headers) {
+      applyNonceHeaders(function(name) { return headers.get(name); });
+    });
+
     // Handle form labels
     const $placeholderInputs = $('.mp-form-row .mepr-form-input');
 
@@ -39,72 +62,110 @@
       $(this).data('default-price-string', $(this).text());
     });
 
-    let updateCheckoutStateTimeout,
-        lastRequestData,
-        updatingCheckoutState = false,
-        updateCheckoutStateAgain = false,
-        updateCheckoutState = function ($form) {
-          clearTimeout(updateCheckoutStateTimeout);
+    // All checkout-state bookkeeping is stored per form (as form data), so
+    // multiple signup forms on the same page update and settle independently.
+    // Key flags: `meprCheckoutStateUpdating` blocks submission until the state is
+    // reconciled, `meprUpdateCheckoutStatePending` marks that a newer update is
+    // scheduled but has not run yet, and `meprUpdatingCheckoutState` guards a
+    // single in-flight request.
+    const updateCheckoutState = function ($form) {
+      clearTimeout($form.data('meprUpdateCheckoutStateTimeout'));
 
-          updateCheckoutStateTimeout = setTimeout(function () {
-            debouncedUpdateCheckoutState($form);
-          }, 50);
-        },
-        getRequestData = function ($form) {
-          let payment_methods = [];
+      // Block form submission until the checkout state is reconciled, and record
+      // that a newer update is scheduled so an earlier request's completion does
+      // not settle (and release a queued submit) before this update has run.
+      $form.data('meprCheckoutStateUpdating', true);
+      $form.data('meprUpdateCheckoutStatePending', true);
 
-          $form.find('input[name="mepr_payment_method"]').each(function () {
-            payment_methods.push($(this).val());
-          });
+      $form.data('meprUpdateCheckoutStateTimeout', setTimeout(function () {
+        debouncedUpdateCheckoutState($form);
+      }, 50));
+    };
 
-          const data = {
-            action: 'mepr_get_checkout_state',
-            mepr_product_id: $form.find('input[name="mepr_product_id"]').val(),
-            'mepr-address-one': $form.find('input[name="mepr-address-one"]').val(),
-            'mepr-address-two': $form.find('input[name="mepr-address-two"]').val(),
-            'mepr-address-city': $form.find('input[name="mepr-address-city"]').val(),
-            'mepr-address-state': $form.find('select[name="mepr-address-state"]').is(':visible') ? $form.find('select[name="mepr-address-state"]').val() : $form.find('input[name="mepr-address-state"]').val(),
-            'mepr-address-country': $form.find('select[name="mepr-address-country"]').val(),
-            'mepr-address-zip': $form.find('input[name="mepr-address-zip"]').val(),
-            mepr_vat_number: $form.find('input[name="mepr_vat_number"]').val(),
-            mepr_vat_customer_type: $form.find('input[name="mepr_vat_customer_type"]:checked').val(),
-            mepr_coupon_code: $form.find('input[name="mepr_coupon_code"]').val(),
-            mepr_coupon_nonce: MeprSignup.coupon_nonce,
-            mepr_is_product_page: (typeof MeprProTemplateSignup !== 'undefined' && MeprProTemplateSignup.is_product_page) || MeprSignup.is_product_page,
-            mpca_corporate_account_id: $form.find('input[name="mpca_corporate_account_id"]').val(),
-            mpgft_gift_checkbox: $form.find('input[name="mpgft-signup-gift-checkbox"]').is(':checked'),
-            mepr_payment_methods: payment_methods
-          };
+    const settleCheckoutStateUpdate = function ($form) {
+      // The completed request has finished its retry lifecycle, so clear the
+      // retry flag even when a newer update is still pending: the next scheduled
+      // update gets its own retry budget.
+      $form.removeData('meprUpdateCheckoutStateRetried');
 
-          if (!data.mpgft_gift_checkbox) {
-            let order_bumps = [];
+      // A newer update is still scheduled; keep the submission blocked until it runs
+      // so the form settles against the latest checkout state, not an earlier one.
+      if ($form.data('meprUpdateCheckoutStatePending')) {
+        return;
+      }
 
-            $form.find('input[name="mepr_order_bumps[]"]:checked').each(function () {
-              order_bumps.push($(this).val());
-            });
+      $form.removeData('meprCheckoutStateUpdating');
 
-            data.mepr_order_bumps = order_bumps;
-          }
+      if ($form.data('meprSubmitWhenUpdated')) {
+        $form.removeData('meprSubmitWhenUpdated');
 
-          $form.trigger('meprCheckoutStateRequestData', [data]);
+        // A disabled button would swallow the triggered click.
+        $form.find('.mepr-submit').prop('disabled', false).trigger('click');
+      }
+    };
 
-          return data;
-        };
+    const getRequestData = function ($form) {
+      let payment_methods = [];
+
+      $form.find('input[name="mepr_payment_method"]').each(function () {
+        payment_methods.push($(this).val());
+      });
+
+      const data = {
+        action: 'mepr_get_checkout_state',
+        mepr_product_id: $form.find('input[name="mepr_product_id"]').val(),
+        'mepr-address-one': $form.find('input[name="mepr-address-one"]').val(),
+        'mepr-address-two': $form.find('input[name="mepr-address-two"]').val(),
+        'mepr-address-city': $form.find('input[name="mepr-address-city"]').val(),
+        'mepr-address-state': $form.find('select[name="mepr-address-state"]').is(':visible') ? $form.find('select[name="mepr-address-state"]').val() : $form.find('input[name="mepr-address-state"]').val(),
+        'mepr-address-country': $form.find('select[name="mepr-address-country"]').val(),
+        'mepr-address-zip': $form.find('input[name="mepr-address-zip"]').val(),
+        mepr_vat_number: $form.find('input[name="mepr_vat_number"]').val(),
+        mepr_vat_customer_type: $form.find('input[name="mepr_vat_customer_type"]:checked').val(),
+        mepr_coupon_code: $form.find('input[name="mepr_coupon_code"]').val(),
+        mepr_coupon_nonce: MeprSignup.coupon_nonce,
+        mepr_is_product_page: (typeof MeprProTemplateSignup !== 'undefined' && MeprProTemplateSignup.is_product_page) || MeprSignup.is_product_page,
+        mpca_corporate_account_id: $form.find('input[name="mpca_corporate_account_id"]').val(),
+        mpgft_gift_checkbox: $form.find('input[name="mpgft-signup-gift-checkbox"]').is(':checked'),
+        mepr_payment_methods: payment_methods
+      };
+
+      if (!data.mpgft_gift_checkbox) {
+        let order_bumps = [];
+
+        $form.find('input[name="mepr_order_bumps[]"]:checked').each(function () {
+          order_bumps.push($(this).val());
+        });
+
+        data.mepr_order_bumps = order_bumps;
+      }
+
+      $form.trigger('meprCheckoutStateRequestData', [data]);
+
+      return data;
+    };
 
     const debouncedUpdateCheckoutState = function ($form) {
-      if (updatingCheckoutState) {
-        updateCheckoutStateAgain = true;
+      // The scheduled update is now running, so it is no longer pending.
+      $form.removeData('meprUpdateCheckoutStatePending');
+
+      // A request is already in flight. Defer via the "Again" flag; when that
+      // request completes it re-runs updateCheckoutState, which re-asserts the
+      // pending marker, so the submit lock is never dropped in the meantime.
+      if ($form.data('meprUpdatingCheckoutState')) {
+        $form.data('meprUpdateCheckoutStateAgain', true);
         return;
       }
 
       const data = getRequestData($form);
 
-      if (JSON.stringify(data) === JSON.stringify(lastRequestData)) {
+      if (JSON.stringify(data) === JSON.stringify($form.data('meprLastRequestData'))) {
+        settleCheckoutStateUpdate($form);
         return;
       }
 
-      updatingCheckoutState = true;
-      lastRequestData = data;
+      $form.data('meprUpdatingCheckoutState', true);
+      $form.data('meprLastRequestData', data);
 
       if (MeprSignup.spc_enabled === '1' && MeprSignup.spc_invoice === '1') {
         $form.find('.mepr-invoice-loader').fadeIn();
@@ -115,14 +176,14 @@
           $form.find('.mepr-invoice-loader').stop().hide();
         }
 
-        updatingCheckoutState = false;
+        $form.removeData('meprUpdatingCheckoutState');
       };
 
       $.ajax({
         type: 'POST',
         url: MeprI18n.ajaxurl,
         dataType: 'json',
-        data: getRequestData($form)
+        data: data
       })
       .done(function (response) {
         if (response && typeof response.success === 'boolean' && response.success) {
@@ -153,18 +214,40 @@
 
           onComplete();
 
-          if (updateCheckoutStateAgain) {
-            updateCheckoutStateAgain = false;
+          if ($form.data('meprUpdateCheckoutStateAgain')) {
+            $form.removeData('meprUpdateCheckoutStateAgain');
             updateCheckoutState($form);
+          } else {
+            settleCheckoutStateUpdate($form);
           }
         } else {
           onComplete();
+          settleCheckoutStateUpdate($form);
         }
       })
-      .fail(onComplete);
+      .fail(function () {
+        onComplete();
+
+        // Retry a failed update once before releasing any queued submission, so
+        // a transient error does not let the submit proceed unreconciled.
+        if (!$form.data('meprUpdateCheckoutStateRetried')) {
+          $form.data('meprUpdateCheckoutStateRetried', true);
+          $form.removeData('meprLastRequestData');
+          updateCheckoutState($form);
+          return;
+        }
+
+        settleCheckoutStateUpdate($form);
+      });
     };
 
-    $('.mepr-signup-form').on('meprUpdateCheckoutState', function () {
+    $('.mepr-signup-form').on('meprUpdateCheckoutState', function (e, force) {
+      // A forced update bypasses the identical-request check, for when the
+      // checkout state changed server-side without any form fields changing.
+      if (force) {
+        $(this).removeData('meprLastRequestData');
+      }
+
       updateCheckoutState($(this));
     });
 
@@ -268,6 +351,10 @@
             }
           })
           .fail(function () {
+            // Also reached when the coupons feature is stripped and the
+            // mepr_validate_coupon endpoint no longer exists.
+            $(obj).prev('.mp-form-label').find('.mepr-coupon-loader').hide();
+            mpToggleFieldValidation($(obj), false);
             $(obj).removeData('validating');
             $(obj).removeData('submit-when-valid');
           });
@@ -291,7 +378,12 @@
     window.meprValidateInput = meprValidateInput;
 
     $('body').on('focus', '.mepr-form .mepr-form-input', function (e) {
-      $(this).prev('.mp-form-label').find('.cc-error').hide();
+      // Password inputs sit inside a show/hide wrapper, so their label is before the wrapper.
+      if ($(this).hasClass('mepr-password') || $(this).hasClass('mepr-password-confirm')) {
+        $(this).parent().prev('.mp-form-label').find('.cc-error').hide();
+      } else {
+        $(this).prev('.mp-form-label').find('.cc-error').hide();
+      }
       $(this).removeClass('invalid');
     });
 
@@ -319,6 +411,13 @@
         return;
       }
 
+      // Wait for an in-flight checkout state update, so the payment fields are
+      // reconciled with the final order before the form is submitted.
+      if(form.data('meprCheckoutStateUpdating')) {
+        form.data('meprSubmitWhenUpdated', true);
+        return;
+      }
+
       $.each(form.find('.mepr-form-input:visible'), function(i,obj) {
         meprValidateInput(obj, true);
       });
@@ -329,8 +428,9 @@
       else {
         var submittedTelInputs = document.querySelectorAll(".mepr-tel-input");
         for (var i = 0; i < submittedTelInputs.length; i++) {
-          var iti = window.intlTelInputGlobals.getInstance(submittedTelInputs[i]);
-          submittedTelInputs[i].value = iti.getNumber();
+          submittedTelInputs[i].value = typeof meprGetTelephoneNumber === 'function'
+            ? meprGetTelephoneNumber(submittedTelInputs[i])
+            : submittedTelInputs[i].value;
         }
         form.find('.validation').addClass('passed');
         this.disabled = true;
@@ -461,7 +561,9 @@
       $form.find('.mepr-order-bumps-notice').removeClass('mepr_error').addClass('mepr-hidden');
       $form.removeClass('mepr-order-bumps-required-error');
 
-      $form.find('div[class^=mepr-payment-method] input.mepr-form-radio, input[type="hidden"][name="mepr_payment_method"]').each(function () {
+      var $payment_method_inputs = $form.find('div[class^=mepr-payment-method] input.mepr-form-radio, input[type="hidden"][name="mepr_payment_method"]');
+
+      $payment_method_inputs.each(function () {
         var $pm = $(this);
 
         if(has_order_bump) {
@@ -506,8 +608,13 @@
 
       if(!$to_show.length) {
         if( is_ob_required ) {
-          $form.find('.mepr-order-bumps-notice').text(MeprSignup.no_compatible_pms_ob_required).addClass('mepr_error').removeClass('mepr-hidden');
-          $form.addClass('mepr-order-bumps-required-error');
+          // A real problem only when payment methods exist but none are compatible with the
+          // required bump. When none are rendered the checkout collects no payment (e.g. a
+          // coupon zeroed the total), so a required bump needs no gateway and submit proceeds.
+          if( $payment_method_inputs.length ) {
+            $form.find('.mepr-order-bumps-notice').text(MeprSignup.no_compatible_pms_ob_required).addClass('mepr_error').removeClass('mepr-hidden');
+            $form.addClass('mepr-order-bumps-required-error');
+          }
         } else {
           alert(MeprSignup.no_compatible_pms);
           return false;
@@ -519,15 +626,15 @@
           var compatible_pm_label = $compatible_pm.data('payment-method-type'),
               prompt = MeprSignup.switch_pm_prompt.replace('%s', compatible_pm_label);
 
-          if($.magnificPopup) {
+          if($.meprDialog) {
             var $switch_button = $('<div class="mepr-btn">').text(MeprSignup.switch_pm.replace('%s', compatible_pm_label)).on('click', function () {
               $compatible_pm.trigger('click');
               $input.trigger('click');
-              $.magnificPopup.close();
+              $.meprDialog.close();
             });
 
             var $cancel_button = $('<div class="mepr-btn mepr-btn-secondary">').text(MeprSignup.cancel).on('click', function () {
-              $.magnificPopup.close();
+              $.meprDialog.close();
             });
 
             var $popup_content = $('<div class="mepr-switch-pm-popup">').append(
@@ -537,8 +644,8 @@
             );
 
             if( ! is_ob_required ) {
-              $.magnificPopup.open({
-                mainClass: 'mepr-switch-pm-mfp',
+              $.meprDialog.open({
+                mainClass: 'mepr-switch-pm-dialog',
                 items: {
                   src: $popup_content,
                   type: 'inline'

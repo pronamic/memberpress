@@ -370,7 +370,7 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
         );
 
         // Add all CSS styles.
-        $message .= '<style>
+        $css = '
             .mepr-warning-box {
                 background: #fff3cd;
                 border: 1px solid #ffc107;
@@ -458,7 +458,13 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
                 border-color: #c62d2d !important;
                 color: #fff !important;
             }
-        </style>';
+        ';
+
+        wp_register_style('mepr-paypal-vaulting-domain-mismatch', false, [], MEPR_VERSION);
+        wp_add_inline_style('mepr-paypal-vaulting-domain-mismatch', $css);
+        $message .= MeprView::capture(static function () {
+            wp_print_styles(['mepr-paypal-vaulting-domain-mismatch']);
+        });
 
         $gateway_name = 'PayPal';
 
@@ -515,9 +521,9 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
         $message .= '</div>';
         $message .= '<div class="mepr-disconnect-action">';
         $message .= sprintf(
-            '<a href="%s" class="button button-primary button-large mepr-button-danger" onclick="return confirm(\'%s\');">%s</a>',
+            '<a href="%s" class="button button-primary button-large mepr-button-danger" data-mepr-confirm="%s">%s</a>',
             esc_url($force_url),
-            esc_js(__('WARNING: This will disable webhooks for the live site and break live payments. Are you absolutely sure?', 'memberpress')),
+            esc_attr__('WARNING: This will disable webhooks for the live site and break live payments. Are you absolutely sure?', 'memberpress'),
             __('Force Disconnect', 'memberpress')
         );
         $message .= '</div>';
@@ -559,16 +565,30 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
         $message .= '</div>';
         $message .= '</div>';
 
-        // phpcs:disable WordPress.Security.EscapeOutput.OutputNotEscaped -- HTML output is intentional, dynamic content already escaped.
+        $allowed_html          = wp_kses_allowed_html('post');
+        $allowed_html['style'] = [
+            'id'    => true,
+            'media' => true,
+            'type'  => true,
+        ];
+
+        wp_register_script('mepr-paypal-vaulting-domain-mismatch', false, [], MEPR_VERSION, false);
+        wp_add_inline_script(
+            'mepr-paypal-vaulting-domain-mismatch',
+            'document.addEventListener("click",function(e){var t=e.target;var a=t&&t.closest?t.closest("[data-mepr-confirm]"):null;if(a&&!window.confirm(a.getAttribute("data-mepr-confirm"))){e.preventDefault();}});'
+        );
+        $confirm_script = MeprView::capture(static function () {
+            wp_print_scripts(['mepr-paypal-vaulting-domain-mismatch']);
+        });
+
         wp_die(
-            $message,
-            __('Domain Mismatch', 'memberpress'),
+            wp_kses($message, $allowed_html) . $confirm_script, // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- the script tag is printed by wp_print_scripts().
+            esc_html__('Domain Mismatch', 'memberpress'),
             [
                 'back_link' => true,
                 'response'  => 409,
             ]
         );
-        // phpcs:enable WordPress.Security.EscapeOutput.OutputNotEscaped
     }
 
     /**
@@ -635,18 +655,15 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
     public function complete_transaction()
     {
         $payment_method_id = sanitize_text_field(wp_unslash($_POST['mepr_paypal_payment_method_id'] ?? ''));
-        $payment_method    = sanitize_text_field(wp_unslash($_POST['mepr_paypal_payment_method'] ?? ''));
         $type              = sanitize_text_field(wp_unslash($_POST['mepr_paypal_transaction_type'] ?? ''));
 
-        // Validate payment method from the frontend.
-        $allowed_payment_methods = ['paypal', 'paylater', 'credit', 'venmo', 'card', 'apple_pay', 'google_pay'];
+        // Resolve the payment method from the frontend against the set the order was created with.
+        $payment_method = MeprPayPalVaultingGateway::resolve_payment_method(
+            sanitize_text_field(wp_unslash($_POST['mepr_paypal_payment_method'] ?? ''))
+        );
 
-        if (!in_array($payment_method, $allowed_payment_methods, true)) {
+        if ($payment_method === null) {
             wp_send_json_error(__('Invalid payment method selected.', 'memberpress'));
-        }
-
-        if (in_array($payment_method, ['paylater', 'credit'], true)) {
-            $payment_method = 'paypal';
         }
 
         // Get the transaction ID based on type.
@@ -656,7 +673,6 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
         if (
             empty($payment_method_id) ||
             empty($transaction_id) ||
-            empty($payment_method) ||
             !in_array($type, ['payment', 'setup'], true)
         ) {
             wp_send_json_error(__('Bad request.', 'memberpress'));
@@ -670,6 +686,30 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
                 wp_send_json_error(__('Invalid payment method', 'memberpress'));
             }
 
+            // This endpoint is unauthenticated (guest checkout), so the request must
+            // prove it owns the checkout: either the checkout token issued when the
+            // transaction was created, or a logged-in session as the transaction's
+            // owner. One generic error for every failure below keeps this endpoint
+            // from acting as an oracle for valid PayPal order IDs; the specific
+            // reason is logged server-side to aid debugging legitimate failures.
+            $token = sanitize_text_field(wp_unslash($_POST['mepr_checkout_token'] ?? ''));
+            $txn   = MeprTransaction::get_instance_by_trans_num($transaction_id);
+
+            if (!$txn instanceof MeprTransaction) {
+                MeprUtils::debug_log("PayPal Vaulting completion rejected: no transaction for ID $transaction_id.");
+                wp_send_json_error(__('Invalid checkout session', 'memberpress'));
+            }
+
+            if ($txn->gateway !== $gateway->id) {
+                MeprUtils::debug_log("PayPal Vaulting completion rejected: transaction $txn->id gateway mismatch.");
+                wp_send_json_error(__('Invalid checkout session', 'memberpress'));
+            }
+
+            if (!MeprCheckoutCtrl::verify_checkout_access($txn, $token)) {
+                MeprUtils::debug_log("PayPal Vaulting completion rejected: checkout access denied for transaction $txn->id.");
+                wp_send_json_error(__('Invalid checkout session', 'memberpress'));
+            }
+
             $result = $gateway->complete_transaction($transaction_id, $payment_method, $type);
 
             wp_send_json_success($result);
@@ -679,8 +719,8 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
         } catch (Exception $e) {
             // Error already logged in api_request() - show a generic message to the user.
             $error_message = $type === 'payment'
-                ? __('There was an issue completing your payment. Please try again.', 'memberpress')
-                : __('There was an issue completing your subscription. Please try again.', 'memberpress');
+                ? MeprPayPalVaultingGateway::payment_failed_message()
+                : MeprPayPalVaultingGateway::subscription_failed_message();
 
             wp_send_json_error($error_message);
         }
@@ -702,24 +742,26 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
                 wp_send_json_error(__('Sorry, you must be logged in to do this.', 'memberpress'));
             }
 
-            $options         = MeprOptions::fetch();
-            $subscription_id = (int) ($_POST['mepr_subscription_id'] ?? 0);
-            $token_id        = sanitize_text_field(wp_unslash($_POST['mepr_paypal_setup_token_id'] ?? ''));
-            $payment_method  = sanitize_text_field(wp_unslash($_POST['mepr_paypal_payment_method'] ?? ''));
-
-            if (empty($subscription_id) || empty($token_id) || empty($payment_method)) {
+            // Validate the account-update form nonce.
+            if (!check_ajax_referer('mepr_process_update_account_form', '_ajax_nonce', false)) {
                 wp_send_json_error(__('Bad request', 'memberpress'));
             }
 
-            // Validate payment method from the frontend.
-            $allowed_payment_methods = ['paypal', 'paylater', 'credit', 'venmo', 'card', 'apple_pay', 'google_pay'];
+            $options         = MeprOptions::fetch();
+            $subscription_id = (int) ($_POST['mepr_subscription_id'] ?? 0);
+            $token_id        = sanitize_text_field(wp_unslash($_POST['mepr_paypal_setup_token_id'] ?? ''));
 
-            if (!in_array($payment_method, $allowed_payment_methods, true)) {
-                wp_send_json_error(__('Invalid payment method selected.', 'memberpress'));
+            if (empty($subscription_id) || empty($token_id)) {
+                wp_send_json_error(__('Bad request', 'memberpress'));
             }
 
-            if (in_array($payment_method, ['paylater', 'credit'], true)) {
-                $payment_method = 'paypal';
+            // Resolve the payment method from the frontend against the set the token was created with.
+            $payment_method = MeprPayPalVaultingGateway::resolve_payment_method(
+                sanitize_text_field(wp_unslash($_POST['mepr_paypal_payment_method'] ?? ''))
+            );
+
+            if ($payment_method === null) {
+                wp_send_json_error(__('Invalid payment method selected.', 'memberpress'));
             }
 
             $sub = new MeprSubscription($subscription_id);
@@ -762,7 +804,7 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
             wp_send_json_error($e->getMessage());
         } catch (Exception $e) {
             // Error already logged in api_request() - show a generic message to the user.
-            wp_send_json_error(__('There was an issue updating your payment method. Please try again.', 'memberpress'));
+            wp_send_json_error(MeprPayPalVaultingGateway::payment_method_update_failed_message());
         }
     }
 }

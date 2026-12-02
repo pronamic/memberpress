@@ -56,8 +56,7 @@ class MeprRulesCtrl extends MeprCptCtrl
         add_filter('views_edit-' . MeprRule::$cpt, 'MeprAppCtrl::cleanup_list_view');
 
         // Protect WooCommerce Products (this used to be included in our old WC add-on which has since been deprecated).
-        include_once(ABSPATH . 'wp-admin/includes/plugin.php');
-        if (!is_plugin_active('memberpress-woocommerce/main.php')) {
+        if (!MeprUtils::is_plugin_active('memberpress-woocommerce/main.php')) {
             add_filter('woocommerce_is_purchasable', 'MeprRulesCtrl::override_wc_is_purchasable', 11, 2);
             add_filter('woocommerce_product_is_visible', 'MeprRulesCtrl::override_wc_is_visible', 11, 2);
             add_filter('woocommerce_variation_is_visible', 'MeprRulesCtrl::override_wc_is_visible', 11, 4);
@@ -291,6 +290,7 @@ class MeprRulesCtrl extends MeprCptCtrl
         global $post;
 
         // Prevents us double matching a URI and causing a redirect loop.
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only redirect loop guard.
         if (isset($_GET['action']) && $_GET['action'] === 'mepr_unauthorized') {
             return;
         }
@@ -428,6 +428,13 @@ class MeprRulesCtrl extends MeprCptCtrl
             return $content;
         }
 
+        // Cart checkout page must always show checkout form (guest or logged-in). Skip rules entirely.
+        // Scope this exception to the configured cart_checkout_page_id only — not any page named "checkout".
+        $mepr_options = MeprOptions::fetch();
+        if (MeprOptions::cart_enabled() && !empty($mepr_options->cart_checkout_page_id) && (int) $current_post->ID === (int) $mepr_options->cart_checkout_page_id) {
+            return $content;
+        }
+
         // WARNING the_content CAN be run more than once per page load
         // so this static var prevents stuff from happening twice
         // like cancelling a subscr or resuming etc...
@@ -489,6 +496,7 @@ class MeprRulesCtrl extends MeprCptCtrl
         $mepr_options = MeprOptions::fetch();
         $message      = '';
 
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only page lookup, input validated.
         $post = isset($_REQUEST['mepr-unauth-page']) ? get_post(esc_html(sanitize_text_field(wp_unslash($_REQUEST['mepr-unauth-page'])))) : false;
         if (
             isset($_REQUEST['mepr-unauth-page']) &&
@@ -501,6 +509,7 @@ class MeprRulesCtrl extends MeprCptCtrl
         } else {
             $message = wpautop($mepr_options->unauthorized_message);
         }
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended
 
         return do_shortcode($message);
     }
@@ -532,23 +541,23 @@ class MeprRulesCtrl extends MeprCptCtrl
             $login_ctrl = MeprCtrlFactory::fetch('login');
             $form       = MeprHooks::apply_filters('mepr_unauthorized_login_form', $login_ctrl->render_login_form(null, null, true), $post);
         } catch (Exception $e) {
-            $form = '<a href="' . $mepr_options->login_page_url() . '">' . __('Login', 'memberpress') . '</a>';
+            $form = '<a href="' . esc_url($mepr_options->login_page_url()) . '">' . esc_html__('Login', 'memberpress') . '</a>';
         }
 
-        ob_start();
-        if (MeprReadyLaunchCtrl::template_enabled('account') || MeprAppHelper::has_block('memberpress/pro-account-tabs')) {
-            MeprView::render('/readylaunch/shared/unauthorized_message', get_defined_vars());
-        } else {
-            if (isset($unauth->modern_paywall) && true === $unauth->modern_paywall && ! MeprAppHelper::is_memberpress_page($post)) {
-                wp_enqueue_script('mepr-modern-paywall', MEPR_JS_URL . '/modern_paywall.js', ['jquery'], MEPR_VERSION, true);
-                MeprView::render('/shared/modern_paywall_inline_css', get_defined_vars());
-                MeprView::render('/shared/unauthorized_message_modern_paywall', get_defined_vars());
+        $view_vars = get_defined_vars();
+        $content   = MeprView::capture(static function () use ($unauth, $post, $view_vars) {
+            if (MeprReadyLaunchCtrl::template_enabled('account') || MeprAppHelper::has_block('memberpress/pro-account-tabs') || MeprAppHelper::block_template_has_block('readylaunch-account')) {
+                MeprView::render('/readylaunch/shared/unauthorized_message', $view_vars);
             } else {
-                MeprView::render('/shared/unauthorized_message', get_defined_vars());
+                if (isset($unauth->modern_paywall) && true === $unauth->modern_paywall && ! MeprAppHelper::is_memberpress_page($post)) {
+                    wp_enqueue_script('mepr-modern-paywall', MEPR_JS_URL . '/modern_paywall.js', ['jquery'], MEPR_VERSION, true);
+                    MeprView::render('/shared/modern_paywall_inline_css', $view_vars);
+                    MeprView::render('/shared/unauthorized_message_modern_paywall', $view_vars);
+                } else {
+                    MeprView::render('/shared/unauthorized_message', $view_vars);
+                }
             }
-        }
-
-        $content = ob_get_clean();
+        });
 
         // TODO: oEmbed still not working for some strange reason.
         return MeprHooks::apply_filters('mepr_unauthorized_content', $content, $post);
@@ -777,13 +786,13 @@ class MeprRulesCtrl extends MeprCptCtrl
 
         if ($current_screen->post_type === MeprRule::$cpt) {
             $rules_json = [
-                'mepr_no_products_message'      => __('Please select at least one Membership before saving.', 'memberpress'),
+                'mepr_no_products_message'      => __('Please select at least one Product before saving.', 'memberpress'),
                 'types'                         => MeprRule::get_types(),
                 'content_dropdown_nonce'        => wp_create_nonce('content_dropdown'),
                 'content_search_nonce'          => wp_create_nonce('content_search'),
                 'remove_access_condition_nonce' => wp_create_nonce('remove_access_condition'),
                 'access_row'                    => MeprHooks::apply_filters('mepr_rules_js_access_row', [
-                    'role'       => [
+                    'role'        => [
                         'row_tpl'       => MeprRulesHelper::access_row_string(new MeprRuleAccessCondition(['access_type' => 'role']), 1),
                         'types_tpl'     => MeprRulesHelper::access_types_dropdown_string('role'),
                         'operator_tpl'  => MeprRulesHelper::access_operators_dropdown_string('role'),
@@ -795,25 +804,25 @@ class MeprRulesCtrl extends MeprCptCtrl
                         'operator_tpl'  => MeprRulesHelper::access_operators_dropdown_string('login_state'),
                         'condition_tpl' => MeprRulesHelper::access_conditions_field_string('login_state'),
                     ],
-                    'capability' => [
+                    'capability'  => [
                         'row_tpl'       => MeprRulesHelper::access_row_string(new MeprRuleAccessCondition(['access_type' => 'capability']), 1),
                         'types_tpl'     => MeprRulesHelper::access_types_dropdown_string('capability'),
                         'operator_tpl'  => MeprRulesHelper::access_operators_dropdown_string('capability'),
                         'condition_tpl' => MeprRulesHelper::access_conditions_field_string('capability'),
                     ],
-                    'membership' => [
+                    'membership'  => [
                         'row_tpl'       => MeprRulesHelper::access_row_string(new MeprRuleAccessCondition(['access_type' => 'membership']), 1),
                         'types_tpl'     => MeprRulesHelper::access_types_dropdown_string('membership'),
                         'operator_tpl'  => MeprRulesHelper::access_operators_dropdown_string('membership'),
                         'condition_tpl' => MeprRulesHelper::access_conditions_field_string('membership'),
                     ],
-                    'member' => [
+                    'member'      => [
                         'row_tpl'       => MeprRulesHelper::access_row_string(new MeprRuleAccessCondition(['access_type' => 'member']), 1),
                         'types_tpl'     => MeprRulesHelper::access_types_dropdown_string('member'),
                         'operator_tpl'  => MeprRulesHelper::access_operators_dropdown_string('member'),
                         'condition_tpl' => MeprRulesHelper::access_conditions_field_string('member'),
                     ],
-                    'blank' => [
+                    'blank'       => [
                         'row_tpl'       => MeprRulesHelper::access_row_string(new MeprRuleAccessCondition(), 1),
                         'types_tpl'     => MeprRulesHelper::access_types_dropdown_string(),
                         'operator_tpl'  => MeprRulesHelper::access_operators_dropdown_string(),
@@ -846,51 +855,13 @@ class MeprRulesCtrl extends MeprCptCtrl
      */
     public static function mod_rewrite_rules($rules)
     {
-        $mepr_options = MeprOptions::fetch();
-
-        // If disabled mod_rewrite is checked let's not go on.
-        if ($mepr_options->disable_mod_rewrite) {
+        // Disable Rewrite Rules is ticked, so leave .htaccess alone.
+        if (MeprOptions::fetch()->disable_mod_rewrite) {
             return $rules;
         }
 
-        $rule_uri    = MEPR_URL . '/lock.php';
-        $rule_path   = preg_replace('#^(https?:)?//[^/]+#', '', $rule_uri); // Grab the root.
-        $subdir      = preg_replace('#^https?://[^/]+#', '', site_url());
-        $mepr_rules  = "\n";
-        $mepr_rules .= "# BEGIN MemberPress Rules\n";
-        $mepr_rules .= "<IfModule mod_rewrite.c>\n\n";
-
-        // Make sure there's been a cookie set for us to access the file.
-        $mepr_rules .= "RewriteCond %{HTTP_COOKIE} mplk=([a-zA-Z0-9]+)\n";
-
-        // See if there's also a rule file for the rule hash.
-        $mepr_rules .= 'RewriteCond ' . MeprRule::rewrite_rule_file_dir(true) . "/%1 -f\n";
-        // If rule hash exists in query string, there's a rule file and they match then short circuit to the actual url.
-        $mepr_rules .= "RewriteRule ^(.*)$ - [L]\n\n";
-        // If the url is the lock url then don't lock it or we'll end up in an infinite redirect
-        // Don't need this now that we're bypassing php files alltogether
-        // $mepr_rules .= "RewriteRule memberpress\/lock\.php$ - [L]\n";
-        // Directories that we shouldn't allow to be protected.
-        $no_protect_dirs = MeprHooks::apply_filters('mepr_rewrite_rules_no_protect_dirs', ['wp-admin','wp-includes','wp-content/plugins','wp-content/themes'], $rules);
-        $npstr           = implode('|', $no_protect_dirs);
-        $mepr_rules     .= 'RewriteCond %{REQUEST_URI} !^/(' . $npstr . ")\n";
-
-        // File types that we will allow to be protected
-        // Eventually we can maybe make this configurable by the user ...
-        $protect_types = MeprHooks::apply_filters('mepr_rewrite_rules_protect_types', ['zip','gz','tar','rar','doc','docx','xls','xlsx','xlsm','pdf','mp4','m4v','mp3','ts','key','m3u8'], $rules);
-        $ptstr         = implode('|', $protect_types);
-        $mepr_rules   .= 'RewriteCond %{REQUEST_URI} \.(' . strtolower($ptstr) . '|' . strtoupper($ptstr) . ")$\n";
-
-        // All else fails ... run it through lock.php to see if it's protected.
-        $mepr_rules .= "RewriteRule . {$rule_path} [L]\n\n";
-        $mepr_rules .= "</IfModule>\n";
-        $mepr_rules .= "# END MemberPress Rules\n";
-
-        $mepr_rules = MeprHooks::apply_filters('mepr_rewrite_rules', $mepr_rules, $rules);
-
-        // Mepr rules must appear *AFTER* wp's rules because we
-        // don't know how wp will handle the uri unless its a file.
-        return $rules . $mepr_rules;
+        // Our block goes *after* WordPress's, which only handles URLs that aren't real files.
+        return $rules . MeprFileGuard::rewrite_rules($rules);
     }
 
     /**
@@ -986,7 +957,7 @@ class MeprRulesCtrl extends MeprCptCtrl
         if (isset($atts['unauth'])) {
             if (trim($atts['unauth']) === 'message' || trim($atts['unauth']) === 'both') {
                 if (isset($atts['unauth_message'])) {
-                    $class = doing_action('render_block') ? 'mepr_block_error' : 'mepr_error';
+                    $class  = doing_action('render_block') ? 'mepr_block_error' : 'mepr_error';
                     $unauth = '<div class="' . esc_attr($class) . '">' . trim($atts['unauth_message']) . '</div>';
                 } else {
                     $unauth = MeprRule::get_custom_unauth_message_from_rule_ids($rule_ids);
@@ -1040,7 +1011,7 @@ class MeprRulesCtrl extends MeprCptCtrl
 
             if (null !== $login_state_allowed) {
                 $allowed = $login_state_allowed;
-            } else if (MeprUtils::is_user_logged_in()) {
+            } elseif (MeprUtils::is_user_logged_in()) {
                 // Deprecated.
                 if ($shortcode_type === 'mepr_rule') {
                     $allowed = (
@@ -1281,11 +1252,16 @@ class MeprRulesCtrl extends MeprCptCtrl
         // Array( [action] => mepr_rule_content_search [type] => single_post [term] => you).
         check_ajax_referer('content_search', 'content_search_nonce');
 
+        // If this isn't a MemberPress authorized user, then bail.
+        if (!MeprUtils::is_mepr_admin()) {
+            wp_send_json_error(__('Forbidden', 'memberpress'), 403);
+        }
+
         $type = sanitize_text_field(wp_unslash($_REQUEST['type'] ?? ''));
         $term = sanitize_text_field(wp_unslash($_REQUEST['term'] ?? ''));
 
         $data = MeprRule::search_content($type, $term);
-        die(json_encode($data));
+        die(wp_json_encode($data));
     }
 
     /**
@@ -1388,7 +1364,7 @@ class MeprRulesCtrl extends MeprCptCtrl
             return;
         }
 
-        $mepr_rules_content = isset($_POST[MeprRule::$mepr_content_str]) ? trim(sanitize_text_field(wp_unslash($_POST[MeprRule::$mepr_content_str]))) : '';
+        $mepr_rules_content = trim($rule->mepr_content);
         // If no content is added, force the status to draft.
         if (empty($mepr_rules_content)) {
             // Unhook so it doesn't loop infinitely.

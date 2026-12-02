@@ -68,6 +68,10 @@ textarea#mepr-custom-message {
 }
 
 .mepr-stripe-payment-method {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   margin-top: 12px;
 }
 
@@ -248,26 +252,6 @@ ul.custom_options_list {
   max-width: 100%;
 }
 
-.mepr-license-active {
-  padding: 10px;
-  background-color: #caffcd;
-  border: 1px solid #27820d;
-  margin: 25px 0;
-  -webkit-border-radius: 3px;
-  border-radius: 3px;
-  width: 450px;
-}
-
-.mepr-license-active h4 {
-  font-size: 18px;
-  margin: 2px 0 10px 0;
-}
-
-.mepr-deactivate-button {
-  margin-top: 15px;
-  margin-bottom: 7px;
-}
-
 @media only screen and (max-width: 1061px) {
   .mepr-integration > .mp-row {
     display: block;
@@ -373,12 +357,10 @@ td.stripe-checkbox-column-right {
   max-width: 20%;
 }
 
+/* Stripe Tax forces these two options at the options-read layer; their rows
+   are hidden while it is enabled. */
 .mepr-stripe-tax-enabled #mepr_tax_calc_location_section,
-.mepr-stripe-tax-enabled #mepr_tax_default_address_section,
-.mepr-stripe-tax-enabled #mepr_vat_country_section,
-.mepr-stripe-tax-enabled #mepr_vat_tax_businesses_section,
-.mepr-stripe-tax-enabled #mepr_charge_business_customer_net_price_section,
-.mepr-stripe-tax-enabled #mepr_show_negative_tax_on_invoice_section {
+.mepr-stripe-tax-enabled #mepr_tax_default_address_section {
   display: none !important;
 }
 
@@ -549,6 +531,107 @@ td.stripe-checkbox-column-right {
    }
 }
 
+/* Multi-Currency Settings */
+.mepr-currency-settings {
+  max-width: 600px;
+}
+.mepr-enabled-currencies {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.mepr-enabled-currencies label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+}
+.mepr-rate-status-ok {
+  color: #059669;
+  font-size: 13px;
+}
+.mepr-rate-status-error {
+  color: #ef4444;
+  font-size: 13px;
+}
+.mepr-rate-status-none {
+  color: #6b7280;
+  font-size: 13px;
+}
+
+/* Multi-Currency Product Pricing */
+.mepr-currency-prices-section {
+  margin-top: 16px;
+  border-top: 1px solid #e5e7eb;
+  padding-top: 16px;
+}
+.mepr-currency-prices-section__heading {
+  font-size: 14px;
+  font-weight: 700;
+  margin: 0 0 12px;
+}
+.mepr-currency-prices-ui.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+  user-select: none;
+}
+.mepr-currency-prices-table {
+  border-collapse: collapse;
+}
+.mepr-currency-prices-table th {
+  text-align: left;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 400;
+  color: #6b7280;
+}
+.mepr-currency-prices-table td {
+  padding: 8px 12px;
+}
+.mepr-currency-price-row__code {
+  display: inline-block;
+  background: #f3f4f6;
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.mepr-currency-price-input {
+  width: 120px;
+}
+.mepr-auto-badge {
+  background: #ecfdf5;
+  border: 1px solid #6ee7b7;
+  color: #059669;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+}
+.mepr-manual-label {
+  color: #6b7280;
+  font-size: 11px;
+}
+.mepr-reset-to-auto {
+  color: var(--mepr-rl-accent-color, #4b7bec);
+  font-size: 12px;
+  text-decoration: none;
+}
+.mepr-reset-to-auto:hover {
+  text-decoration: underline;
+}
+
+/* Multi-Currency Admin Order Display */
+.mepr-txn-currency { display: inline-flex; align-items: center; gap: 4px; }
+.mepr-txn-currency__code {
+  display: inline-flex; align-items: center;
+  background: #f3f4f6; color: #6b7280;
+  font-size: 11px; font-weight: 400;
+  padding: 1px 5px; border-radius: 3px;
+}
+.mepr-reports-currency-filter { vertical-align: middle; }
+.mepr-reports-currency-filter label { font-size: 13px; margin-right: 4px; }
+.mepr-currency-filter-select { vertical-align: middle; }
+
 /* PayPal Vaulting Styles */
 .mepr-paypal-vaulting-logo {
     display: block;
@@ -704,4 +787,25 @@ td.stripe-checkbox-column-right {
        flex-direction: column;
        text-align: center;
    }
+}
+
+/* Cart settings tab — Beta badge (spaced from the tab label). */
+.nav-tab .mepr-nav-tab-beta {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: #50575e;
+  background: #f0f0f1;
+  vertical-align: middle;
+}
+
+.nav-tab-active .mepr-nav-tab-beta {
+  color: #1d2327;
+  background: #dcdcde;
 }

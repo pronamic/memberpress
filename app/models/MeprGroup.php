@@ -542,6 +542,28 @@ class MeprGroup extends MeprCptModel
     }
 
     /**
+     * The products a pricing page shows. All of the group's products, unless the
+     * mepr_group_pricing_page_products filter leaves some out.
+     *
+     * @return MeprProduct[]
+     */
+    public function pricing_page_products(): array
+    {
+        /**
+         * Filters the products a group's pricing page shows. Products left out stay in the group.
+         *
+         * @param MeprProduct[] $products The group's products, in pricing page order.
+         * @param MeprGroup     $group    The group.
+         */
+        $products = MeprHooks::apply_filters('mepr_group_pricing_page_products', $this->products(), $this);
+
+        return array_values(array_filter(
+            (array) $products,
+            static fn($product): bool => $product instanceof MeprProduct
+        ));
+    }
+
+    /**
      * Returns products that can be bought
      *
      * @return array MeprProduct[]
@@ -607,34 +629,8 @@ class MeprGroup extends MeprCptModel
      */
     public static function cleanup_db()
     {
-        global $wpdb;
-        $date     = time();
-        $last_run = get_option(self::$last_run_str, 0); // Prevents all this code from executing on every page load.
-
-        if (($date - $last_run) > 86400) { // Runs at most once a day.
-            update_option(self::$last_run_str, $date);
-
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-            $wpdb->query(
-                $wpdb->prepare(
-                    "DELETE FROM {$wpdb->postmeta}
-                     WHERE post_id IN (
-                         SELECT ID FROM {$wpdb->posts}
-                         WHERE post_type = %s AND post_status = 'auto-draft'
-                     )",
-                    self::$cpt
-                )
-            );
-
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-            $wpdb->query(
-                $wpdb->prepare(
-                    "DELETE FROM {$wpdb->posts}
-                     WHERE post_type = %s AND
-                           post_status = 'auto-draft'",
-                    self::$cpt
-                )
-            );
+        if (self::claim_cleanup_run(self::$last_run_str, MeprUtils::days(1))) {
+            self::delete_auto_drafts();
         }
     }
 

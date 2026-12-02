@@ -28,7 +28,7 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
         // Screen Options.
         $hook = 'memberpress_page_memberpress-trans';
         add_action("load-{$hook}", [$this,'add_screen_options']);
-        add_filter('set_screen_option_mp_transactions_perpage', [$this,'setup_screen_options'], 10, 3);
+        add_filter('set_screen_option_mepr_transactions_perpage', [$this,'setup_screen_options'], 10, 3);
         add_filter("manage_{$hook}_columns", [$this, 'get_columns'], 0);
 
         add_filter('cron_schedules', [$this,'intervals']);
@@ -37,9 +37,11 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
             // Set a wp-cron.
             add_action('mepr_send_txn_expire_events', [$this,'send_expired_txn_events']);
 
-            if (!wp_next_scheduled('mepr_send_txn_expire_events')) {
-                wp_schedule_event(time() + MeprUtils::hours(1), 'mepr_send_txn_expire_events_interval', 'mepr_send_txn_expire_events');
-            }
+            MeprUtils::schedule_event_on_init(
+                time() + MeprUtils::hours(1),
+                'mepr_send_txn_expire_events_interval',
+                'mepr_send_txn_expire_events'
+            );
         } else {
             $timestamp = wp_next_scheduled('mepr_send_txn_expire_events');
             if ($timestamp) {
@@ -89,7 +91,7 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
      */
     public function listing()
     {
-        $action = (isset($_REQUEST['action']) && !empty($_REQUEST['action'])) ? sanitize_key(wp_unslash($_REQUEST['action'])) : false;
+        $action = sanitize_key(MeprAppCtrl::get_param('action')) ?: false;
         if ($action === 'new') {
             $this->new_trans();
         } elseif ($action === 'edit') {
@@ -115,12 +117,12 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
         if (empty($errors) && MeprUtils::is_post_request()) {
             $this->create_trans($txn);
         } else {
-            if (isset($_REQUEST['user']) && !empty($_REQUEST['user'])) {
-                $user_login = sanitize_user(wp_unslash($_REQUEST['user']));
+            if (MeprAppCtrl::get_param('user') !== '') {
+                $user_login = sanitize_user(MeprAppCtrl::get_param('user'));
             }
 
-            if (isset($_REQUEST['subscription']) && is_numeric($_REQUEST['subscription'])) {
-                $sub             = new MeprSubscription(intval(wp_unslash($_REQUEST['subscription'])));
+            if (is_numeric(MeprAppCtrl::get_param('subscription'))) {
+                $sub             = new MeprSubscription(intval(MeprAppCtrl::get_param('subscription')));
                 $usr             = $sub->user();
                 $prd             = $sub->product();
                 $user_login      = $usr->user_login;
@@ -142,8 +144,10 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
         $mepr_options = MeprOptions::fetch();
         $subscr_num   = '';
 
-        if (isset($_REQUEST['id'])) {
-            $txn        = new MeprTransaction(intval(wp_unslash($_REQUEST['id'])));
+        $txn_id = MeprAppCtrl::get_param('id', null);
+
+        if ($txn_id !== null) {
+            $txn        = new MeprTransaction(intval($txn_id));
             $usr        = $txn->user();
             $user_login = $usr->user_login;
 
@@ -214,7 +218,7 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
             $txn->expires_at = MeprUtils::ts_to_mysql_date(strtotime(sanitize_text_field(wp_unslash($_POST['expires_at']))), 'Y-m-d 23:59:59');
         }
 
-        $this->set_refunded_at_from_post($txn);
+        $this->set_refunded_at($txn, $_POST['refunded_at'] ?? '');
 
         // Only save to the database if there aren't any errors.
         if (empty($errors)) {
@@ -281,7 +285,14 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
         $txn->tax_amount = MeprUtils::format_currency_us_float(sanitize_text_field(wp_unslash($_POST['tax_amount'] ?? '')));
         $txn->total      = $txn->amount + $txn->tax_amount;
         $txn->tax_rate   = MeprUtils::format_currency_us_float(sanitize_text_field(wp_unslash($_POST['tax_rate'] ?? '')));
-        $txn->status     = sanitize_text_field(wp_unslash($_POST['status'] ?? ''));
+        $posted_status = sanitize_text_field(wp_unslash($_POST['status'] ?? ''));
+        // Cart → Refunded runs the gateway refund path after validation; other statuses flip locally.
+        $cart_refund_requested = $txn->is_cart_order()
+            && $posted_status === MeprTransaction::$refunded_str
+            && $posted_status !== $txn->status;
+        if (!$cart_refund_requested) {
+            $txn->status = $posted_status;
+        }
         $txn->gateway    = sanitize_text_field(wp_unslash($_POST['gateway'] ?? ''));
 
         if (isset($_POST['subscr_num']) && !empty($_POST['subscr_num'])) {
@@ -305,12 +316,36 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
             $txn->expires_at = MeprUtils::ts_to_mysql_date(strtotime(sanitize_text_field(wp_unslash($_POST['expires_at']))));
         }
 
-        $this->set_refunded_at_from_post($txn);
+        // Don't let a manual refunded_at post overwrite values set by the cart refund path.
+        if (!$cart_refund_requested) {
+            $this->set_refunded_at($txn, $_POST['refunded_at'] ?? '');
+        }
 
         // Only save to the database if there aren't any errors.
+        $cart_status_message = '';
         if (empty($errors)) {
-            $txn->store();
-            $message = __('The transaction was successfully updated.', 'memberpress');
+            if ($cart_refund_requested) {
+                $cart_status_result = $this->apply_cart_txn_status_change($txn, $posted_status);
+                if (empty($cart_status_result['success'])) {
+                    $errors[] = $cart_status_result['error'];
+                } else {
+                    $txn->status        = $cart_status_result['status'];
+                    $fresh_after_refund = new MeprTransaction($txn->id);
+                    if (!empty($fresh_after_refund->refunded_at)) {
+                        $txn->refunded_at = $fresh_after_refund->refunded_at;
+                    }
+                    if (!empty($cart_status_result['message'])) {
+                        $cart_status_message = $cart_status_result['message'];
+                    }
+                }
+            }
+
+            if (empty($errors)) {
+                $txn->store();
+                $message = $cart_status_message !== ''
+                    ? $cart_status_message
+                    : __('The transaction was successfully updated.', 'memberpress');
+            }
         }
 
         MeprView::render('/admin/transactions/edit_trans', get_defined_vars());
@@ -323,6 +358,8 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
      */
     public function validate_trans()
     {
+        check_admin_referer('mepr_create_or_update_transaction', 'mepr_transactions_nonce');
+
         $errors = [];
         $usr    = new MeprUser();
 
@@ -361,8 +398,9 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
                     $prd      = new MeprProduct($product_id);
                     $sub_prd  = $sub->product();
                     $errors[] = sprintf(
-                        // Translators: %1$s: expected membership name, %2$s: actual membership name.
-                        __('This is not a subscription for membership "%1$s" but for "%2$s"', 'memberpress'),
+                        // Translators: %1$s: product/membership noun (cart-aware), %2$s: expected name, %3$s: actual name.
+                        __('This is not a subscription for %1$s "%2$s" but for "%3$s"', 'memberpress'),
+                        strtolower(MeprProduct::singular_label()),
                         $prd->post_title,
                         $sub_prd->post_title
                     );
@@ -424,6 +462,9 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
             $l10n = [
                 'del_txn_title'                     => __('Delete Transaction', 'memberpress'),
                 'del_txn'                           => __('Deleting transactions could cause the associated member to lose access to protected content. Are you sure you want to delete this transaction?', 'memberpress'),
+                'del_cart_txn_title'                => __('Delete Order Line Item', 'memberpress'),
+                // Translators: %s: order number.
+                'del_cart_txn'                      => __('This transaction is a line item of order #%s. Deleting it will remove that line item from the order and could cause the member to lose access to protected content. Are you sure you want to delete it?', 'memberpress'),
                 'del_txn_error'                     => __('The transaction could not be deleted. Please try again later.', 'memberpress'),
                 'refund_txn_title'                  => __('Refund Transaction', 'memberpress'),
                 'refund_txn'                        => __('This will refund the transaction at the gateway level. This action is not reversable. Are you sure you want to refund this transaction?', 'memberpress'),
@@ -434,10 +475,13 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
                 'refund_txn_and_cancel_sub_error'   => __('The transaction could not be refunded and/or subscription could not be cancelled. Please issue the refund by logging into your gateway\'s virtual terminal', 'memberpress'),
                 'refund_txn_success'                => __('The transaction was successfully refunded.', 'memberpress'),
                 'refund_txn_and_cancel_sub_success' => __('The transaction was successfully refunded and the subscription was cancelled.', 'memberpress'),
+                'cart_refund_confirm'               => __('This will refund this cart order line item at the gateway. This action is not reversible. Are you sure you want to continue?', 'memberpress'),
                 'delete_transaction_nonce'          => wp_create_nonce('delete_transaction'),
                 'edit_txn_status_nonce'             => wp_create_nonce('edit_txn_status'),
                 'refund_txn_nonce'                  => wp_create_nonce('refund_txn'),
                 'refund_txn_cancel_sub_nonce'       => wp_create_nonce('refund_txn_cancel_sub'),
+                'resend_txn_email_nonce'            => wp_create_nonce('mepr_resend_txn_email'),
+                'send_welcome_email_nonce'          => wp_create_nonce('mepr_send_welcome_email'),
                 'click_to_copy'                     => __('Click to copy', 'memberpress'),
                 'site_timezone'                     => wp_timezone_string(),
                 'confirm_text'                      => __('Confirm', 'memberpress'),
@@ -463,10 +507,12 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
                     'wp-element',
                     'wp-components',
                     'wp-hooks',
+                    'wp-i18n',
                 ],
                 MEPR_VERSION,
                 true
             );
+            wp_set_script_translations('mepr-components', 'memberpress');
             wp_enqueue_style('wp-components');
             wp_enqueue_script(
                 'mepr-transactions-js',
@@ -518,12 +564,155 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
         if (!empty($tdata)) {
             $txn = new MeprTransaction();
             $txn->load_data($tdata);
-            $txn->status = esc_sql($value); // Escape the input this way since $wpdb->escape() is deprecated.
+
+            // Cart → Refunded: run the cart gateway refund path (not a bare status flip).
+            if ($txn->is_cart_order() && $value === MeprTransaction::$refunded_str) {
+                $cart_status_result = $this->apply_cart_txn_status_change($txn, $value);
+                if (empty($cart_status_result['success'])) {
+                    wp_die(
+                        esc_html($cart_status_result['error']),
+                        '',
+                        ['response' => 400]
+                    );
+                }
+                // Soft success (e.g. already refunded): include message so UI can snap to Refunded + notice.
+                if (!empty($cart_status_result['message'])) {
+                    wp_send_json_success([
+                        'status'  => $cart_status_result['status'],
+                        'message' => $cart_status_result['message'],
+                    ]);
+                }
+                wp_die(esc_html($cart_status_result['status']));
+            }
+
+            $txn->status = $value;
             $txn->store();
             wp_die(esc_html($txn->status));
         } else {
             wp_die(esc_html__('Save Failed', 'memberpress'));
         }
+    }
+
+    /**
+     * Run the cart refund path for a cart transaction being set to refunded.
+     *
+     * Bails (soft success) if the line is fully settled, or its order has nothing left: forces
+     * local status to refunded without calling the gateway again, then recomputes the order's
+     * status. A confirmation row with a balance of its own is refused instead, as the refund path
+     * refuses it. Callers should only invoke this for cart txns with new status = refunded.
+     *
+     * @param  MeprTransaction $txn        Cart transaction.
+     * @param  string          $new_status Requested status (expected: refunded).
+     * @return array {
+     * @type   bool   $success Whether the refund (or status correction) succeeded.
+     * @type   string $status  Resulting status on success.
+     * @type   string $message Optional notice (e.g. already refunded).
+     * @type   string $error   Error message on failure.
+     * }
+     */
+    private function apply_cart_txn_status_change($txn, $new_status)
+    {
+        $already_refunded_msg = __(
+            'This cart order line item has already been refunded.',
+            'memberpress'
+        );
+
+        if ($new_status !== MeprTransaction::$refunded_str) {
+            return [
+                'success' => false,
+                'error'   => __('Invalid status change for cart refund.', 'memberpress'),
+            ];
+        }
+
+        // Reload so status/meta reflect any prior refund even if the in-memory object is stale.
+        $txn = new MeprTransaction((int) $txn->id);
+        if (!$txn->id) {
+            return [
+                'success' => false,
+                'error'   => __('Transaction not found.', 'memberpress'),
+            ];
+        }
+
+        // Meta is authoritative: status may have been flipped locally back to complete.
+        // Already settled, or nothing left on the order for this line: force local status to
+        // refunded (no second gateway refund) so a prior Complete flip cannot leave a misleading
+        // Complete, then recompute the order, which may now be fully refunded.
+        if ($txn->is_fully_refunded_amount()) {
+            $order_exhausted = $txn->status !== MeprTransaction::$refunded_str && $txn->get_charged_remaining() > 0.0;
+
+            // Confirmation rows carry display figures, not money: the refund path refuses them.
+            if ($order_exhausted && $txn->is_confirmation()) {
+                return [
+                    'success' => false,
+                    'error'   => __('This row is a subscription confirmation, not a payment, so there is nothing to refund on it.', 'memberpress'),
+                ];
+            }
+
+            if ($txn->status !== MeprTransaction::$refunded_str) {
+                $txn->status = MeprTransaction::$refunded_str;
+                if (empty($txn->refunded_at)) {
+                    $txn->refunded_at = MeprUtils::db_now();
+                }
+                $txn->store();
+
+                $order = $txn->order();
+                if ($order) {
+                    MeprCartCheckoutService::recalculate_order_status($order);
+                }
+            }
+
+            return [
+                'success' => true,
+                'status'  => MeprTransaction::$refunded_str,
+                'message' => $order_exhausted
+                    ? __('Marked as refunded. The order\'s money was already refunded, so nothing was sent to the payment gateway.', 'memberpress')
+                    : $already_refunded_msg,
+            ];
+        }
+
+        // Partial prior refunds: remaining is only what's left of the line's charge (not the full
+        // line), capped at what's left on the order (order-level partials stay on the order).
+        $remaining = $txn->get_refundable_now();
+
+        $order_id = (int) $txn->order_id;
+        if ($order_id <= 0) {
+            return [
+                'success' => false,
+                'error'   => __('Cart order not found for this transaction.', 'memberpress'),
+            ];
+        }
+
+        $order = new MeprOrder((array) MeprOrder::get_one($order_id));
+        if (!$order->id || $order->order_type !== MeprOrder::$cart_type_str) {
+            return [
+                'success' => false,
+                'error'   => __('Cart order not found for this transaction.', 'memberpress'),
+            ];
+        }
+
+        // Pass remaining (not full total) so partial→Refunded only refunds the unsettled balance.
+        $result = MeprCartPaymentService::process_refund(
+            $order,
+            (int) $txn->id,
+            $remaining,
+            ''
+        );
+
+        if (empty($result['success'])) {
+            return [
+                'success' => false,
+                'error'   => !empty($result['error'])
+                    ? $result['error']
+                    : __('The transaction could not be refunded.', 'memberpress'),
+            ];
+        }
+
+        $fresh = new MeprTransaction($txn->id);
+
+        return [
+            'success' => true,
+            'status'  => $fresh->status,
+        ];
     }
 
     /**
@@ -551,7 +740,7 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
             $txn->refund();
             MeprHooks::do_action('mepr_txn_refunded', $txn);
         } catch (Exception $e) {
-            wp_die($e->getMessage(), '', ['response' => 500]); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            wp_die(esc_html($e->getMessage()), '', ['response' => 500]);
         }
 
         die('true'); // Don't localize this string.
@@ -586,7 +775,7 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
                 $sub->cancel();
             }
         } catch (Exception $e) {
-            wp_die($e->getMessage(), '', ['response' => 500]); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            wp_die(esc_html($e->getMessage()), '', ['response' => 500]);
         }
 
         die('true'); // Don't localize this string.
@@ -627,7 +816,7 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
             'col_trans_num'      => __('Transaction', 'memberpress'),
             'col_subscr_id'      => __('Subscription', 'memberpress'),
             'col_status'         => __('Status', 'memberpress'),
-            'col_product'        => __('Membership', 'memberpress'),
+            'col_product'        => MeprProduct::singular_label(),
             'col_net'            => __('Net', 'memberpress'),
             'col_tax'            => __('Tax', 'memberpress'),
             'col_total'          => __('Total', 'memberpress'),
@@ -663,17 +852,7 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
      */
     public function resend_txn_email()
     {
-        $mepr_options = MeprOptions::fetch();
-
-        if (!MeprUtils::is_mepr_admin()) {
-            wp_die(esc_html__('You do not have access.', 'memberpress'));
-        }
-
-        if (!isset($_POST['id']) || empty($_POST['id']) || !is_numeric($_POST['id'])) {
-            wp_die(esc_html__('Could not send email. Please try again later.', 'memberpress'));
-        }
-
-        $txn = new MeprTransaction(intval(wp_unslash($_POST['id'])));
+        $txn = $this->get_email_transaction('mepr_resend_txn_email');
 
         MeprUtils::send_notices(
             $txn,
@@ -691,7 +870,24 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
      */
     public function send_welcome_email()
     {
-        $mepr_options = MeprOptions::fetch();
+        $txn = $this->get_email_transaction('mepr_send_welcome_email');
+        $usr = $txn->user();
+
+        MeprUtils::maybe_send_product_welcome_notices($txn, $usr);
+
+        wp_die(esc_html__('Welcome Email sent', 'memberpress'));
+    }
+
+    /**
+     * Validates an email AJAX request and loads its transaction.
+     *
+     * @param string $nonce_action The nonce action for the request.
+     *
+     * @return MeprTransaction
+     */
+    private function get_email_transaction($nonce_action)
+    {
+        check_ajax_referer($nonce_action, 'mepr_transactions_nonce');
 
         if (!MeprUtils::is_mepr_admin()) {
             wp_die(esc_html__('You do not have access.', 'memberpress'));
@@ -701,12 +897,7 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
             wp_die(esc_html__('Could not send email. Please try again later.', 'memberpress'));
         }
 
-        $txn = new MeprTransaction(intval(wp_unslash($_POST['id'])));
-        $usr = $txn->user();
-
-        MeprUtils::maybe_send_product_welcome_notices($txn, $usr);
-
-        wp_die(esc_html__('Welcome Email sent', 'memberpress'));
+        return new MeprTransaction(intval(wp_unslash($_POST['id'])));
     }
 
     /**
@@ -716,16 +907,18 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
      */
     public function default_expiration()
     {
-        if (isset($_REQUEST['product_id']) && isset($_REQUEST['created_at'])) {
-            $prd = MeprProduct::get_one(intval(wp_unslash($_REQUEST['product_id'])));
+        $created_at = MeprAppCtrl::get_param('created_at', null);
+
+        if (MeprAppCtrl::get_param('product_id', null) !== null && $created_at !== null) {
+            $prd = MeprProduct::get_one(intval(MeprAppCtrl::get_param('product_id')));
             if (
                 $prd &&
                 // !$prd->is_one_time_payment() && //Breaking one-offs which have an expiration date
-                (preg_match('/\d\d\d\d-\d\d-\d\d/', sanitize_text_field(wp_unslash($_REQUEST['created_at']))) ||
-                preg_match('/\d\d\d\d-\d\d-\d\d \d\d-\d\d-\d\d/', sanitize_text_field(wp_unslash($_REQUEST['created_at']))) ||
-                empty($_REQUEST['created_at']))
+                (preg_match('/\d\d\d\d-\d\d-\d\d/', $created_at) ||
+                preg_match('/\d\d\d\d-\d\d-\d\d \d\d-\d\d-\d\d/', $created_at) ||
+                empty($created_at))
             ) {
-                $expires_at_ts = $prd->get_expires_at(strtotime(sanitize_text_field(wp_unslash($_REQUEST['created_at']))), false);
+                $expires_at_ts = $prd->get_expires_at(strtotime($created_at), false);
 
                 if (!is_null($expires_at_ts)) {
                     echo esc_html(gmdate('Y-m-d H:i:s', (int)$expires_at_ts));
@@ -745,6 +938,10 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
     {
         check_ajax_referer('export_transactions', 'mepr_transactions_nonce');
 
+        if (!MeprUtils::is_mepr_admin()) {
+            MeprUtils::exit_with_status(403, __('Forbidden', 'memberpress'));
+        }
+
         $filename = 'transactions-' . time();
 
         // Since we're running WP_List_Table headless we need to do this.
@@ -755,9 +952,9 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
         $tab    = new MeprTransactionsTable($screen, $this->get_columns());
 
         if (isset($_REQUEST['all']) && !empty($_REQUEST['all'])) {
-            $search       = isset($_REQUEST['search']) && !empty($_REQUEST['search']) ? esc_sql(sanitize_text_field(wp_unslash($_REQUEST['search'])))  : '';
-            $search_field = isset($_REQUEST['search-field']) && !empty($_REQUEST['search-field'])  ? esc_sql(sanitize_key(wp_unslash($_REQUEST['search-field'])))  : 'any';
-            $search_field = isset($tab->db_search_cols[$search_field]) ? $tab->db_search_cols[$search_field] : 'any';
+            $params       = MeprUtils::list_search_params();
+            $search       = $params['search'];
+            $search_field = $tab->db_search_cols[$params['search-field']] ?? 'any';
 
             $all = MeprTransaction::list_table(
                 'created_at',
@@ -766,7 +963,7 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
                 $search,
                 $search_field,
                 '',
-                $_REQUEST
+                null
             );
 
             MeprUtils::render_csv($all['results'], $filename);
@@ -808,7 +1005,7 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
         $args = [
             'label'   => __('Transactions', 'memberpress'),
             'default' => 10,
-            'option'  => 'mp_transactions_perpage',
+            'option'  => 'mepr_transactions_perpage',
         ];
 
         add_screen_option($option, $args);
@@ -825,7 +1022,7 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
      */
     public function setup_screen_options($status, $option, $value)
     {
-        if ('mp_transactions_perpage' === $option) {
+        if ('mepr_transactions_perpage' === $option) {
             return $value;
         }
         return $status;
@@ -869,18 +1066,18 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
      */
     public function table_search_box()
     {
-        if (isset($_REQUEST['page']) && $_REQUEST['page'] === 'memberpress-trans') {
+        if (MeprAppCtrl::get_param('page') === 'memberpress-trans') {
             $mepr_options = MeprOptions::fetch();
 
-            $membership = (isset($_REQUEST['membership']) ? sanitize_text_field(wp_unslash($_REQUEST['membership'])) : false);
-            $status     = (isset($_REQUEST['status']) ? sanitize_key(wp_unslash($_REQUEST['status'])) : 'all');
-            $gateway    = (isset($_REQUEST['gateway']) ? sanitize_key(wp_unslash($_REQUEST['gateway'])) : 'all');
+            $membership = MeprAppCtrl::get_param('membership', false);
+            $status     = sanitize_key(MeprAppCtrl::get_param('status', 'all'));
+            $gateway    = sanitize_key(MeprAppCtrl::get_param('gateway', 'all'));
 
             // Date range filter parameters.
-            $date_range_filter         = (isset($_REQUEST['date_range_filter']) ? sanitize_text_field(wp_unslash($_REQUEST['date_range_filter'])) : 'all');
-            $date_start                = (isset($_REQUEST['date_start']) ? sanitize_text_field(wp_unslash($_REQUEST['date_start'])) : '');
-            $date_end                  = (isset($_REQUEST['date_end']) ? sanitize_text_field(wp_unslash($_REQUEST['date_end'])) : '');
-            $date_field                = (isset($_REQUEST['date_field']) ? sanitize_text_field(wp_unslash($_REQUEST['date_field'])) : 'created_at');
+            $date_range_filter         = MeprAppCtrl::get_param('date_range_filter', 'all');
+            $date_start                = MeprAppCtrl::get_param('date_start');
+            $date_end                  = MeprAppCtrl::get_param('date_end');
+            $date_field                = MeprAppCtrl::get_param('date_field', 'created_at');
             $date_fields               = MeprTransactionsHelper::get_date_filter_fields();
             $date_range_filter_options = MeprTransactionsHelper::get_date_range_filter_options();
             $args                      = [
@@ -897,15 +1094,16 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
     /**
      * Sets the refunded_at property on a transaction object.
      *
-     * @param  MeprTransaction $txn The transaction object.
+     * @param  MeprTransaction $txn         The transaction object.
+     * @param  string          $refunded_at The submitted refund date.
      * @return void
      */
-    private function set_refunded_at_from_post($txn)
+    private function set_refunded_at($txn, $refunded_at)
     {
-        if (empty($_POST['refunded_at'])) {
+        if (empty($refunded_at)) {
             $txn->refunded_at = null;
         } else {
-            $txn->refunded_at = MeprUtils::ts_to_mysql_date(strtotime(sanitize_text_field(wp_unslash($_POST['refunded_at']))));
+            $txn->refunded_at = MeprUtils::ts_to_mysql_date(strtotime(sanitize_text_field(wp_unslash($refunded_at))));
         }
     }
 }

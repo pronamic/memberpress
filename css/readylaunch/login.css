@@ -131,8 +131,16 @@
 
 #mepr-template-login .mepro-form h1,
 #mepr-template-login .mepr-form h1 {
-  font-size: 2em;
-  margin: 0.67em 0;
+  font-size: 1.6rem;
+  line-height: 1.25;
+  margin: 0.75rem 0 2rem;
+}
+#mepr-template-login h3 {
+  font-size: 1.375rem;
+  font-weight: 600;
+  line-height: 1.3;
+  margin: 0 0 1rem 0;
+  color: #2c2d36;
 }
 #mepr-template-login .mepro-form input,
 #mepr-template-login .mepro-form select,
@@ -145,6 +153,9 @@
   margin-bottom: 10px;
   line-height: 1.42857143;
   border-radius: 4px;
+  border: 1px solid #ced4da;
+  background-color: #fff;
+  box-sizing: border-box;
 }
 #mepr-template-login .mepro-form input:focus-visible,
 #mepr-template-login .mepr-form input:focus-visible {
@@ -323,6 +334,13 @@
 
 .mepr-login-actions {
   font-size: 14px;
+  text-align: center;
+  margin-top: 0.25rem;
+  padding: 0.75rem 0.5rem 1.25rem;
+  box-sizing: border-box;
+}
+.mepr-login-actions a {
+  display: inline-block;
 }
 #mepr-template-login a:focus-visible {
   font-weight: 500;
@@ -393,7 +411,154 @@
 .mepr-guest-layout .mepro-login-contents .mepr_pro_error {
   display: flex;
 }
+
+/* Login / forgot / reset card errors (ReadyLaunch + FSE): size, vertical alignment, spacing below. */
+.mepro-login-contents .mepr_pro_error {
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1.25rem;
+}
+.mepro-login-contents .mepr_pro_error > * + * {
+  margin-left: 0;
+}
+.mepro-login-contents .mepr_pro_error svg {
+  width: 2rem;
+  height: 2rem;
+  flex-shrink: 0;
+  display: block;
+  align-self: center;
+}
+.mepro-login-contents .mepr_pro_error ul {
+  margin: 0;
+  padding: 0;
+  margin-left: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  flex: 1;
+  min-width: 0;
+  align-self: center;
+}
+.mepro-login-contents .mepr_pro_error li {
+  font-size: 0.875rem;
+  line-height: 1.45;
+  margin: 0;
+  padding: 0;
+}
+
 .mp-form-row.mepr_forgot_password_input label {
   display: block !important;
   margin-bottom: 7px;
+}
+
+/*
+ * FSE ReadyLaunch login template (readylaunch-login.html): full-viewport shell.
+ * Classic login loads mp-pro-theme; FSE login skips it — reinforce guest-style blue
+ * field so block themes cannot flatten the page to default gray behind the card.
+ */
+.mepr-rl-fse-login-page {
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+  background-color: var(--wp--preset--color--readylaunch-primary, #06429e);
+  min-height: 100vh;
+  padding: 1.5rem 1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Column width: 40rem matches non-FSE #mepro-login-hero (login.css, min-width 840px). */
+.mepr-rl-fse-login-page .mepr-rl-fse-login-inner {
+  width: 100%;
+  max-width: 40rem;
+  margin-left: auto;
+  margin-right: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+  box-sizing: border-box;
+}
+
+.mepr-rl-fse-login-page .wp-block-site-logo.is-default-size img {
+  height: auto;
+}
+
+/* Center logo + title (flex layout lives in CSS so template markup matches core/group save output). */
+.mepr-rl-fse-login-page .mepr-rl-fse-login-branding {
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.25rem;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.mepr-rl-fse-login-page .mepr-rl-fse-login-branding .wp-block-site-title {
+  text-align: center;
+}
+
+.mepr-rl-fse-login-page .mepr-rl-fse-login-branding .wp-block-site-logo {
+  display: flex;
+  justify-content: center;
+}
+
+/* Match readylaunch-header branding: title/link contrast follows the primary color. */
+.mepr-rl-fse-login-page .wp-block-site-title,
+.mepr-rl-fse-login-page .wp-block-site-title a {
+  color: var(--wp--preset--color--readylaunch-primary-text, #fff);
+}
+
+.mepr-rl-fse-login-page .wp-block-site-title a:focus,
+.mepr-rl-fse-login-page .wp-block-site-title a:hover {
+  color: var(--wp--preset--color--readylaunch-primary-text, #fff);
+  opacity: 0.85;
+}
+
+/*
+ * FSE login: make #mepro-login-hero + .mepro-boxed fill the template column.
+ * Global rules assume a sidebar (840px+): .mepro-login-contents { width: 55% } and
+ * .mepro-boxed { max-width: 90% }, which keep the card narrow even without .with-sidebar.
+ */
+.mepr-rl-fse-login-page .wp-block-memberpress-pro-login-form {
+  width: 100%;
+  max-width: none !important;
+}
+
+.mepr-rl-fse-login-page #mepro-login-hero {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.mepr-rl-fse-login-page #mepro-login-hero .mepro-boxed {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.mepr-rl-fse-login-page #mepro-login-hero:not(.with-sidebar) .mepro-login-contents {
+  width: 100% !important;
+  max-width: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+@media screen and (min-width: 840px) {
+  .mepr-rl-fse-login-page #mepro-login-hero:not(.with-sidebar) .mepro-login-contents {
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+  }
+
+  .mepr-rl-fse-login-page #mepro-login-hero {
+    max-width: 40rem;
+  }
+
+  .mepr-rl-fse-login-page .mepro-login-widget {
+    max-width: 40rem;
+  }
 }

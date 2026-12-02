@@ -62,18 +62,6 @@ class MeprArtificialAuthorizeNetProfileHttpClient
     }
 
     /**
-     * Logs data to a file if debugging is enabled.
-     *
-     * @param mixed $data The data to log.
-     *
-     * @return void
-     */
-    public function log($data)
-    {
-        MeprUtils::debug_log('', [$data], WP_CONTENT_DIR . '/authorize-net.log');
-    }
-
-    /**
      * Processes a refund transaction.
      *
      * @param MeprTransaction $txn The transaction object.
@@ -83,6 +71,14 @@ class MeprArtificialAuthorizeNetProfileHttpClient
      */
     public function refund_transaction($txn)
     {
+        // An order's rows are numbered synthetically, because one capture paid
+        // for all of them, so the processor has no transaction to credit
+        // against and answers about the card instead. Refusing here keeps the
+        // reason honest. Refunding the order as a whole is not supported.
+        if (strpos((string) $txn->trans_num, 'mi_') === 0) {
+            throw new MeprException(wp_kses(__('This payment was part of a multi-item order, so it cannot be refunded on its own.', 'memberpress'), []));
+        }
+
         $product = $txn->product();
 
         if ($product->is_one_time_payment()) {
@@ -111,11 +107,9 @@ class MeprArtificialAuthorizeNetProfileHttpClient
   </transactionRequest>
 </createTransactionRequest>';
 
-        $this->log($xml);
         $response = wp_remote_post($this->endpoint, $this->prepare_options($xml));
         $response = wp_remote_retrieve_body($response);
         $response = $this->parse_authnet_response($response);
-        $this->log($response);
 
         if (
             isset($response['messages']['resultCode'])
@@ -124,80 +118,46 @@ class MeprArtificialAuthorizeNetProfileHttpClient
             $trans_num = $response['transactionResponse']['transId'];
 
             return $trans_num;
-        } else {
-            if (isset($response['transactionResponse']['errors']['error']['errorText'])) {
-                throw new MeprException(esc_html($response['transactionResponse']['errors']['error']['errorText']));
-            }
-            throw new MeprException(esc_html__('Can not refund the payment. The transaction may not have been settled', 'memberpress'));
         }
+
+        // SimpleXML collapses a single <error> or <message> and expands
+        // repeated ones, so the reasons are gathered from both shapes and from
+        // both levels: the transaction's own errors first, then the request's
+        // messages. Only a response that explains nothing falls back to our own
+        // message, which must not guess at a cause.
+        $errors  = $response['transactionResponse']['errors']['error'] ?? [];
+        $errors  = isset($errors['errorText']) ? [$errors] : (array) $errors;
+        $reasons = array_filter(array_column($errors, 'errorText'));
+
+        if (empty($reasons)) {
+            $messages = $response['messages']['message'] ?? [];
+            $messages = isset($messages['code']) ? [$messages] : (array) $messages;
+            $reasons  = array_filter(array_column($messages, 'text'));
+        }
+
+        if (!empty($reasons)) {
+            throw new MeprException(implode(' ', $reasons)); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- remote API text, escaped where it is output.
+        }
+
+        throw new MeprException(wp_kses(__('The payment could not be refunded. Check the gateway logs for the reason.', 'memberpress'), []));
     }
 
     /**
-     * Voids a transaction.
+     * Captures a payment from the customer's payment profile.
      *
-     * @param MeprTransaction $txn The transaction object.
-     *
-     * @return mixed The transaction number or an error.
-     * @throws MeprException If the transaction cannot be voided.
-     */
-    public function void_transaction($txn)
-    {
-        $xml = '<createTransactionRequest xmlns="AnetApi/xml/v1/schema/AnetApiSchema.xsd">
-  <merchantAuthentication>
-     <name>' . esc_xml($this->login_name) . '</name>
-     <transactionKey>' . esc_xml($this->transaction_key) . '</transactionKey>
-    </merchantAuthentication>
-    <refId>v' . esc_xml($txn->id) . '</refId>
-  <transactionRequest>
-    <transactionType>voidTransaction</transactionType>
-    <refTransId>' . esc_xml($txn->trans_num) . '</refTransId>
-   </transactionRequest>
-</createTransactionRequest>';
-
-        $this->log($xml);
-        $response = wp_remote_post($this->endpoint, $this->prepare_options($xml));
-        $response = wp_remote_retrieve_body($response);
-        $response = $this->parse_authnet_response($response);
-        $this->log($response);
-
-        if (
-            isset($response['messages']['resultCode'])
-            && $response['messages']['resultCode'] === 'Ok'
-            && (int) $response['transactionResponse']['responseCode'] === 1
-            && isset($response['transactionResponse']['transId'])
-            && ! isset($response['transactionResponse']['errors'])
-        ) {
-            return $response['transactionResponse']['transId'];
-        }
-
-        $this->log('Could not complete the void transaction request');
-    }
-
-    /**
-     * Charges a customer using the provided payment profile.
-     *
-     * @param array           $authorize_net_customer The Authorize.net customer profile data.
-     * @param MeprTransaction $txn                    The transaction object.
-     * @param boolean         $capture                Whether to capture the payment immediately.
+     * @param array           $authorize_net_customer The resolved customer, as
+     *                                                `{ customerProfileId, customerPaymentProfileId }`.
+     * @param MeprTransaction $txn                    The order's primary transaction, for request context.
+     * @param float           $amount                 The amount to capture.
      * @param string|null     $cvc_code               The CVC code for the card.
      *
-     * @return string The transaction number.
+     * @return array{trans_num:string,card:array{last4:string}} The capture's
+     *               transaction number and the card it charged.
      * @throws MeprException If the charge cannot be processed.
      */
-    public function charge_customer($authorize_net_customer, $txn, $capture = true, $cvc_code = null)
+    public function charge_customer($authorize_net_customer, $txn, $amount, $cvc_code = null)
     {
-        $this->log($authorize_net_customer);
-        $payment_profile = '';
-
-        if (isset($authorize_net_customer['paymentProfiles']['customerPaymentProfileId'])) {
-            $payment_profile = $authorize_net_customer['paymentProfiles']['customerPaymentProfileId'];
-        }
-
-        if (isset($authorize_net_customer['newCustomerPaymentProfileId'])) {
-            $payment_profile = $authorize_net_customer['newCustomerPaymentProfileId'];
-        }
-
-        if (empty($payment_profile)) {
+        if (empty($authorize_net_customer['customerPaymentProfileId'])) {
             throw new MeprException(esc_html__('Profile does not have a payment source', 'memberpress'));
         }
 
@@ -212,11 +172,11 @@ class MeprArtificialAuthorizeNetProfileHttpClient
     <refId>' . esc_xml($txn->id) . '</refId>
     <transactionRequest>
         <transactionType>authCaptureTransaction</transactionType>
-        <amount>' . esc_xml($txn->total) . '</amount>
+        <amount>' . esc_xml(MeprUtils::format_float((float) $amount)) . '</amount>
         <profile>
            <customerProfileId>' . esc_xml($authorize_net_customer['customerProfileId']) . '</customerProfileId>
           <paymentProfile>
-            <paymentProfileId>' . esc_xml($payment_profile) . '</paymentProfileId>'
+            <paymentProfileId>' . esc_xml($authorize_net_customer['customerPaymentProfileId']) . '</paymentProfileId>'
             . ($cvc_code ? '<cardCode>' . esc_xml($cvc_code) . '</cardCode>' : '') .
           '</paymentProfile>
         </profile>' .
@@ -227,16 +187,14 @@ class MeprArtificialAuthorizeNetProfileHttpClient
         </customer>' .
         ($customer_ip ? '<customerIP>' . esc_xml($customer_ip) . '</customerIP>' : '') . '
         <authorizationIndicatorType>
-            <authorizationIndicator>' . ($capture ? 'final' : 'pre') . '</authorizationIndicator>
+            <authorizationIndicator>final</authorizationIndicator>
         </authorizationIndicatorType>
     </transactionRequest>
 </createTransactionRequest>';
 
-        $this->log($xml);
         $response = wp_remote_post($this->endpoint, $this->prepare_options($xml));
         $response = wp_remote_retrieve_body($response);
         $response = $this->parse_authnet_response($response);
-        $this->log($response);
 
         if (
             isset($response['messages']['resultCode'])
@@ -244,15 +202,23 @@ class MeprArtificialAuthorizeNetProfileHttpClient
             && (int) $response['transactionResponse']['responseCode'] === 1
             && ! isset($response['transactionResponse']['errors'])
         ) {
-            $trans_num = $response['transactionResponse']['transId'];
-            $last4     = substr($response['transactionResponse']['accountNumber'], - 4);
+            $last4 = substr($response['transactionResponse']['accountNumber'], - 4);
+
             $txn->update_meta('cc_last4', $last4);
 
-            return $trans_num;
+            // The card rides back with the number, in the shape the recorders
+            // take, so the subscriptions this capture paid for can carry the
+            // card that paid them. The capture response is the only place the
+            // charged card is named.
+            return [
+                'trans_num' => $response['transactionResponse']['transId'],
+                'card'      => ['last4' => $last4],
+            ];
         } else {
             if (isset($response['transactionResponse']['errors']['error']['errorText'])) {
                 throw new MeprException(esc_html($response['transactionResponse']['errors']['error']['errorText']));
             }
+
             throw new MeprException(esc_html__('Can not complete the payment.', 'memberpress'));
         }
     }
@@ -260,10 +226,10 @@ class MeprArtificialAuthorizeNetProfileHttpClient
     /**
      * Creates a customer payment profile.
      *
-     * @param WP_User $user                  The WordPress user object.
-     * @param array   $authorizenet_customer The Authorize.net customer profile data.
-     * @param string  $data_value            The data value for the payment profile.
-     * @param string  $data_desc             The data descriptor for the payment profile.
+     * @param MeprUser $user                  The purchasing user.
+     * @param array    $authorizenet_customer The Authorize.net customer profile data.
+     * @param string   $data_value            The data value for the payment profile.
+     * @param string   $data_desc             The data descriptor for the payment profile.
      *
      * @return string|null The customer payment profile ID or null on failure.
      */
@@ -281,6 +247,12 @@ class MeprArtificialAuthorizeNetProfileHttpClient
             'country'     => get_user_meta($user->ID, 'mepr-address-country', true),
             'postal_code' => get_user_meta($user->ID, 'mepr-address-zip', true),
         ];
+        // A recurring schedule is refused (E00014) against a payment profile
+        // with no bill-to name, so a site that collects none sends a
+        // placeholder, exactly as create_customer_profile() does.
+        $first_name = empty($user->first_name) ? 'Customer' : $user->first_name;
+        $last_name  = empty($user->last_name) ? 'Customer' : $user->last_name;
+
         $xml     = '<createCustomerPaymentProfileRequest xmlns="AnetApi/xml/v1/schema/AnetApiSchema.xsd">
     <merchantAuthentication>
         <name>' . esc_xml($this->login_name) . '</name>
@@ -289,8 +261,8 @@ class MeprArtificialAuthorizeNetProfileHttpClient
     <customerProfileId>' . esc_xml($authorizenet_customer['customerProfileId']) . '</customerProfileId>
     <paymentProfile>
         <billTo>
-          <firstName>' . esc_xml($user->first_name) . '</firstName>
-          <lastName>' . esc_xml($user->last_name) . '</lastName>
+          <firstName>' . esc_xml($first_name) . '</firstName>
+          <lastName>' . esc_xml($last_name) . '</lastName>
           <company></company>
           <address>' . esc_xml($address['line1']) . '</address>
           <city>' . esc_xml($address['city']) . '</city>
@@ -317,23 +289,29 @@ class MeprArtificialAuthorizeNetProfileHttpClient
         $response = wp_remote_post($this->endpoint, $this->prepare_options($xml));
         $response = wp_remote_retrieve_body($response);
         $response = $this->parse_authnet_response($response);
-        $this->log($xml);
-        $this->log($response);
 
-        if (isset($response['messages']['resultCode']) && $response['messages']['resultCode'] === 'Ok') {
-            $this->cache[ $cache_key ] = $response['customerPaymentProfileId'];
+        // SimpleXML collapses a single <message> and expands repeated ones, so
+        // the codes are gathered from both shapes.
+        $messages = $response['messages']['message'] ?? [];
+        $messages = isset($messages['code']) ? [$messages] : (array) $messages;
+        $codes    = array_column($messages, 'code');
+        $resolved = isset($response['customerPaymentProfileId']) ? (string) $response['customerPaymentProfileId'] : '';
+        $stored   = isset($response['messages']['resultCode']) && $response['messages']['resultCode'] === 'Ok';
 
-            return $response['customerPaymentProfileId'];
-        } elseif (isset($response['messages']['message']['code']) && $response['messages']['message']['code'] === 'E00039') {
-            if ($response['messages']['message']['text'] === 'A duplicate customer payment profile already exists.') {
-                $this->cache[ $cache_key ] = $response['customerPaymentProfileId'];
+        // Authorize.net answers with the payment profile id both when it stores
+        // the card and when this customer already has the card stored (E00039),
+        // and those are the two outcomes that yield a card to charge. The id's
+        // presence is the signal; the accompanying message text is wording
+        // rather than contract, so it is not matched on.
+        if ($resolved !== '' && ($stored || in_array('E00039', $codes, true))) {
+            $this->cache[ $cache_key ] = $resolved;
 
-                return $response['customerPaymentProfileId'];
-            }
-
-            $this->cache[ $cache_key ] = null;
-            return null;
+            return $resolved;
         }
+
+        $this->cache[ $cache_key ] = null;
+
+        return null;
     }
 
     /**
@@ -358,8 +336,6 @@ class MeprArtificialAuthorizeNetProfileHttpClient
         $response = wp_remote_post($this->endpoint, $this->prepare_options($xml));
         $response = wp_remote_retrieve_body($response);
         $response = $this->parse_authnet_response($response);
-        $this->log($xml);
-        $this->log($response);
 
         if (isset($response['messages']['resultCode']) && $response['messages']['resultCode'] === 'Ok') {
             return $subscription_id;
@@ -404,7 +380,7 @@ class MeprArtificialAuthorizeNetProfileHttpClient
         } catch (Exception $e) {
             throw new MeprException(esc_html__('Failed to create XML element for subscription update', 'memberpress'));
         }
-        $auth       = $simple_xml->addChild('merchantAuthentication');
+        $auth = $simple_xml->addChild('merchantAuthentication');
         $auth->addChild('name', esc_xml($this->login_name));
         $auth->addChild('transactionKey', esc_xml($this->transaction_key));
         $this->array2_xml($simple_xml, $args);
@@ -412,8 +388,6 @@ class MeprArtificialAuthorizeNetProfileHttpClient
         $response = wp_remote_post($this->endpoint, $this->prepare_options($xml));
         $response = wp_remote_retrieve_body($response);
         $response = $this->parse_authnet_response($response);
-        $this->log($xml);
-        $this->log($response);
 
         if (isset($response['messages']['resultCode']) && $response['messages']['resultCode'] === 'Ok') {
             return $response;
@@ -423,79 +397,21 @@ class MeprArtificialAuthorizeNetProfileHttpClient
     }
 
     /**
-     * Creates a subscription from a customer profile.
+     * Creates an ARB subscription billing the renewals of a subscription
+     * whose first period is settled at checkout.
      *
-     * @param array            $authorizenet_customer The Authorize.net customer profile data.
-     * @param MeprTransaction  $txn                   The transaction object.
+     * @param array            $authorizenet_customer The resolved customer, as
+     *                                                `{ customerProfileId, customerPaymentProfileId }`, so the
+     *                                                schedule bills the card the capture charged.
+     * @param MeprTransaction  $txn                   The subscription's transaction row.
      * @param MeprSubscription $sub                   The subscription object.
+     * @param array            $schedule              The schedule to send, computed by the gateway.
      *
      * @return string The subscription ID.
      * @throws MeprException If the subscription cannot be created.
      */
-    public function create_subscription_from_customer($authorizenet_customer, $txn, $sub)
+    public function create_subscription_from_customer($authorizenet_customer, $txn, $sub, array $schedule)
     {
-        $this->log('Creating sub');
-        $this->log($sub);
-        if ($sub->period_type === 'weeks') {
-            $length = $sub->period * 7;
-            $type   = 'days';
-        } elseif ($sub->period_type === 'years') {
-            $length = $sub->period * 365;
-            $type   = 'days';
-        } else {
-            $length = $sub->period;
-            $type   = $sub->period_type;
-        }
-
-        $start_date = gmdate('Y-m-d', strtotime($sub->created_at));
-
-        if (empty($sub->limit_cycles)) {
-            $total_cycles = 9999;
-        } else {
-            $total_cycles = (int) $sub->limit_cycles_num;
-        }
-
-        if ((bool) $sub->trial === true) {
-            $txn->set_subtotal($sub->trial_amount);
-            $txn->total      = $sub->trial_total;
-            $txn->expires_at = MeprUtils::ts_to_mysql_date(time() + MeprUtils::days($sub->trial_days));
-            $this->log($txn);
-            $txn->store();
-
-            if (empty((float) $txn->total)) {
-                $txn_num        = $txn->trans_num;
-                $txn->txn_type  = \MeprTransaction::$subscription_confirmation_str;
-                $txn->status    = MeprTransaction::$confirmed_str;
-                $txn->trans_num = $txn_num;
-                $txn->store();
-            } else {
-                $txn_num = $this->charge_customer($authorizenet_customer, $txn);
-
-                if ($txn_num) {
-                    $txn->txn_type  = \MeprTransaction::$payment_str;
-                    $txn->status    = MeprTransaction::$complete_str;
-                    $txn->trans_num = $txn_num;
-                    $txn->store();
-                }
-            }
-
-            $start_date = gmdate('Y-m-d', strtotime($sub->created_at) + MeprUtils::days($sub->trial_days));
-        }
-
-        if (defined('MERP_AUTHORIZENET_TESTING')) {
-            $length = 1;
-        }
-
-        if (isset($authorizenet_customer['paymentProfiles']['customerPaymentProfileId'])) {
-            $payment_profile_id = $authorizenet_customer['paymentProfiles']['customerPaymentProfileId'];
-        } elseif (isset($authorizenet_customer['paymentProfiles'][0]['customerPaymentProfileId'])) {
-            $payment_profile_id = $authorizenet_customer['paymentProfiles'][0]['customerPaymentProfileId'];
-        } else {
-            $payment_profile_id = '';
-        }
-
-        $amount = $sub->total;
-
         $xml = '<ARBCreateSubscriptionRequest xmlns="AnetApi/xml/v1/schema/AnetApiSchema.xsd">
   <merchantAuthentication>
    <name>' . esc_xml($this->login_name) . '</name>
@@ -506,16 +422,19 @@ class MeprArtificialAuthorizeNetProfileHttpClient
     <name>' . esc_xml($sub->product()->post_title) . '</name>
     <paymentSchedule>
       <interval>
-        <length>' . esc_xml($length) . '</length>
-        <unit>' . esc_xml($type) . '</unit>
+        <length>' . esc_xml($schedule['length']) . '</length>
+        <unit>' . esc_xml($schedule['unit']) . '</unit>
       </interval>
-      <startDate>' . esc_xml($start_date) . '</startDate>
-      <totalOccurrences>' . esc_xml($total_cycles) . '</totalOccurrences>
+      <startDate>' . esc_xml($schedule['start_date']) . '</startDate>
+      <totalOccurrences>' . esc_xml($schedule['total_occurrences']) . '</totalOccurrences>
     </paymentSchedule>
-    <amount>' . esc_xml($amount) . '</amount>
+    <amount>' . esc_xml($schedule['amount']) . '</amount>
+    <order>
+      <invoiceNumber>' . esc_xml($schedule['invoice_number']) . '</invoiceNumber>
+    </order>
     <profile>
       <customerProfileId>' . esc_xml($authorizenet_customer['customerProfileId']) . '</customerProfileId>
-      <customerPaymentProfileId>' . esc_xml($payment_profile_id) . '</customerPaymentProfileId>
+      <customerPaymentProfileId>' . esc_xml($authorizenet_customer['customerPaymentProfileId']) . '</customerPaymentProfileId>
     </profile>
   </subscription>
 </ARBCreateSubscriptionRequest>';
@@ -523,115 +442,33 @@ class MeprArtificialAuthorizeNetProfileHttpClient
         $response = wp_remote_post($this->endpoint, $this->prepare_options($xml));
         $response = wp_remote_retrieve_body($response);
         $response = $this->parse_authnet_response($response);
-        $this->log($xml);
-        $this->log($response);
+
         if (isset($response['subscriptionId'])) {
             return $response['subscriptionId'];
-        } else {
-            $message_code = $response['messages']['message']['code'] ?? '';
-            $message      = $response['messages']['message']['text'] ?? '';
-
-            if ($message_code === 'E00012') {
-                throw new MeprException(esc_html__('You have subscribed to a membership which has the same pricing term. Subscription can not be created with Authorize.net', 'memberpress'));
-            }
-
-            throw new MeprException(esc_html($message));
         }
 
-        return $response;
-    }
+        // SimpleXML collapses a single <message> and expands repeated ones, so
+        // the reasons are gathered from both shapes. Authorize.net answers a
+        // refused schedule with one message per problem, and reading only the
+        // single shape leaves the failure with no reason at all.
+        $messages = $response['messages']['message'] ?? [];
+        $messages = isset($messages['code']) ? [$messages] : (array) $messages;
+        $codes    = array_column($messages, 'code');
+        $reasons  = array_filter(array_column($messages, 'text'));
 
-    /**
-     * Charges a customer using the provided card details.
-     *
-     * @param array           $authorize_net_customer The Authorize.net customer profile data.
-     * @param MeprTransaction $txn                    The transaction object.
-     * @param string          $data_desc              The data descriptor for the card.
-     * @param string          $data_value             The data value for the card.
-     *
-     * @return string The transaction number.
-     * @throws MeprException If the charge cannot be processed.
-     */
-    public function charge_customer_card($authorize_net_customer, $txn, $data_desc, $data_value)
-    {
-        $user    = $txn->user();
-        $address = [
-            'line1'       => get_user_meta($user->ID, 'mepr-address-one', true),
-            'line2'       => get_user_meta($user->ID, 'mepr-address-two', true),
-            'city'        => get_user_meta($user->ID, 'mepr-address-city', true),
-            'state'       => get_user_meta($user->ID, 'mepr-address-state', true),
-            'country'     => get_user_meta($user->ID, 'mepr-address-country', true),
-            'postal_code' => get_user_meta($user->ID, 'mepr-address-zip', true),
-        ];
-        $this->log($authorize_net_customer);
-
-        $customer_ip = filter_var(wp_unslash($_SERVER['REMOTE_ADDR'] ?? ''), FILTER_VALIDATE_IP);
-
-        $xml = '<createTransactionRequest xmlns="AnetApi/xml/v1/schema/AnetApiSchema.xsd">
-    <merchantAuthentication>
-     <name>' . esc_xml($this->login_name) . '</name>
-     <transactionKey>' . esc_xml($this->transaction_key) . '</transactionKey>
-    </merchantAuthentication>
-    <refId>' . esc_xml($txn->id) . '</refId>
-    <transactionRequest>
-        <transactionType>authCaptureTransaction</transactionType>
-        <amount>' . esc_xml($txn->total) . '</amount>
-        <payment>
-          <opaqueData>
-            <dataDescriptor>' . esc_xml($data_desc) . '</dataDescriptor>
-            <dataValue>' . esc_xml($data_value) . '</dataValue>
-          </opaqueData>
-         </payment>
-        <poNumber>' . esc_xml($txn->id) . '</poNumber>
-        <customer>
-            <id>' . esc_xml($authorize_net_customer['customerProfileId']) . '</id>
-        </customer>
-        <billTo>
-          <firstName>' . esc_xml($user->first_name) . '</firstName>
-          <lastName>' . esc_xml($user->last_name) . '</lastName>
-          <company></company>
-          <address>' . esc_xml($address['line1']) . '</address>
-          <city>' . esc_xml($address['city']) . '</city>
-          <state>' . esc_xml($address['state']) . '</state>
-          <zip>' . esc_xml($address['postal_code']) . '</zip>
-          <country>' . esc_xml($address['country']) . '</country>
-        </billTo>' .
-        ($customer_ip ? '<customerIP>' . esc_xml($customer_ip) . '</customerIP>' : '') . '
-        <authorizationIndicatorType>
-            <authorizationIndicator>final</authorizationIndicator>
-        </authorizationIndicatorType>
-    </transactionRequest>
-</createTransactionRequest>';
-
-        $response = wp_remote_post($this->endpoint, $this->prepare_options($xml));
-        $response = wp_remote_retrieve_body($response);
-        $response = $this->parse_authnet_response($response);
-
-        if (
-            isset($response['messages']['resultCode'])
-            && $response['messages']['resultCode'] === 'Ok'
-            && (int) $response['transactionResponse']['responseCode'] === 1
-            && ! isset($response['transactionResponse']['errors'])
-        ) {
-            $trans_num = $response['transactionResponse']['transId'];
-            $last4     = substr($response['transactionResponse']['accountNumber'], - 4);
-            $txn->update_meta('cc_last4', $last4);
-
-            return $trans_num;
-        } else {
-            if (isset($response['transactionResponse']['errors']['error']['errorText'])) {
-                throw new MeprException(esc_html($response['transactionResponse']['errors']['error']['errorText']));
-            }
-            throw new MeprException(esc_html__('Can not complete the payment', 'memberpress'));
+        if (in_array('E00012', $codes, true)) {
+            throw new MeprException(esc_html__('You have subscribed to a membership which has the same pricing term. Subscription can not be created with Authorize.net', 'memberpress'));
         }
+
+        throw new MeprException(implode(' ', $reasons)); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- remote API text, escaped where it is output.
     }
 
     /**
      * Creates a customer profile.
      *
-     * @param WP_User $user       The WordPress user object.
-     * @param string  $data_value The data value for the customer profile.
-     * @param string  $data_desc  The data descriptor for the customer profile.
+     * @param MeprUser $user       The purchasing user.
+     * @param string   $data_value The data value for the customer profile.
+     * @param string   $data_desc  The data descriptor for the customer profile.
      *
      * @return array|null The response from the API or null on failure.
      * @throws MeprGatewayException If the email is already registered on the gateway.
@@ -685,9 +522,6 @@ class MeprArtificialAuthorizeNetProfileHttpClient
         $response = wp_remote_post($this->endpoint, $this->prepare_options($xml));
         $response = wp_remote_retrieve_body($response);
         $response = $this->parse_authnet_response($response);
-
-        $this->log($xml);
-        $this->log($response);
 
         if (isset($response['customerProfileId'])) {
             update_user_meta($user->ID, 'mepr_authorizenet_profile_id_' . $this->gateway_id, $response['customerProfileId']);
@@ -788,8 +622,6 @@ class MeprArtificialAuthorizeNetProfileHttpClient
 
         $response = wp_remote_post($this->endpoint, $this->prepare_options($xml));
         $response = wp_remote_retrieve_body($response);
-        $this->log($xml);
-        $this->log($response);
 
         $data = $this->parse_authnet_response($response);
 

@@ -67,12 +67,12 @@
         </tr>
         <tr valign="top">
           <th scope="row">
-            <label for="transaction[product_id]"><?php esc_html_e('Membership', 'memberpress'); ?></label>
+            <label for="transaction[product_id]"><?php esc_html_e('Product', 'memberpress'); ?></label>
             <?php
               MeprAppHelper::info_tooltip(
                   'mepr_transaction_product_id',
-                  __('Initial Membership', 'memberpress'),
-                  __('Select the initial membership you\'d like your new member to be part of.', 'memberpress')
+                  __('Initial Product', 'memberpress'),
+                  __('Select the initial product you\'d like your new member to be part of.', 'memberpress')
               );
                 ?>
           </th>
@@ -95,7 +95,13 @@
           </th>
           <td>
             <input type="checkbox" id="transaction_send_welcome" name="transaction[send_welcome]" <?php checked($transaction->send_welcome); ?> />
-            <span><?php esc_html_e('Send the new member a membership welcome email', 'memberpress'); ?></span>
+            <span><?php
+            printf(
+                // Translators: %s: product noun (lowercase), e.g. "product".
+                esc_html__('Send the new member a %s welcome email', 'memberpress'),
+                esc_html(strtolower(MeprProduct::singular_label()))
+            );
+            ?></span>
           </td>
         </tr>
       </tbody>

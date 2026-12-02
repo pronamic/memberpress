@@ -14,7 +14,7 @@ class MeprReportsHelper
     public static function display_products_dropdown()
     {
         global $wpdb;
-        $product  = (isset($_GET['product']) && sanitize_text_field(wp_unslash($_GET['product'])) !== 'all') ? sanitize_text_field(wp_unslash($_GET['product'])) : 'all';
+        $product  = MeprAppCtrl::get_param('product', 'all');
         $contents = [];
 
         $posts = MeprCptModel::all('MeprProduct', false, [
@@ -55,7 +55,7 @@ class MeprReportsHelper
         <?php self::display_monthly_month_dropdown(); ?>
         <label>&nbsp;&nbsp;<?php esc_html_e('Year:', 'memberpress'); ?></label>
         <?php self::display_year_dropdown(); ?>
-        <label>&nbsp;&nbsp;<?php esc_html_e('Membership:', 'memberpress'); ?></label>
+        <label>&nbsp;&nbsp;<?php esc_html_e('Product:', 'memberpress'); ?></label>
         <?php self::display_products_dropdown(); ?>
         <input type="hidden" name="main-view" value="monthly" />
         &nbsp;&nbsp;<input type="submit" class="button button-primary" value="<?php esc_attr_e('Go', 'memberpress'); ?>" />
@@ -70,7 +70,8 @@ class MeprReportsHelper
      */
     public static function display_monthly_month_dropdown()
     {
-        $month  = (isset($_GET['month']) && !empty($_GET['month']) && is_numeric($_GET['month'])) ? intval($_GET['month']) : gmdate('n');
+        $month  = MeprAppCtrl::get_param('month');
+        $month  = (is_numeric($month) && $month) ? intval($month) : gmdate('n');
         $months = [
             __('January', 'memberpress'),
             __('February', 'memberpress'),
@@ -88,7 +89,7 @@ class MeprReportsHelper
 
         echo '<select name="month">';
         foreach ($months as $i => $m) {
-            $val      = $i + 1;
+            $val = $i + 1;
             echo '<option value="' . esc_attr($val) . '" ' . selected($month, $val, false) . '>' . esc_html($m) . '</option>';
         }
         echo '</select>';
@@ -101,7 +102,7 @@ class MeprReportsHelper
      */
     public static function get_yearly_dropdowns_form()
     {
-        $month = (isset($_GET['month'])) ? intval($_GET['month']) : gmdate('n', time());
+        $month = intval(MeprAppCtrl::get_param('month', gmdate('n', time())));
         ?>
       <form method="get" action="admin.php">
         <input type="hidden" name="page" value="memberpress-reports" />
@@ -109,7 +110,7 @@ class MeprReportsHelper
         <?php wp_nonce_field('mepr_customize_report', 'mepr_reports_nonce'); ?>
         <label><?php esc_html_e('Year:', 'memberpress'); ?></label>
         <?php self::display_year_dropdown(); ?>
-        <label>&nbsp;&nbsp;<?php esc_html_e('Membership:', 'memberpress'); ?></label>
+        <label>&nbsp;&nbsp;<?php esc_html_e('Product:', 'memberpress'); ?></label>
         <?php self::display_products_dropdown(); ?>
         <input type="hidden" name="main-view" value="yearly" />
         &nbsp;&nbsp;<input type="submit" class="button button-primary" value="<?php esc_attr_e('Go', 'memberpress'); ?>" />
@@ -124,7 +125,8 @@ class MeprReportsHelper
      */
     public static function display_year_dropdown()
     {
-        $year  = (isset($_GET['year']) && !empty($_GET['year']) && is_numeric($_GET['year'])) ? (int) $_GET['year'] : (int) gmdate('Y');
+        $year  = MeprAppCtrl::get_param('year');
+        $year  = (is_numeric($year) && $year) ? (int) $year : (int) gmdate('Y');
         $first = MeprReports::get_first_year();
         $last  = MeprReports::get_last_year();
 
@@ -146,15 +148,15 @@ class MeprReportsHelper
      */
     public static function get_all_time_dropdowns_form()
     {
-        $month = (isset($_GET['month'])) ? intval($_GET['month']) : gmdate('n', time());
-        $year  = (isset($_GET['year'])) ? intval($_GET['year']) : gmdate('Y', time());
+        $month = intval(MeprAppCtrl::get_param('month', gmdate('n', time())));
+        $year  = intval(MeprAppCtrl::get_param('year', gmdate('Y', time())));
         ?>
       <form method="get" action="admin.php">
         <input type="hidden" name="page" value="memberpress-reports" />
         <input type="hidden" name="month" value="<?php echo esc_attr($month); ?>" />
         <input type="hidden" name="year" value="<?php echo esc_attr($year); ?>" />
         <?php wp_nonce_field('mepr_customize_report', 'mepr_reports_nonce'); ?>
-        <label><?php esc_html_e('Membership:', 'memberpress'); ?></label>
+        <label><?php esc_html_e('Product:', 'memberpress'); ?></label>
         <?php self::display_products_dropdown(); ?>
         <input type="hidden" name="main-view" value="all-time" />
         &nbsp;&nbsp;<input type="submit" class="button button-primary" value="<?php esc_attr_e('Go', 'memberpress'); ?>" />

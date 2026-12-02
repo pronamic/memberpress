@@ -23,12 +23,12 @@
 </div>
 
 <?php
+// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only navigation parameter.
 if (isset($expired_subs) and !empty($expired_subs) && (empty($_GET['action']) || $_GET['action'] !== 'update')) {
     // $account_url = MeprUtils::get_permalink(); // $mepr_options->account_page_url();
-    $sub_label = MeprHooks::apply_filters('mepr_account_nav_subscriptions_label', _x('Subscriptions', 'ui', 'memberpress'));
-    $delim     = preg_match('#\?#', $account_url) ? '&' : '?';
-    // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
-    $errors    = [
+    $sub_label      = MeprHooks::apply_filters('mepr_account_nav_subscriptions_label', _x('Subscriptions', 'ui', 'memberpress'));
+    $delim          = preg_match('#\?#', $account_url) ? '&' : '?';
+    $expired_errors = [
         sprintf(
           // Translators: %1$s: subscription label, %2$s: subscription label, %3$s: subscription label, %4$s: subscription label.
             _x('You have a problem with one or more of your %1$s. To prevent any lapses in your %1$s please visit your %2$s%3$s%4$s page to update them.', 'ui', 'memberpress'),
@@ -38,11 +38,10 @@ if (isset($expired_subs) and !empty($expired_subs) && (empty($_GET['action']) ||
             '</a>'
         ),
     ];
-    MeprView::render('/shared/errors', get_defined_vars());
+    MeprView::render('/shared/errors', array_merge(get_defined_vars(), ['errors' => $expired_errors]));
 }
 
-if (isset($_REQUEST['errors'])) {
-    // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
-    $errors = [esc_html(sanitize_text_field(wp_unslash($_REQUEST['errors'])))];
-    MeprView::render('/shared/errors', get_defined_vars());
+if (MeprRequestErrors::has('account')) {
+    $account_errors = array_map('sanitize_text_field', MeprRequestErrors::get('account'));
+    MeprView::render('/shared/errors', array_merge(get_defined_vars(), ['errors' => $account_errors]));
 }

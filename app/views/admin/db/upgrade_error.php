@@ -9,41 +9,35 @@
   <meta name="robots" content="noindex,nofollow" />
   <title><?php esc_html_e('MemberPress database upgrade error', 'memberpress'); ?></title>
   <?php
-    // Enqueue Bootstrap CSS.
-    wp_register_style('memberpress-bootstrap-css', MEPR_CSS_URL . '/vendor/bootstrap-3.3.6.min.css', [], '3.3.6');
-    // Optional theme.
-    wp_register_style('memberpress-bootstrap-theme', MEPR_CSS_URL . '/vendor/bootstrap-theme-3.3.6.min.css', ['memberpress-bootstrap-css'], '3.3.6');
+    wp_register_style('memberpress-bootstrap-css', MEPR_CSS_URL . '/vendor/bootstrap.min.css', [], MEPR_BOOTSTRAP_VERSION);
 
-    wp_print_styles(['memberpress-bootstrap-css', 'memberpress-bootstrap-theme']);
+    wp_register_style(
+        'memberpress-db-upgrade',
+        MEPR_CSS_URL . '/db-upgrade.css',
+        ['memberpress-bootstrap-css'],
+        MEPR_VERSION
+    );
+
+    wp_print_styles(['memberpress-bootstrap-css', 'memberpress-db-upgrade']);
     ?>
-  <style>
-    body { background-color: #dedede; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; }
-    p { font-size: 120%; font-weight: 400; }
-    h2 { font-size: 30px; font-weight: 500; }
-    h3 { font-size: 24px; font-weight: 500; }
-    a { text-decoration: none; }
-  </style>
 </head>
 <body>
   <div class="container">
     <div class="row">&nbsp;</div>
     <div class="row">
-      <div class="col-md-10 col-md-offset-1">
-        <div class="panel panel-primary">
-          <div class="panel-heading"><h2><?php esc_html_e('MemberPress database upgrade error', 'memberpress'); ?></h2></div>
-          <div class="panel-body">
+      <div class="col-md-10 offset-md-1">
+        <div class="card border-primary">
+          <div class="card-header bg-primary text-white"><h2><?php esc_html_e('MemberPress database upgrade error', 'memberpress'); ?></h2></div>
+          <div class="card-body">
             <p>&nbsp;</p>
             <h3><?php esc_html_e('Oops, your MemberPress database upgrade triggered an error...', 'memberpress'); ?></h3>
-            <p><?php esc_html_e('If this is a production website rollback MemberPress to a previous version and contact our support team.', 'memberpress'); ?></p>
+            <p><?php esc_html_e('If this is a production website contact our support team.', 'memberpress'); ?></p>
             <p>&nbsp;</p>
             <?php if (!empty($error)) : ?>
               <div class="alert alert-danger" role="alert"><?php echo esc_html($error); ?></div>
               <p>&nbsp;</p>
             <?php endif; ?>
             <p>
-              <?php if (class_exists('MeprUpdateCtrl')) : ?>
-                <a class="btn btn-primary" href="<?php echo esc_url(MeprUpdateCtrl::rollback_url()); ?>" target="_blank"><?php esc_html_e('Rollback MemberPress', 'memberpress'); ?></a>
-              <?php endif; ?>
               <a class="btn btn-primary" href="<?php echo esc_url(MeprUtils::get_link_url('support')); ?>" target="_blank"><?php esc_html_e('Contact Support', 'memberpress'); ?></a>
             </p>
             <p>&nbsp;</p>

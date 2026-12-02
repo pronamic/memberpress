@@ -14,7 +14,7 @@
         <?php endif; ?>
 
         <div class="invoice-wrapper thankyou">
-            <h1><?php echo esc_html_x('Thank you for your purchase', 'ui', 'memberpress'); ?></h1>
+            <h1><?php echo esc_html_x('Thank You For Your Purchase', 'ui', 'memberpress'); ?></h1>
 
             <?php if ($hide_invoice) : ?>
                 <?php echo wp_kses_post($invoice_message); ?>
@@ -50,9 +50,9 @@
             <?php endif ?>
             <?php MeprHooks::do_action('mepr_readylaunch_thank_you_page_after_content'); ?>
 
-            <p>
+            <small class="mepr-back-to-home">
                 <a href="<?php echo esc_url(home_url()); ?>"><?php echo esc_html_x('Back to home', 'ui', 'memberpress'); ?></a>
-            </p>
+            </small>
 
         </div>
 

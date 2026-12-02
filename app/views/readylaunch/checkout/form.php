@@ -13,16 +13,16 @@
 
   <div class="form-wrapper">
     <input type="hidden" name="mepr_process_signup_form"
-    value="<?php echo isset($_GET['mepr_process_signup_form']) ? esc_attr(sanitize_text_field(wp_unslash($_GET['mepr_process_signup_form']))) : 1; ?>" />
+    value="<?php echo isset($_GET['mepr_process_signup_form']) ? esc_attr(sanitize_text_field(wp_unslash($_GET['mepr_process_signup_form']))) : 1; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only prefill of the form after a failed signup. ?>" />
     <input type="hidden" name="mepr_product_id" value="<?php echo esc_attr($product->ID); ?>" />
     <input type="hidden" name="mepr_transaction_id"
-    value="<?php echo isset($_GET['mepr_transaction_id']) ? esc_attr(sanitize_text_field(wp_unslash($_GET['mepr_transaction_id']))) : ''; ?>" />
+    value="<?php echo isset($_GET['mepr_transaction_id']) ? esc_attr(sanitize_text_field(wp_unslash($_GET['mepr_transaction_id']))) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only prefill of the form after a failed signup. ?>" />
+    <input type="hidden" name="mepr_checkout_token"
+    value="<?php echo isset($_GET['mepr_checkout_token']) ? esc_attr(sanitize_text_field(wp_unslash($_GET['mepr_checkout_token']))) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only prefill of the form after a failed signup. ?>" />
     <input type="hidden" name="mepr_current_url" value="<?php echo esc_attr(MeprUtils::get_current_url()); ?>" />
 
     <?php if (MeprUtils::is_user_logged_in()) : ?>
     <input type="hidden" name="logged_in_purchase" value="1" />
-    <input type="hidden" name="mepr_checkout_nonce"
-    value="<?php echo esc_attr(wp_create_nonce('logged_in_purchase')); ?>">
         <?php wp_referer_field(); ?>
     <?php endif; ?>
 
@@ -195,34 +195,20 @@
     <legend><?php echo esc_html_x('Select Payment Method', 'ui', 'memberpress'); ?></legend>
         <?php endif; ?>
     <div class="mepr-payment-methods-icons">
-        <?php echo MeprOptionsHelper::payment_methods_icons($payment_methods); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+        <?php echo wp_kses(MeprOptionsHelper::payment_methods_icons($payment_methods), MeprAppHelper::kses_form_tags()); ?>
     </div>
     <div class="mepr-payment-methods-radios<?php echo sizeof($payment_methods) === 1 ? ' mepr-hidden' : ''; ?>">
-        <?php echo MeprOptionsHelper::payment_methods_radios($payment_methods); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+        <?php echo wp_kses(MeprOptionsHelper::payment_methods_radios($payment_methods), MeprAppHelper::kses_form_tags()); ?>
     </div>
         <?php if (sizeof($payment_methods) > 1) : ?>
     <hr />
         <?php endif; ?>
-        <?php echo MeprOptionsHelper::payment_methods_descriptions($payment_methods, $product); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+        <?php echo MeprOptionsHelper::payment_methods_descriptions($payment_methods, $product); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Descriptions are filtered gateway markup built from escaped or sanitized text. ?>
     </fieldset>
     <?php else : ?>
     <input type="hidden" id="mepr_coupon_code-<?php echo esc_attr($product->ID); ?>" name="mepr_coupon_code"
     value="<?php echo ( isset($mepr_coupon_code) ) ? esc_attr(stripslashes($mepr_coupon_code)) : ''; ?>" />
     <?php endif; ?>
-
-    <?php if ($mepr_options->enable_spc_invoice && $product->adjusted_price($mepr_coupon_code) <= 0.00 && false === ( isset($_GET['ca']) && class_exists('MPCA_Corporate_Account') )) { ?>
-    <div class="mepr-transaction-invoice-wrapper" style="padding-top:10px">
-    <span class="mepr-invoice-loader mepr-hidden">
-      <img src="<?php echo esc_url(includes_url('js/thickbox/loadingAnimation.gif')); ?>"
-      alt="<?php esc_attr_e('Loading...', 'memberpress'); ?>"
-      title="<?php echo esc_attr_x('Loading icon', 'ui', 'memberpress'); ?>" width="100" height="10" />
-    </span>
-    <div>
-      <!-- Transaction Invoice shows up here  -->
-    </div>
-    </div>
-    <?php } ?>
-
 
     <?php if ($mepr_options->require_tos) : ?>
     <div class="mp-form-row mepr_tos">
@@ -282,39 +268,23 @@
         ?>
     </h1>
 
+    <?php if (($product->register_price_action !== 'hidden') && MeprHooks::apply_filters('mepr_checkout_show_terms', true, $product)) : ?>
     <div class="mp-form-row mepr_bold mepr_price">
       <div class="mepr_price_cell invoice-amount">
         <?php MeprProductsHelper::display_invoice($product, $mepr_coupon_code); ?>
       </div>
     </div>
+    <?php endif; ?>
 
 
     <div class="mepr-product-rows">
     <?php if ($payment_required || ! empty($product->plan_code)) : ?>
-        <?php if ($mepr_options->coupon_field_enabled) : ?>
-    <a class="have-coupon-link" data-prdid="<?php echo esc_attr($product->ID); ?>" href="">
-            <?php echo esc_html(MeprCouponsHelper::show_coupon_field_link_content($mepr_coupon_code)); ?>
-    </a>
-    <div class="mp-form-row mepr_coupon mepr_coupon_<?php echo esc_attr($product->ID); ?> mepr-hidden">
-      <div class="mp-form-label">
-        <label for="mepr_coupon_code<?php echo esc_attr($unique_suffix); ?>"><?php echo esc_html_x('Coupon Code:', 'ui', 'memberpress'); ?></label>
-      <span class="mepr-coupon-loader mepr-hidden">
-        <img src="<?php echo esc_url(includes_url('js/thickbox/loadingAnimation.gif')); ?>"
-        alt="<?php esc_attr_e('Loading...', 'memberpress'); ?>"
-        title="<?php echo esc_attr_x('Loading icon', 'ui', 'memberpress'); ?>" width="100" height="10" />
-      </span>
-      <span class="cc-error"><?php echo esc_html_x('Invalid Coupon', 'ui', 'memberpress'); ?></span>
-      <span class="cc-success"><?php echo esc_html_x('Coupon applied successfully', 'ui', 'memberpress'); ?></span>
-      </div>
-      <input type="text" id="mepr_coupon_code<?php echo esc_attr($unique_suffix); ?>" class="mepr-form-input mepr-coupon-code"
-      name="mepr_coupon_code"
-      value="<?php echo ( isset($mepr_coupon_code) ) ? esc_attr(stripslashes($mepr_coupon_code)) : ''; ?>"
-      data-prdid="<?php echo esc_attr($product->ID); ?>" />
-    </div>
-        <?php else : ?>
-    <input type="hidden" name="mepr_coupon_code"
-      value="<?php echo ( isset($mepr_coupon_code) ) ? esc_attr(stripslashes($mepr_coupon_code)) : ''; ?>" />
-        <?php endif; ?>
+        <?php
+        MeprHooks::do_action('mepr_checkout_coupon_field', $product, isset($mepr_coupon_code) ? $mepr_coupon_code : '', [
+            'field_id'  => 'mepr_coupon_code' . $unique_suffix,
+            'hidden_id' => null,
+        ]);
+        ?>
     <?php endif ?>
 
 

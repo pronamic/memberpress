@@ -76,54 +76,6 @@ jQuery(document).ready(function($) {
     $(this).removeClass('mepr-hover');
   });
 
-
-
-  $('.mepr-admin-notice.mepr-auto-open').each( function() {
-    var _this = this;
-
-    $.magnificPopup.open({
-      items: {
-        src: _this,
-        type: 'inline'
-      }
-    });
-  });
-
-  var mepr_stop_addon_notices = function(addon, cb) {
-    var args = {
-      action: 'mepr_addon_stop_notice',
-      addon: addon,
-    };
-
-    $.post(ajaxurl, args, cb, 'json');
-  };
-
-  $('.mepr-addon-stop-notices').on('click', function() {
-    var _this = this;
-    mepr_stop_addon_notices($(this).parent().data('addon'), function(response) {
-      if(typeof response.error === 'undefined') {
-        $.magnificPopup.close();
-      }
-      else {
-        alert(response.error);
-        $.magnificPopup.close();
-      }
-    });
-  });
-
-  $('.mepr-addon-activate, .mepr-addon-install').on('click', function() {
-    var _this = this;
-    mepr_stop_addon_notices($(this).parent().data('addon'), function(response) {
-      if(typeof response.error === 'undefined') {
-        location.href = $(_this).data('href');
-      }
-      else {
-        alert(response.error);
-        $.magnificPopup.close();
-      }
-    });
-  });
-
   $('.mepr-confirm').on('click', function(e) {
     var confirm_message = $(this).data('message');
 
@@ -205,10 +157,6 @@ jQuery(document).ready(function($) {
 
     var notice = $(this).closest('.notice');
 
-    if( notice.hasClass('mepr-notice-dismiss-fee-notice') ){
-      return;
-    }
-
     $.ajax({
       url: MeprAdminShared.ajax_url,
       method: 'POST',
@@ -219,24 +167,6 @@ jQuery(document).ready(function($) {
         secret: notice.data('secret')
       }
     })
-  });
-
-  $('body').on('click', '.mepr-notice-dismiss-fee-notice button.notice-dismiss', function (e) {
-
-    $.ajax({
-      url: MeprAdminShared.ajax_url,
-      method: 'POST',
-      data: {
-        action: 'mepr_dismiss_fee_notice_drm',
-        _ajax_nonce: MeprAdminShared.dismiss_notice_nonce,
-      }
-    })
-  });
-
-  $('body').on('click', 'a.mepr-btn-fee-learnmore', function (e) {
-    e.preventDefault();
-    $('#mepr-drm-fee-notice-wrapper').hide();
-    $('body').addClass('mepr-locked mepr-notice-modal-active');
   });
 
   var enabling_stripe_tax = false;
@@ -265,8 +195,8 @@ jQuery(document).ready(function($) {
     .done(function (response) {
       if(response && typeof response.success === 'boolean') {
         if(response.success) {
-          $.magnificPopup.open({
-            mainClass: 'mepr-shared-mfp',
+          $.meprDialog.open({
+            mainClass: 'mepr-shared-dialog',
             items: {
               src: '#mepr-stripe-tax-enabled-popup',
               type: 'inline'
@@ -276,8 +206,8 @@ jQuery(document).ready(function($) {
           $button.closest('.notice').remove();
         }
         else if(response.data === false) {
-          $.magnificPopup.open({
-            mainClass: 'mepr-shared-mfp',
+          $.meprDialog.open({
+            mainClass: 'mepr-shared-dialog',
             items: {
               src: '#mepr-stripe-tax-inactive-popup',
               type: 'inline'
@@ -310,9 +240,9 @@ jQuery(document).ready(function($) {
       }
     });
 
-    if($.magnificPopup) {
-      $.magnificPopup.open({
-        mainClass: 'mepr-shared-mfp',
+    if($.meprDialog) {
+      $.meprDialog.open({
+        mainClass: 'mepr-shared-dialog',
         items: {
           src: '#mepr-stripe-tax-no-popup',
           type: 'inline'
