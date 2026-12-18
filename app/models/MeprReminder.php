@@ -232,6 +232,43 @@ class MeprReminder extends MeprCptModel
     }
 
     /**
+     * Get the trigger pairs offered for a reminder, as `{timing}_{event}` keys.
+     *
+     * @return array<string, string> Pair to label.
+     */
+    public static function trigger_options()
+    {
+        return MeprHooks::apply_filters('mepr_reminder_trigger_options', [
+            'after_member-signup'    => __('after Member Signs Up', 'memberpress'),
+            'after_signup-abandoned' => __('after Signup Abandoned', 'memberpress'),
+            'before_sub-expires'     => __('before Subscription Expires', 'memberpress'),
+            'after_sub-expires'      => __('after Subscription Expires', 'memberpress'),
+            'before_sub-renews'      => __('before Subscription Renews', 'memberpress'),
+            'after_sub-renews'       => __('after Subscription Renews', 'memberpress'),
+            'before_sub-trial-ends'  => __('before Subscription Trial Ends', 'memberpress'),
+            'before_cc-expires'      => __('before Credit Card Expires', 'memberpress'),
+            'after_cc-expires'       => __('after Credit Card Expires', 'memberpress'),
+        ]);
+    }
+
+    /**
+     * Build the title generated from the trigger.
+     *
+     * @return string
+     */
+    public function generated_title(): string
+    {
+        return sprintf(
+            // Translators: %1$d: trigger length, %2$s: trigger interval, %3$s: trigger timing, %4$s: trigger event name.
+            __('%1$d %2$s %3$s %4$s', 'memberpress'),
+            $this->trigger_length,
+            strtolower($this->get_trigger_interval_str()),
+            $this->trigger_timing,
+            $this->trigger_event_name()
+        );
+    }
+
+    /**
      * Store the reminder's metadata.
      *
      * @return void
@@ -250,14 +287,7 @@ class MeprReminder extends MeprCptModel
         }
 
         if (!$skip_name_override) {
-            $title = sprintf(
-                // Translators: %1$d: trigger length, %2$s: trigger interval, %3$s: trigger timing, %4$s: trigger event name.
-                __('%1$d %2$s %3$s %4$s', 'memberpress'),
-                $this->trigger_length,
-                strtolower($this->get_trigger_interval_str()),
-                $this->trigger_timing,
-                $this->trigger_event_name()
-            );
+            $title = $this->generated_title();
 
             // Direct SQL so we don't issue any actions / filters
             // in WP itself that could get us in an infinite loop.
@@ -269,6 +299,14 @@ class MeprReminder extends MeprCptModel
             ));
         }
 
+        if (!$skip_name_override) {
+            update_post_meta($id, '_mepr_reminder_title_generated', $title);
+        } elseif (metadata_exists('post', $id, '_mepr_reminder_title_generated')) {
+            $generated = get_post_meta($id, '_mepr_reminder_title_generated', true);
+            if ($generated !== MeprAppCtrl::get_param('post_title')) {
+                update_post_meta($id, '_mepr_reminder_title_generated', '');
+            }
+        }
         update_post_meta($id, self::$trigger_length_str, $this->trigger_length);
         update_post_meta($id, self::$trigger_interval_str, $this->trigger_interval);
         update_post_meta($id, self::$trigger_timing_str, $this->trigger_timing);

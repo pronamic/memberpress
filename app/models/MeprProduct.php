@@ -427,6 +427,16 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
     }
 
     /**
+     * Product types other than membership.
+     *
+     * @return string[]
+     */
+    public static function non_membership_types(): array
+    {
+        return array_values(array_diff(self::types(), [self::TYPE_MEMBERSHIP]));
+    }
+
+    /**
      * Product types currently offered in the UI (admin type dropdown and shop tabs).
      * TYPE_PHYSICAL is valid but hidden for now — add it here to re-enable it everywhere.
      *
@@ -987,6 +997,25 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
     }
 
     /**
+     * The products whose effective type is membership. Every product is one while the cart is off.
+     *
+     * @param  MeprProduct[] $products Products.
+     * @return MeprProduct[]
+     */
+    public static function memberships_only(array $products): array
+    {
+        $memberships = [];
+
+        foreach ($products as $product) {
+            if ($product->effective_type() === self::TYPE_MEMBERSHIP) {
+                $memberships[] = $product;
+            }
+        }
+
+        return $memberships;
+    }
+
+    /**
      * Get whether the registration page is enabled for this product.
      *
      * Returns true when meta is absent (backward compat for existing products
@@ -1163,8 +1192,9 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
                 $lt = $old_sub->latest_txn();
 
                 if ($lt instanceof MeprTransaction && $lt->id > 0) {
+                    // The old amount is in its transaction's currency; the product price is in the display currency.
                     $r = MeprUtils::calculate_proration(
-                        $lt->amount,
+                        MeprCurrencyService::to_display_currency($lt->amount, (string) $lt->currency),
                         $product_price,
                         $old_sub->days_in_this_period(),
                         $days_in_new_period,
@@ -1182,8 +1212,9 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
                 $txn = $current_user->lifetime_subscription_in_group($grp->ID);
                 if ($txn && MeprUtils::format_float($txn->amount) > 0.00) {
                     // Don't update this below if the latest payment was for 0.00.
+                    // The old amount is in its transaction's currency; the product price is in the display currency.
                     $r = MeprUtils::calculate_proration(
-                        $txn->amount,
+                        MeprCurrencyService::to_display_currency($txn->amount, (string) $txn->currency),
                         $product_price,
                         $txn->days_in_this_period(),
                         $days_in_new_period,
@@ -1458,7 +1489,15 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
     }
 
     /**
-     * Can this product be purchased?
+     * Can the current user buy this product?
+     *
+     * A callback on mepr_can_you_buy_me_override decides before any of these
+     * checks. Admins can always buy it. A member subscribed to it cannot buy it
+     * again unless it allows simultaneous subscriptions or renewal. A member in
+     * the prorated trial from a switch within its group cannot switch again;
+     * mepr_allow_multiple_upgrades_downgrades can allow the switch, and its
+     * answer is final. Anything else is left to the mepr_can_you_buy_me
+     * filter, which allows the purchase unless a callback refuses it.
      *
      * @return boolean
      */
@@ -1486,10 +1525,6 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
             return false;
         }
 
-        if (empty($this->who_can_purchase)) {
-            return true; // No rules exist so everyone can purchase.
-        }
-
         // Do not allow upgrades/downgrades during a pro-rated trial period from a previous upgrade/downgrade.
         if ($user instanceof MeprUser) {
             $group = $this->group();
@@ -1501,36 +1536,7 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
             }
         }
 
-        foreach ($this->who_can_purchase as $who) {
-            // Give Developers a chance to hook in here
-            // Return true or false if you run your own custom handling here
-            // Otherwise return string 'no_custom' if MemberPress should handle the processing.
-            $custom = MeprHooks::apply_filters('mepr_who_can_purchase_custom_check', 'no_custom', $who, $this);
-
-            if ($custom !== 'no_custom' && is_bool($custom)) {
-                return $custom;
-            }
-
-            if ($who->user_type === 'disabled') {
-                return false;
-            }
-
-            if ($who->user_type === 'everyone') {
-                return true;
-            }
-
-            if ($who->user_type === 'guests' && !MeprUtils::is_user_logged_in()) {
-                return true; // If not a logged in member they can purchase.
-            }
-
-            if ($who->user_type === 'members' && MeprUtils::is_user_logged_in()) {
-                if ($user instanceof MeprUser && $user->can_user_purchase($who, $this->ID)) {
-                    return true;
-                }
-            }
-        }
-
-        return false; // If we make it here, nothing applied so let's return false.
+        return (bool) MeprHooks::apply_filters('mepr_can_you_buy_me', true, $this, $user);
     }
 
     // This is really only used for annual renewals currently
@@ -1760,9 +1766,12 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
      */
 
     /**
-     * Get the payment methods for the product.
+     * Get the ids of the payment methods a checkout for the product can offer.
      *
-     * @return array
+     * These are the active payment methods, without the free and manual ones.
+     * Checkout narrows them further through the mepr_options_helper_payment_methods filter.
+     *
+     * @return string[]
      */
     public function payment_methods()
     {
@@ -1773,17 +1782,7 @@ class MeprProduct extends MeprCptModel implements MeprProductInterface
         unset($pms['free']);
         unset($pms['manual']);
 
-        $pmkeys = array_keys($pms);
-
-        if (
-            isset($this->custom_payment_methods) and
-            !is_null($this->custom_payment_methods) and
-            is_array($this->custom_payment_methods)
-        ) {
-            return array_intersect($this->custom_payment_methods, $pmkeys);
-        }
-
-        return $pmkeys;
+        return array_keys($pms);
     }
 
     /**

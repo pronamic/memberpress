@@ -3,15 +3,7 @@
 }
 $account_link = MeprDrmHelper::get_drm_link(MeprDrmHelper::DRM_LOCKED, 'general', 'account');
 
-$fee_disclosure_percent = MeprDrmHelper::format_fee_disclosure_percent();
-$fee_disclosure         = '';
-if ('' !== $fee_disclosure_percent) {
-    $fee_disclosure = sprintf(
-        // Translators: %s: fee percentage, a number that may include decimals.
-        __('Also note: while your license is inactive, a %s%% fee applies to each transaction.', 'memberpress'),
-        $fee_disclosure_percent
-    );
-}
+$fee_disclosure = MeprDrmHelper::fee_disclosure(MeprDrmHelper::site_license_fee(), true);
 
 $mepr_drm_modal_js = <<<'JS'
    jQuery(document).ready(function($) {

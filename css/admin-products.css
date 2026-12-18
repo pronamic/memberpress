@@ -26,20 +26,7 @@ div#product_options_wrapper {
   border:1px dashed silver;
 }
 
-/* Who can purchase meta box */
-ol#who-can-purchase-list {
-  margin-top:10px;
-  margin-bottom:10px;
-}
-
-span.who_have_purchased {
-  display:none;
-}
-
-div#who_can_purchase_hidden_row {
-  display:none;
-}
-
+/* Permissions meta box */
 div#cannot_purchase_message label {
   display:block;
   margin-top:10px;
@@ -222,7 +209,6 @@ div#mepr-product-thank-you-message {
 
 #mepr-product-manually-place-form,
 #mepr-custom-login-redirect-urls,
-#mepr-product-payment-methods-wrap,
 #mepr-product-profile-fields-wrap,
 #mepr-product-disable-address-fields-wrap,
 #mepr-product-allow-gifting-fields-wrap,
@@ -262,8 +248,6 @@ div#mepr-product-additional-shortcodes-area {
   margin-bottom:10px;
 }
 
-#mepr-product-inactive-payment-methods-title,
-#mepr-product-inactive-payment-methods,
 #mepr-product-inactive-profile-fields-title,
 #mepr-product-inactive-profile-fields {
   color: #888;

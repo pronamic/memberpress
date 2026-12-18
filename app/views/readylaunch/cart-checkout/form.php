@@ -142,6 +142,7 @@ $checkout_data_json = wp_json_encode($checkout_data);
                 class="mepr-checkout-step"
                 data-step="<?php echo esc_attr($step['id']); ?>"
                 data-step-index="<?php echo esc_attr($index); ?>"
+                data-step-view="<?php echo esc_attr($step['view']); ?>"
                 data-validate-action="<?php echo esc_attr($step['validate_action'] ?? ''); ?>"
                 <?php echo $visible ? '' : 'style="display:none;"'; ?>
             >

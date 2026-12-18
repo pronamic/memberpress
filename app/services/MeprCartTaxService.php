@@ -395,10 +395,8 @@ class MeprCartTaxService
      *     'net_amount' => float,       // exclusive net (equals $line_after_discount when exclusive)
      *   ]
      *
-     * Inclusive (`tax_calc_type=inclusive`): mirrors legacy `set_subtotal()` —
-     * unrounded net via `price / (1 + rate/100)`, then `PHP_ROUND_HALF_DOWN` on tax
-     * (same as `MeprUser::calculate_tax()`). Charged total is `net_amount + amount`
-     * and may differ from the listed line by a penny on awkward figures.
+     * The line is split by {@see self::tax_amounts_for_rate()}, which documents
+     * the inclusive and exclusive rounding.
      *
      * Returns zero tax with `net_amount` = `$line_after_discount` when exempt / zero rate.
      *
@@ -493,6 +491,17 @@ class MeprCartTaxService
      * Used for live calc after rate lookup, and to re-apply a frozen rate at
      * completion when the line charge changes (qty) without re-querying providers.
      *
+     * Inclusive (`tax_calc_type=inclusive`): the unrounded net is
+     * `price / (1 + rate/100)` and the tax on it rounds half down, the same
+     * carve as `MeprUser::calculate_tax_from_gross()`. The net is then
+     * recomposed from the rounded parts, so `net_amount + amount` may differ
+     * from the listed line by a penny on awkward figures.
+     *
+     * Exclusive: the tax on the line rounds half up, the same as
+     * `MeprUser::calculate_tax()`, as Stripe rounds the tax on an exclusive price.
+     *
+     * Both round through {@see MeprTaxRate::blended_tax()}.
+     *
      * @param float $line_after_discount Line total after coupon/discount.
      * @param float $rate                Tax rate percentage.
      *
@@ -511,22 +520,15 @@ class MeprCartTaxService
         }
 
         if (self::is_inclusive()) {
-            // Legacy parity: MeprUser::calculate_subtotal() then calculate_tax().
-            $net_raw = $line_after_discount / (1 + ($rate / 100.0));
-            $tax_raw = $net_raw * ($rate / 100.0);
-            if (version_compare(phpversion(), '8.4.0', '>=')) {
-                $tax_raw = round($tax_raw, 6);
-            }
-            $amount     = round($tax_raw, 2, PHP_ROUND_HALF_DOWN);
+            // The half-down carve of MeprUser::calculate_tax_from_gross(),
+            // with the net recomposed from the rounded parts.
+            $net_raw    = $line_after_discount / (1 + ($rate / 100.0));
+            $amount     = MeprTaxRate::blended_tax($net_raw, $rate, 2, PHP_ROUND_HALF_DOWN);
             $total      = (float) MeprUtils::format_float($net_raw + $amount, 2);
             $net_amount = (float) MeprUtils::format_float($total - $amount, 2);
         } else {
             $net_amount = $line_after_discount;
-            $tax_raw    = $line_after_discount * ($rate / 100.0);
-            if (version_compare(phpversion(), '8.4.0', '>=')) {
-                $tax_raw = round($tax_raw, 6);
-            }
-            $amount = round($tax_raw, 2, PHP_ROUND_HALF_DOWN);
+            $amount     = MeprTaxRate::blended_tax($line_after_discount, $rate, 2, PHP_ROUND_HALF_UP);
         }
 
         return [

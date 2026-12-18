@@ -556,9 +556,7 @@ abstract class MeprBaseGateway
                 // Trial pmt is included in the Subscription profile at gateway (PayPal mostly).
                 $sub = $txn->subscription();
                 if (!$this->can('subscription-trial-payment') && $sub !== false && $sub->trial && $sub->trial_amount > 0.00) {
-                    $calculate_taxes = (bool) get_option('mepr_calculate_taxes');
-                    $tax_inclusive   = $mepr_options->attr('tax_calc_type') === 'inclusive';
-                    $txn->set_subtotal($calculate_taxes && $tax_inclusive ? $sub->trial_total : $sub->trial_amount);
+                    $txn->set_subtotal($sub->listed_trial_amount());
                     $this->email_status("Calling process_trial_payment ...\n\n" . MeprUtils::object_to_string($txn) . "\n\n" . MeprUtils::object_to_string($sub), $this->settings->debug);
                     $this->process_trial_payment($txn);
                 }
@@ -809,6 +807,19 @@ abstract class MeprBaseGateway
     abstract public function force_ssl();
 
     /**
+     * Renews the locks this request holds before a gateway request, so a long call cannot outlive them.
+     *
+     * Every request helper of a gateway calls this first.
+     *
+     * @return void
+     * @throws MeprGatewayLockedException When a held lock was lost, before anything is sent.
+     */
+    protected function before_gateway_request()
+    {
+        MeprLock::renew_held();
+    }
+
+    /**
      * Sends an email status message.
      *
      * @param string  $message The message to send.
@@ -822,7 +833,7 @@ abstract class MeprBaseGateway
             // Send notification email to admin user (to and from the admin user)
             // Translators: In this string, %1$s is the Blog Name/Title and %2$s is the Name of the Payment Method.
             $subject = sprintf(__('[%1$s] %2$s Debug Email', 'memberpress'), MeprUtils::blogname(), $this->name);
-            MeprUtils::wp_mail_to_admin($subject, $message);
+            MeprUtils::wp_mail_to_admin($subject, MeprGatewayLogRedactor::scrub((string) $message));
         }
     }
 
@@ -1018,6 +1029,23 @@ abstract class MeprBaseGateway
     public function get_current_period_seconds(MeprSubscription $sub): ?int
     {
         return null;
+    }
+
+    /**
+     * Whether an active license would lower the fee this gateway's payment
+     * service will charge on each transaction, and that fee.
+     *
+     * The license warnings mention a fee only when an active license would
+     * lower one the site will be charged. A gateway that charges no such fee
+     * has nothing to mention; one that does overrides this with its service's
+     * answer. It is called while license warnings are built on admin page
+     * loads, so an override that asks a remote service caches the answer.
+     *
+     * @return MeprLicenseFee
+     */
+    public function license_fee(): MeprLicenseFee
+    {
+        return MeprLicenseFee::none();
     }
 
     /**

@@ -172,8 +172,8 @@ class MeprMembersCtrl extends MeprBaseCtrl
             // 'col_active_sub_count' => __('Enabled Subscriptions'),
             // 'col_suspended_sub_count' => __('Paused Subscriptions'),
             // 'col_cancelled_sub_count' => __('Stopped Subscriptions'),
-            'col_memberships'          => __('Products', 'memberpress'),
-            'col_inactive_memberships' => __('Inactive Products', 'memberpress'),
+            'col_memberships'          => __('Memberships', 'memberpress'),
+            'col_inactive_memberships' => __('Inactive Memberships', 'memberpress'),
             'col_last_login_date'      => __('Last Login', 'memberpress'),
             'col_login_count'          => __('Logins', 'memberpress'),
             'col_total_spent'          => __('Value', 'memberpress'),
@@ -476,10 +476,10 @@ class MeprMembersCtrl extends MeprBaseCtrl
         if (MeprAppCtrl::get_param('page') === 'memberpress-members') {
             $membership = MeprAppCtrl::get_param('membership', false);
             $status     = MeprAppCtrl::get_param('status', 'all');
-            $prds       = MeprCptModel::all('MeprProduct', false, [
+            $prds       = MeprProduct::memberships_only(MeprCptModel::all('MeprProduct', false, [
                 'orderby' => 'title',
                 'order'   => 'ASC',
-            ]);
+            ]));
             MeprView::render('/admin/members/search_box', compact('membership', 'status', 'prds'));
         }
     }

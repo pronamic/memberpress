@@ -120,6 +120,24 @@ class Credentials
     }
 
     /**
+     * Set the domain the license was activated on.
+     *
+     * Once stored, {@see self::getDomain()} returns it instead of the resolved domain. The write
+     * is skipped when the domain is supplied via environment variable or constant, since that
+     * value always takes precedence. Pass an empty string to clear it.
+     *
+     * @param  string  $domain The activated domain.
+     * @param  boolean $silent See {@see self::setCredential()}.
+     * @return boolean
+     *
+     * @throws \Exception When $silent is false and env/const supplies the domain.
+     */
+    public function setActivatedDomain(string $domain, bool $silent = true): bool
+    {
+        return $this->setCredential(self::DOMAIN_BASENAME, $domain, $silent);
+    }
+
+    /**
      * Get credentials from environment variables, constants, or database in that order.
      *
      * @param  string $credentialName The base name of the credential to retrieve.
@@ -134,13 +152,13 @@ class Credentials
         }
         switch ($credentialName) {
             case self::LICENSE_KEY_BASENAME:
-                return (string) $this->plugin->resolveLicenseKey();
+                return $this->plugin->resolveLicenseKey();
             case self::DOMAIN_BASENAME:
-                return (string) $this->plugin->resolveDomain();
+                return $this->plugin->resolveActivatedDomain() ?: $this->plugin->resolveDomain();
             case self::EMAIL_BASENAME:
-                return (string) $this->plugin->resolveEmail();
+                return $this->plugin->resolveEmail();
             case self::API_TOKEN_BASENAME:
-                return (string) $this->plugin->resolveApiToken();
+                return $this->plugin->resolveApiToken();
             default:
                 return '';
         }
@@ -178,6 +196,8 @@ class Credentials
         switch ($credentialName) {
             case self::LICENSE_KEY_BASENAME:
                 return $this->plugin->storeLicenseKey($value);
+            case self::DOMAIN_BASENAME:
+                return $this->plugin->storeActivatedDomain($value);
             default:
                 throw new \LogicException("No store configured for the {$credentialName} credential.");
         }

@@ -209,7 +209,7 @@ class MeprUsage
         $memberships = [];
         foreach ($objs as $obj) {
             // $mq = $q . $wpdb->prepare(" AND product_id=%d", $obj->ID);
-            $memberships[] = [
+            $entry = [
                 'amount'                     => $obj->price,
                 'recurring'                  => !$obj->is_one_time_payment(),
                 'period_type'                => $obj->period_type,
@@ -220,10 +220,8 @@ class MeprUsage
                 'thank_you_page_enabled'     => (bool) $obj->thank_you_page_enabled,
                 'thank_you_page_type'        => $obj->thank_you_page_type,
                 'welcome_email_enabled'      => !empty($obj->emails['MeprUserProductWelcomeEmail']['enabled']),
-                'customize_payment_methods'  => (bool) $obj->customize_payment_methods,
                 'customize_profile_fields'   => (bool) $obj->customize_profile_fields,
                 'simultaneous_subscriptions' => (bool) $obj->simultaneous_subscriptions,
-                'who_can_purchase'           => $this->who_can_purchase($obj),
                 'is_highlighted'             => (bool) $obj->is_highlighted,
                 'pricing_title'              => $obj->pricing_title !== $obj->post_title,
                 'pricing_display'            => $obj->pricing_display,
@@ -240,6 +238,8 @@ class MeprUsage
                 'product_type'               => $obj->stored_type(),
             // 'weekly_transactions' => $wpdb->get_var($mq),
             ];
+
+            $memberships[] = MeprHooks::apply_filters('mepr_usage_membership_data', $entry, $obj);
         }
 
         return $memberships;
@@ -285,31 +285,6 @@ class MeprUsage
         }
 
         return $counts;
-    }
-
-    /**
-     * Returns a comma-separated list of user types who can purchase the given product
-     *
-     * @param  MeprProduct $product The product to check.
-     * @return string
-     */
-    private function who_can_purchase($product)
-    {
-        $who_can_purchase = '';
-
-        if (is_array($product->who_can_purchase)) {
-            $user_types = [];
-
-            foreach ($product->who_can_purchase as $who) {
-                if (isset($who->user_type)) {
-                    $user_types[] = $who->user_type;
-                }
-            }
-
-            $who_can_purchase = join(', ', $user_types);
-        }
-
-        return $who_can_purchase;
     }
 
     /**
@@ -430,11 +405,6 @@ class MeprUsage
             'currency_symbol'                    => $mepr_options->currency_symbol,
             'currency_symbol_after'              => $mepr_options->currency_symbol_after,
             'global_styles'                      => $mepr_options->global_styles,
-            'authorize_seo_views'                => $mepr_options->authorize_seo_views,
-            'seo_unauthorized_noindex'           => $mepr_options->seo_unauthorized_noindex,
-            'paywall_enabled'                    => $mepr_options->paywall_enabled,
-            'paywall_num_free_views'             => $mepr_options->paywall_num_free_views,
-            'disable_mod_rewrite'                => $mepr_options->disable_mod_rewrite,
             'hide_admin_bar_menu'                => $mepr_options->hide_admin_bar_menu,
             'enable_wp_rest_api_protection'      => $mepr_options->enable_wp_rest_api_protection,
             'asynchronous_emails'                => (bool) get_option('mepr-bkg-email-jobs-enabled'),

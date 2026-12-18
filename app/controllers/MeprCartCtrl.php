@@ -790,6 +790,9 @@ class MeprCartCtrl extends MeprBaseCartCtrl
 
         $show_tax = $order->should_display_tax($transactions);
 
+        // Members cancel here only when the site lets them, as on the classic Subscriptions page.
+        $allow_cancel_subs = (bool) MeprOptions::fetch()->allow_cancel_subs;
+
         // One cart-owned view in every template mode (classic CL, RL off, FSE).
         MeprView::render('/readylaunch/cart/order-detail', compact(
             'order',
@@ -797,7 +800,8 @@ class MeprCartCtrl extends MeprBaseCartCtrl
             'account_url',
             'delim',
             'customer_notes',
-            'show_tax'
+            'show_tax',
+            'allow_cancel_subs'
         ));
     }
 
@@ -979,6 +983,12 @@ class MeprCartCtrl extends MeprBaseCartCtrl
 
         if ($sub->status !== MeprSubscription::$active_str) {
             wp_send_json_error(['message' => __('This subscription is not active.', 'memberpress')]);
+        }
+
+        if (!MeprOptions::fetch()->allow_cancel_subs) {
+            wp_send_json_error([
+                'message' => __('This subscription cannot be cancelled here. Please contact support.', 'memberpress'),
+            ]);
         }
 
         // Determine the access-end date from the expiring transaction — cancellation stops

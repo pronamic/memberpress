@@ -16,7 +16,12 @@ if ($mepr_options->show_fname_lname && MeprHooks::apply_filters('mepr_stripe_pop
     );
 }
 
-if ($mepr_options->show_address_fields && MeprHooks::apply_filters('mepr_stripe_populate_address_fields', true)) {
+// A form that shows the address fields does not also carry the saved address.
+if (
+    empty($shows_address_fields)
+    && $mepr_options->show_address_fields
+    && MeprHooks::apply_filters('mepr_stripe_populate_address_fields', true)
+) {
     foreach ($mepr_options->address_fields as $address_field) {
         printf(
             '<input type="hidden" name="%s" value="%s" />',

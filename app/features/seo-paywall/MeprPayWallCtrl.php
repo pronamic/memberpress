@@ -5,7 +5,7 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * Controlls search engine access to protected content and PayWall related stuff
+ * Controls search engine access to protected content, the PayWall, and their settings.
  */
 class MeprPayWallCtrl extends MeprBaseCtrl
 {
@@ -18,6 +18,14 @@ class MeprPayWallCtrl extends MeprBaseCtrl
     public static $cookie_name = 'mp3pi141592pw'; // CDN's and caching plugins/varnish etc should NOT cache any pages where this cookie is set.
 
     /**
+     * Whether the pre-content check still protected the content of the post being viewed (false = let through), by
+     * post ID, for this request.
+     *
+     * @var boolean[]
+     */
+    private static $hide_comments = [];
+
+    /**
      * Load the hooks.
      *
      * @return void
@@ -26,12 +34,87 @@ class MeprPayWallCtrl extends MeprBaseCtrl
     {
         add_filter('mepr_pre_run_rule_content', 'MeprPayWallCtrl::allow_search_engines_content', 15, 3);
         add_filter('mepr_pre_run_rule_redirection', 'MeprPayWallCtrl::allow_search_engines_redirection', 15, 3);
+        add_filter('mepr_rule_comments', 'MeprPayWallCtrl::show_comments_when_let_through', 10, 2);
         add_action('wp_head', 'MeprPayWallCtrl::add_noarchive_to_wp_head');
 
         // Same hooks, different purpose and priority.
         add_filter('mepr_pre_run_rule_content', 'MeprPayWallCtrl::paywall_allow_through_content', 10, 3);
         add_filter('mepr_pre_run_rule_redirection', 'MeprPayWallCtrl::paywall_allow_through_redirection', 10, 3);
         add_action('template_redirect', 'MeprPayWallCtrl::paywall_update_cookie');
+
+        add_action('mepr_display_general_options', 'MeprPayWallCtrl::display_options');
+        add_action('mepr_options_admin_enqueue_script', 'MeprPayWallCtrl::enqueue_options_script');
+        add_action('mepr_process_options', 'MeprPayWallCtrl::store_options');
+        add_filter('mepr_usage_snapshot', 'MeprPayWallCtrl::add_usage_data');
+    }
+
+    /**
+     * Render the SEO & PayWall section of the General settings tab.
+     *
+     * @return void
+     */
+    public static function display_options(): void
+    {
+        MeprView::render('/admin/options/seo-paywall', ['mepr_options' => MeprOptions::fetch()], [__DIR__ . '/views']);
+    }
+
+    /**
+     * Enqueue the script that reveals each setting's dependent field.
+     *
+     * @return void
+     */
+    public static function enqueue_options_script(): void
+    {
+        wp_enqueue_script(
+            'mepr-seo-paywall-options',
+            plugins_url('js/admin-options.js', __FILE__),
+            ['jquery'],
+            MEPR_VERSION,
+            true
+        );
+    }
+
+    /**
+     * Save the section's settings from the options form submission.
+     *
+     * The settings are written only when the section was on the page, so a
+     * save from a form without it leaves them as they are. The options
+     * object is stored by the form handler after this runs.
+     *
+     * @param  array $params The posted options form parameters.
+     * @return void
+     */
+    public static function store_options(array $params): void
+    {
+        if (!isset($params['mepr_present']['seo_paywall'])) {
+            return;
+        }
+
+        $mepr_options = MeprOptions::fetch();
+
+        $mepr_options->authorize_seo_views      = isset($params[$mepr_options->authorize_seo_views_str]);
+        $mepr_options->seo_unauthorized_noindex = isset($params[$mepr_options->seo_unauthorized_noindex_str]);
+        $mepr_options->paywall_enabled          = isset($params[$mepr_options->paywall_enabled_str]);
+        $mepr_options->paywall_num_free_views   = (int) ($params[$mepr_options->paywall_num_free_views_str] ?? 1);
+    }
+
+    /**
+     * Add the section's settings to the usage snapshot's options.
+     *
+     * @param  array $snapshot The usage snapshot.
+     * @return array
+     */
+    public static function add_usage_data(array $snapshot): array
+    {
+        $mepr_options = MeprOptions::fetch();
+
+        // The snapshot's options block is a list holding one array of settings.
+        $snapshot['options'][0]['authorize_seo_views']      = $mepr_options->authorize_seo_views;
+        $snapshot['options'][0]['seo_unauthorized_noindex'] = $mepr_options->seo_unauthorized_noindex;
+        $snapshot['options'][0]['paywall_enabled']          = $mepr_options->paywall_enabled;
+        $snapshot['options'][0]['paywall_num_free_views']   = $mepr_options->paywall_num_free_views;
+
+        return $snapshot;
     }
 
     /**
@@ -165,12 +248,13 @@ class MeprPayWallCtrl extends MeprBaseCtrl
     /**
      * Allow through.
      *
-     * @param  string $type The type.
+     * @param  string        $type The type.
+     * @param  \WP_Post|null $post The post being accessed. Defaults to the current post.
      * @return boolean
      */
-    public static function paywall_allow_through($type = 'content')
+    public static function paywall_allow_through($type = 'content', $post = null)
     {
-        $post         = MeprUtils::get_current_post();
+        $post         = $post instanceof WP_Post ? $post : MeprUtils::get_current_post();
         $mepr_options = MeprOptions::fetch();
 
         // Do nothing if the member is logged in.
@@ -201,6 +285,8 @@ class MeprPayWallCtrl extends MeprBaseCtrl
                 return true;
             }
         }
+
+        return false;
     }
 
     /**
@@ -217,10 +303,46 @@ class MeprPayWallCtrl extends MeprBaseCtrl
             return false; // Need to return false here to allow SE through the blocks.
         }
 
-        $hide_comments = $protect ? '__return_true' : '__return_false';
-        add_filter('mepr_rule_comments', $hide_comments);
+        // Remembered per post, so another post's content rendered later on the page can't change it, and only for the
+        // post the request is for: elsewhere (archives, bbPress pages) a post can be let through just for a teaser.
+        if ($post instanceof WP_Post && is_singular() && (int) get_queried_object_id() === (int) $post->ID) {
+            self::$hide_comments[$post->ID] = (bool) $protect;
+        }
 
         return $protect;
+    }
+
+    /**
+     * Shows a post's comments to a visitor the paywall or the pre-content check lets through to that post's content.
+     *
+     * Otherwise the value is left alone, so a site that opens comments with this filter keeps them open.
+     *
+     * @param boolean       $hide Whether the post's comments are hidden.
+     * @param \WP_Post|null $post The post. Defaults to the current post for callers that do not pass one.
+     *
+     * @return boolean
+     */
+    public static function show_comments_when_let_through($hide, $post = null)
+    {
+        $post = $post instanceof WP_Post ? $post : MeprUtils::get_current_post();
+
+        if (!$post instanceof WP_Post) {
+            return $hide;
+        }
+
+        // The pre-content check let the visitor through to the post being viewed.
+        if (isset(self::$hide_comments[$post->ID]) && !self::$hide_comments[$post->ID]) {
+            return false;
+        }
+
+        // A free view of this post, not of whichever post the page is for. Checked directly so it holds before
+        // the_content runs and in requests where the pre-content check never runs (REST, ajax, feeds, comment
+        // submission).
+        if (self::paywall_allow_through('content', $post)) {
+            return false;
+        }
+
+        return $hide;
     }
 
     /**

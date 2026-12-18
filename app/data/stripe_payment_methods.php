@@ -76,12 +76,6 @@ return MeprHooks::apply_filters('mepr_stripe_payment_methods', [
         'capabilities' => ['payment_intents'],
     ],
     [
-        'key'          => 'giropay',
-        'name'         => 'Giropay',
-        'currencies'   => ['EUR'],
-        'capabilities' => ['payment_intents'],
-    ],
-    [
         'key'          => 'ideal',
         'name'         => 'iDEAL',
         'currencies'   => ['EUR'],

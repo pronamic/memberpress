@@ -44,7 +44,9 @@ class MeprDbCtrl extends MeprBaseCtrl
         // DB upgrades will happen here, as a non-blocking process hopefully.
         add_action('init', [$this,'upgrade_needed'], 1);
         add_action('admin_notices', [$this,'maybe_show_migration_error']);
+        add_action('admin_notices', [$this,'maybe_show_gateway_log_warning']);
         add_action('network_admin_notices', [$this,'maybe_show_migration_error']);
+        add_action('network_admin_notices', [$this,'maybe_show_gateway_log_warning']);
         add_action('wp_ajax_mepr_db_upgrade', [$this,'ajax_db_upgrade']);
         add_action('wp_ajax_mepr_db_upgrade_success', [$this,'ajax_db_upgrade_success']);
         add_action('wp_ajax_mepr_db_upgrade_not_needed', [$this,'ajax_db_upgrade_not_needed']);
@@ -125,6 +127,37 @@ class MeprDbCtrl extends MeprBaseCtrl
             '<div class="notice notice-error"><p><strong>%1$s</strong> %2$s</p></div>',
             esc_html__('MemberPress database upgrade:', 'memberpress'),
             esc_html($error)
+        );
+    }
+
+    /**
+     * Warn administrators about gateway logs that need manual removal.
+     *
+     * @return void
+     */
+    public function maybe_show_gateway_log_warning()
+    {
+        $files = get_option('mepr_gateway_log_purge_warning', []);
+        if (!$files || !MeprUtils::is_mepr_admin()) {
+            return;
+        }
+        $files = array_values(array_filter($files, static function ($file) {
+            $path = WP_CONTENT_DIR . '/' . basename($file);
+            clearstatcache(true, $path);
+            return file_exists($path) || is_link($path);
+        }));
+        if (!$files) {
+            delete_option('mepr_gateway_log_purge_warning');
+            return;
+        }
+
+        printf(
+            '<div class="notice notice-warning"><p>%s</p></div>',
+            esc_html(sprintf(
+                // Translators: %s: filenames in the content directory.
+                __('Remove these legacy gateway logs from the content directory and check its permissions: %s', 'memberpress'), // phpcs:ignore Generic.Files.LineLength.TooLong -- One translatable string.
+                implode(', ', $files)
+            ))
         );
     }
 

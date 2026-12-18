@@ -781,7 +781,10 @@ class MeprAccountCtrl extends MeprBaseCtrl
 
         static $already_cancelled;
 
-        if ($already_cancelled === true) {
+        // The Subscriptions page hides the Cancel link when members may not cancel, so refuse a direct request too.
+        if (!MeprOptions::fetch()->allow_cancel_subs) {
+            $errors[] = __('This subscription cannot be cancelled here. Please contact support.', 'memberpress');
+        } elseif ($already_cancelled === true) {
             $message = $success_message;
         } elseif ((int) $sub->user_id === $mepr_current_user->ID) {
             $already_cancelled = true;

@@ -82,6 +82,22 @@ abstract class MeprBasePayPalGateway extends MeprBaseRealGateway
     }
 
     /**
+     * Whether a PayPal NVP response acknowledges success, with or without warnings.
+     *
+     * @param mixed $res The parsed NVP response.
+     *
+     * @return boolean True when ACK is Success or SuccessWithWarning.
+     */
+    protected function is_nvp_success($res): bool
+    {
+        if (!is_array($res) || !isset($res['ACK'])) {
+            return false;
+        }
+
+        return in_array(strtoupper((string) $res['ACK']), ['SUCCESS', 'SUCCESSWITHWARNING'], true);
+    }
+
+    /**
      * Whether PayPal treats the site currency as zero-decimal.
      *
      * PayPal rejects decimal amounts for HUF, JPY, and TWD. The shared

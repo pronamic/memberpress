@@ -453,15 +453,10 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
      */
     private function is_cart_checkout_page()
     {
-        global $post;
-
         $options = MeprOptions::fetch();
 
-        // The designated checkout page, or any page with slug "checkout" (fallback if setting is wrong/unset).
-        $is_checkout_page = !empty($options->cart_checkout_page_id) && is_page($options->cart_checkout_page_id);
-        $is_checkout_slug = is_singular('page') && $post && isset($post->post_name) && $post->post_name === 'checkout';
-
-        return $is_checkout_page || $is_checkout_slug;
+        // Only the configured page. Matching the slug "checkout" would catch WooCommerce's checkout page.
+        return !empty($options->cart_checkout_page_id) && is_page($options->cart_checkout_page_id);
     }
 
     /**
@@ -753,14 +748,11 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
      */
     public function enqueue_checkout_scripts()
     {
-        global $post;
-        $options = MeprOptions::fetch();
-
-        $on_checkout = (!empty($options->cart_checkout_page_id) && is_page($options->cart_checkout_page_id))
-            || (is_singular('page') && $post && isset($post->post_name) && $post->post_name === 'checkout');
-        if (!$on_checkout) {
+        if (!$this->is_cart_checkout_page()) {
             return;
         }
+
+        $options = MeprOptions::fetch();
 
         // Dev cache-buster: in debug mode version assets by mtime so edits always reload.
         $css_ver = (defined('WP_DEBUG') && WP_DEBUG) ? (string) @filemtime(MEPR_CSS_PATH . '/cart-checkout.css') : MEPR_VERSION;
@@ -797,7 +789,11 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
             wp_enqueue_script('stripe-js', 'https://js.stripe.com/v3/', [], null);
         }
 
-        $stripe_dep = $has_stripe ? ['jquery', 'stripe-js'] : ['jquery'];
+        if ($has_stripe) {
+            MeprStripeGateway::register_billing_details_script();
+        }
+
+        $stripe_dep = $has_stripe ? ['jquery', 'stripe-js', MeprStripeGateway::BILLING_DETAILS_SCRIPT] : ['jquery'];
         wp_enqueue_script('mepr-cart-checkoutjs', MEPR_JS_URL . '/readylaunch/cart-checkout.js', $stripe_dep, $js_ver, true);
 
         $steps         = $this->get_checkout_steps();
@@ -855,6 +851,7 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
                 'processing'             => __('Processing...', 'memberpress'),
                 'complete_order'         => __('Complete Order', 'memberpress'),
                 'order_still_processing' => __('Your payment was received and your order is still being finalized. Please check your email or account shortly instead of paying again.', 'memberpress'),
+                'check_bank_details'     => MeprStripeGateway::check_bank_details_message(),
             ],
             // Same source as classic signup, decoded for the wizard's text-node option rendering.
             'states'                   => $this->plain_text_states(),
@@ -906,14 +903,11 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
      */
     public function override_checkout_template($template)
     {
-        global $post;
-        $options = MeprOptions::fetch();
-
-        $on_checkout = (!empty($options->cart_checkout_page_id) && is_page($options->cart_checkout_page_id))
-            || (is_singular('page') && $post && isset($post->post_name) && $post->post_name === 'checkout');
-        if (!$on_checkout) {
+        if (!$this->is_cart_checkout_page()) {
             return $template;
         }
+
+        $options = MeprOptions::fetch();
 
         MeprAppCtrl::prevent_page_caching();
 
@@ -1043,10 +1037,14 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
      *
      * @param  MeprCartSession $session               The active cart session to merge into the account.
      * @param  boolean         $align_request_cookies Whether to expose the new login cookie to this request.
+     * @param  callable|null   $before_sign_in        Called with the new user id and session once they are persisted, before sign-in.
      * @return array{0: int, 1: MeprCartSession} The new user id and the merged session.
      */
-    private function create_guest_account_or_bail(MeprCartSession $session, bool $align_request_cookies = false): array
-    {
+    private function create_guest_account_or_bail(
+        MeprCartSession $session,
+        bool $align_request_cookies = false,
+        ?callable $before_sign_in = null
+    ): array {
         $mepr_options = MeprOptions::fetch();
         // phpcs:disable WordPress.Security.NonceVerification.Missing -- nonce already verified in validate_step().
         $first_name       = isset($_POST['account']['first_name']) ? sanitize_text_field(wp_unslash($_POST['account']['first_name'])) : '';
@@ -1107,10 +1105,14 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
             }
         }
 
+        // The mepr_cart_validate_signup filter: lets plugins add errors that block the signup.
+        $errors = MeprHooks::apply_filters('mepr_cart_validate_signup', $errors, $_POST); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified by the caller.
+
         if (!empty($errors)) {
             wp_send_json_error([
                 'message' => reset($errors),
-                'errors'  => $errors,
+                // An object even when a plugin's errors have no field key, since the checkout script reads errors by key.
+                'errors'  => (object) $errors,
             ], 422);
         }
 
@@ -1176,9 +1178,13 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
 
         $this->merge_and_save_step($new_session, 'account', $step_data);
 
+        if ($before_sign_in) {
+            $before_sign_in($user_id, $new_session);
+        }
+
         /*
-         * Left until last: the account, the merge and the step data are all persisted by now, so a
-         * listener that redirects or exits cannot strand the signup half-done, and
+         * Left until last: the account, the merge, the step data and the caller's own saves are all
+         * persisted by now, so a listener that redirects or exits cannot strand the signup half-done, and
          * merge_guest_cart_on_login() finds no guest row left to merge a second time.
          * The set-password email is the one step a wp_login listener that exits (2FA) could skip,
          * so it is also sent from a one-shot wp_login callback that runs before other listeners.
@@ -1256,7 +1262,8 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
 
     /**
      * Single-page mode posts the guest's account fields with the payment request — create the
-     * account inline (legacy SPC parity) so a guest pays in one click. No-op for logged-in
+     * account inline (legacy SPC parity) so a guest pays in one click. The guest's custom
+     * fields are checked first and end the request with a 422 when invalid. No-op for logged-in
      * buyers and for requests without account fields (the wizard never sends them here).
      */
     private function maybe_create_guest_account_inline(): void
@@ -1276,7 +1283,25 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
             wp_send_json_error(['message' => __('Could not initialize cart session.', 'memberpress')], 500);
         }
 
-        $this->create_guest_account_or_bail($session, true);
+        // Read while the buyer is still a guest: a logged-in buyer's steps can omit these fields.
+        $field_keys = $this->checkout_step_field_keys($session);
+
+        // The account is created from this request, so the details are checked here, as the details step did.
+        list($errors, $lines, $values) = $this->check_custom_fields($field_keys);
+
+        if (!empty($errors)) {
+            wp_send_json_error([
+                'message' => reset($errors),
+                'errors'  => $errors,
+            ], 422);
+        }
+
+        // The details step ran before the account existed, so its values and file are saved from this request.
+        $save_details = function (int $user_id, MeprCartSession $new_session) use ($lines, $values): void {
+            $this->save_custom_fields($user_id, $lines, $values, $new_session);
+        };
+
+        $this->create_guest_account_or_bail($session, true, $save_details);
 
         if (!is_user_logged_in()) {
             // An integration blocked auto-login (mepr_auto_login filter) — the account exists,
@@ -1460,8 +1485,7 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
         $field_keys = ($step_config && !empty($step_config['field_keys'])) ? $step_config['field_keys'] : [];
 
         // A custom-fields step always owns a non-empty field_keys list. Any other step that lands here
-        // (e.g. order_bumps, which the default case also routes through) has none — without this guard
-        // the loop below treats "no keys" as "all keys" and wrongly requires every custom field.
+        // (e.g. order_bumps, which the default case also routes through) has none, so nothing to validate.
         if (empty($field_keys)) {
             wp_send_json_success([
                 'message'   => __('Step validated.', 'memberpress'),
@@ -1469,58 +1493,10 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
             ]);
         }
 
-        $mepr_options = MeprOptions::fetch();
-        $errors       = [];
-        $step_data    = [];
-
         $user_id = get_current_user_id();
-        $to_save = [];
 
-        foreach ($mepr_options->custom_fields as $line) {
-            // Only fields with Show at Checkout (show_on_signup) are cart-eligible.
-            if (!MeprCheckoutStepsHelper::is_checkout_custom_field_visible($line)) {
-                continue;
-            }
-            if (!empty($field_keys) && !in_array($line->field_key, $field_keys, true)) {
-                continue;
-            }
-
-            // Textareas keep their line breaks.
-            // phpcs:disable WordPress.Security.NonceVerification.Missing -- nonce already verified in validate_step().
-            $raw = isset($_POST[ $line->field_key ])
-                ? ('textarea' === $line->field_type
-                    ? map_deep(wp_unslash($_POST[ $line->field_key ]), 'sanitize_textarea_field')
-                    : map_deep(wp_unslash($_POST[ $line->field_key ]), 'sanitize_text_field'))
-                : null;
-            // phpcs:enable WordPress.Security.NonceVerification.Missing
-
-            // Type-aware emptiness: file uploads ($_FILES) and array fields (checkboxes/multiselect)
-            // are not plain strings, so a scalar check would wrongly flag a filled field as empty.
-            if ($line->field_type === 'file') {
-                // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce already verified in validate_step().
-                $has_upload = isset($_FILES[ $line->field_key ]['error']) && (int) $_FILES[ $line->field_key ]['error'] !== UPLOAD_ERR_NO_FILE;
-                $is_empty   = !$has_upload && (string) get_user_meta($user_id, $line->field_key, true) === '';
-            } elseif (is_array($raw)) {
-                $is_empty = empty(array_filter($raw, static function ($v) {
-                    return $v !== '';
-                }));
-            } else {
-                $is_empty = (trim((string) $raw) === '');
-            }
-
-            if ($line->required && $is_empty) {
-                $errors[ $line->field_key ] = sprintf(
-                    // Translators: %s: field name.
-                    __('%s is required.', 'memberpress'),
-                    MeprUtils::decode_emoji(stripslashes($line->field_name))
-                );
-                continue;
-            }
-
-            $to_save[] = $line;
-            // Keep the value for step prefill on back-navigation.
-            $step_data[ $line->field_key ] = is_array($raw) ? $raw : (string) $raw;
-        }
+        // The values double as the step data kept for prefill on back-navigation.
+        list($errors, $to_save, $step_data) = $this->check_custom_fields($field_keys);
 
         if (!empty($errors)) {
             wp_send_json_error([
@@ -1533,14 +1509,7 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
         // the legacy non-SPC signup which saves fields before payment. The user already exists here
         // (created on the Account step, or logged in), since custom steps follow the Account step.
         if ($user_id > 0) {
-            $saved = [];
-            foreach ($to_save as $line) {
-                MeprUsersCtrl::save_custom_field_value($user_id, $line);
-                $saved[ $line->field_key ] = $step_data[ $line->field_key ] ?? '';
-            }
-            if (!empty($saved)) {
-                MeprHooks::do_action('mepr_cart_checkout_save_custom_fields', $user_id, $saved, $session);
-            }
+            $this->save_custom_fields($user_id, $to_save, $step_data, $session);
         }
 
         $this->merge_and_save_step($session, $step_id, $step_data);
@@ -1549,6 +1518,195 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
             'message'   => __('Details saved.', 'memberpress'),
             'new_nonce' => wp_create_nonce('mepr_cart_checkout_nonce'),
         ]);
+    }
+
+    /**
+     * Check the submitted values of the Show at Checkout custom fields with the given keys.
+     *
+     * @param  array $field_keys The custom field keys to check.
+     * @return array{0: array, 1: array, 2: array} The errors by field key, the fields that passed and their submitted values by field key.
+     */
+    private function check_custom_fields(array $field_keys): array
+    {
+        $errors = [];
+        $lines  = [];
+        $values = [];
+
+        foreach ($this->checkout_custom_field_lines($field_keys) as $line) {
+            $field_name = MeprUtils::decode_emoji(stripslashes($line->field_name));
+
+            if ($line->field_type === 'file') {
+                // Uploads sit in $_FILES, so the signup and account file validator decides.
+                $file_error = MeprUsersCtrl::validate_file_custom_field($line, $field_name);
+
+                if ($file_error !== '') {
+                    $errors[ $line->field_key ] = $file_error;
+                    continue;
+                }
+
+                // The file is stored from $_FILES and restoreFormState() skips file inputs, so no value is kept.
+                $value = '';
+            } else {
+                $value = $this->submitted_custom_field_value($line);
+
+                // Array fields (checkboxes/multiselect) are empty when every item is blank.
+                if (is_array($value)) {
+                    $is_empty = empty(array_filter($value, static function ($v) {
+                        return $v !== '';
+                    }));
+                } else {
+                    $is_empty = (trim($value) === '');
+                }
+
+                if ($line->required && $is_empty) {
+                    $errors[ $line->field_key ] = sprintf(
+                        // Translators: %s: field name.
+                        __('%s is required.', 'memberpress'),
+                        $field_name
+                    );
+                    continue;
+                }
+            }
+
+            $lines[]                    = $line;
+            $values[ $line->field_key ] = $value;
+        }
+
+        return [$errors, $lines, $values];
+    }
+
+    /**
+     * Get the Show at Checkout custom fields whose keys are in the given list.
+     *
+     * @param  array $field_keys The field keys to keep.
+     * @return array The custom field definitions.
+     */
+    private function checkout_custom_field_lines(array $field_keys): array
+    {
+        $lines = [];
+
+        foreach (MeprOptions::fetch()->custom_fields as $line) {
+            if (!in_array($line->field_key, $field_keys, true)) {
+                continue;
+            }
+
+            if (MeprCheckoutStepsHelper::is_checkout_custom_field_visible($line)) {
+                $lines[] = $line;
+            }
+        }
+
+        return $lines;
+    }
+
+    /**
+     * Get the keys of the Multi-select and Checkboxes fields among the given custom field keys.
+     *
+     * @param  array $field_keys The custom field keys to look at.
+     * @return string[] The keys of the fields that hold more than one value.
+     */
+    private function multi_value_field_keys(array $field_keys): array
+    {
+        $keys = [];
+
+        foreach ($this->checkout_custom_field_lines($field_keys) as $line) {
+            if (in_array($line->field_type, ['multiselect', 'checkboxes'], true)) {
+                $keys[] = $line->field_key;
+            }
+        }
+
+        return $keys;
+    }
+
+    /**
+     * Whether every item of the array is a string.
+     *
+     * @param  array $values The array to check.
+     * @return boolean
+     */
+    private static function is_flat_string_array(array $values): bool
+    {
+        foreach ($values as $item) {
+            if (!is_string($item)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Read one custom field's submitted value from the checkout request.
+     *
+     * @param  object $line The custom field definition.
+     * @return string|array The sanitized value, or an empty string when nothing was posted.
+     */
+    private function submitted_custom_field_value($line)
+    {
+        // Textareas keep their line breaks.
+        // phpcs:disable WordPress.Security.NonceVerification.Missing -- the calling endpoint verifies the nonce.
+        $raw = isset($_POST[ $line->field_key ])
+            ? ('textarea' === $line->field_type
+                ? map_deep(wp_unslash($_POST[ $line->field_key ]), 'sanitize_textarea_field')
+                : map_deep(wp_unslash($_POST[ $line->field_key ]), 'sanitize_text_field'))
+            : '';
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+
+        return is_array($raw) ? $raw : (string) $raw;
+    }
+
+    /**
+     * Save custom field values for a user and announce them to add-ons.
+     *
+     * @param  integer         $user_id The user to save to.
+     * @param  array           $lines   The custom field definitions to save.
+     * @param  array           $values  The submitted values keyed by field key.
+     * @param  MeprCartSession $session The current cart session.
+     * @return void
+     */
+    private function save_custom_fields(int $user_id, array $lines, array $values, MeprCartSession $session): void
+    {
+        $saved = [];
+
+        foreach ($lines as $line) {
+            if ('file' === $line->field_type) {
+                // The saver prefers a posted value, and a file is never posted, so only $_FILES may supply it.
+                unset($_POST[ $line->field_key ]); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the calling endpoint verifies the nonce.
+            }
+
+            MeprUsersCtrl::save_custom_field_value($user_id, $line);
+            $saved[ $line->field_key ] = $values[ $line->field_key ] ?? '';
+        }
+
+        if (!empty($saved)) {
+            /**
+             * Fires after a buyer's checkout custom fields are saved.
+             *
+             * @param integer         $user_id The user the values were saved to.
+             * @param array           $saved   The submitted values by field key. A File field's value is '' as its file is stored separately.
+             * @param MeprCartSession $session The current cart session.
+             */
+            MeprHooks::do_action('mepr_cart_checkout_save_custom_fields', $user_id, $saved, $session);
+        }
+    }
+
+    /**
+     * Get the custom field keys held by the checkout steps of a cart session.
+     *
+     * @param  MeprCartSession $session The cart session.
+     * @return array The field keys.
+     */
+    private function checkout_step_field_keys(MeprCartSession $session): array
+    {
+        $field_keys = [];
+
+        foreach (MeprCheckoutStepsHelper::get_effective_steps(MeprCartSessionService::get_items($session)) as $step) {
+            // Only custom fields steps are posted with the request, so only their fields are saved.
+            if ('custom-fields' === ($step['view'] ?? '') && !empty($step['field_keys'])) {
+                $field_keys = array_merge($field_keys, $step['field_keys']);
+            }
+        }
+
+        return $field_keys;
     }
 
     /**
@@ -1767,13 +1925,21 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
         // phpcs:enable WordPress.Security.NonceVerification.Missing
 
         /*
-         * Keep flat text values only. Steps with a known schema (built-in steps and steps that
-         * declare field keys) keep just those keys, exactly as named since field keys can hold
-         * %-encoded octets. Steps without a schema keep their sanitized keys, minus passwords.
+         * Keep flat text values, plus the flat string list (Multi-select) or option map (Checkboxes)
+         * of the step's multi-value fields, as the step validation keeps them. Steps with a known
+         * schema (built-in steps and steps that declare field keys) keep just those keys, exactly as
+         * named since field keys can hold %-encoded octets. Steps without a schema keep their
+         * sanitized keys, minus passwords.
          */
         $allowed_keys = array_merge(self::STEP_DATA_KEYS[ $step ] ?? [], $field_keys);
+        $list_keys    = $this->multi_value_field_keys($field_keys);
         $clean_data   = [];
         foreach ($raw_data as $key => $value) {
+            if (is_array($value) && in_array($key, $list_keys, true) && self::is_flat_string_array($value)) {
+                $clean_data[ $key ] = $value;
+                continue;
+            }
+
             if (!is_string($value)) {
                 continue;
             }
@@ -2108,11 +2274,7 @@ class MeprCartCheckoutCtrl extends MeprBaseCartCtrl
     public function maybe_add_product_from_url(): void
     {
         // Only on the checkout page.
-        $options          = MeprOptions::fetch();
-        $is_checkout_page = !empty($options->cart_checkout_page_id) && is_page($options->cart_checkout_page_id);
-        $is_checkout_slug = is_singular('page') && ($GLOBALS['post'] ?? null) && ($GLOBALS['post']->post_name ?? '') === 'checkout';
-
-        if (!$is_checkout_page && !$is_checkout_slug) {
+        if (!$this->is_cart_checkout_page()) {
             return;
         }
 

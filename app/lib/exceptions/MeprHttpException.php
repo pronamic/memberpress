@@ -6,4 +6,10 @@ if (!defined('ABSPATH')) {
 
 class MeprHttpException extends Exception
 {
+    /**
+     * Whether the failed request changes remote state. A throw site that cannot tell leaves this true.
+     *
+     * @var boolean
+     */
+    public bool $is_write = true;
 }

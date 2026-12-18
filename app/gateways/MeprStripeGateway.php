@@ -38,6 +38,14 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     const STRIPE_API_VERSION = '2022-11-15';
 
     /**
+     * The handle of the script that decides which of the SEPA form's billing
+     * fields Stripe hides.
+     *
+     * @var string
+     */
+    public const BILLING_DETAILS_SCRIPT = 'mepr-stripe-billing-details';
+
+    /**
      * Invoice billing reasons Stripe uses for invoices that are not a
      * subscription's period payment, such as an invoice a merchant creates
      * by hand. Any other reason, including one Stripe adds later, is decided
@@ -45,7 +53,16 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      *
      * @var array<int,string>
      */
-    private const NON_RENEWAL_BILLING_REASONS = ['manual', 'quote_accept', 'automatic_pending_invoice_item_invoice'];
+    private const NON_PERIOD_BILLING_REASONS = ['manual', 'quote_accept', 'automatic_pending_invoice_item_invoice'];
+
+    /**
+     * The Stripe Connect platform the plugin's payments run under, sent as
+     * the platform metadata on Stripe objects and as the app name in the
+     * API user agent.
+     *
+     * @var string
+     */
+    public const PLATFORM_NAME = 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC';
 
     /**
      * Stripe's maximum number of metadata keys on one object.
@@ -388,7 +405,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         }
 
         $metadata = array_filter([
-            'platform'                  => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
+            'platform'                  => self::PLATFORM_NAME,
             'site_url'                  => get_site_url(),
             'ip_address'                => MeprAntiCardTestingCtrl::get_ip(),
             'transaction_id'            => $txn->id,
@@ -756,7 +773,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         list($min_payment, $max_payment) = $this->payment_amount_range($charge_total, ...$renewals);
 
         $metadata = array_filter([
-            'platform'                  => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
+            'platform'                  => self::PLATFORM_NAME,
             'site_url'                  => get_site_url(),
             'ip_address'                => MeprAntiCardTestingCtrl::get_ip(),
             'transaction_id'            => $txn->id,
@@ -1375,7 +1392,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             'payment_method_types' => $this->get_payment_intent_payment_method_types($setup_future_usage, $min_payment, $max_payment, $charge_currency),
             'description'          => $prd->post_title,
             'metadata'             => [
-                'platform'              => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
+                'platform'              => self::PLATFORM_NAME,
                 'transaction_id'        => $txn->id,
                 'site_url'              => get_site_url(),
                 'ip_address'            => MeprAntiCardTestingCtrl::get_ip(),
@@ -2214,6 +2231,10 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             return ($end - $anchor) % MeprUtils::weeks() === 0 ? $end - MeprUtils::weeks($period) : null;
         }
 
+        if ($sub->period_type === 'days') {
+            return ($end - $anchor) % MeprUtils::days(1) === 0 ? $end - MeprUtils::days($period) : null;
+        }
+
         $months = 0;
 
         if ($sub->period_type === 'months') {
@@ -2256,6 +2277,19 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
+     * Whether an invoice billing reason marks a payment for a subscription
+     * period: any reason outside NON_PERIOD_BILLING_REASONS, including one
+     * Stripe adds later.
+     *
+     * @param  string|null $billing_reason The invoice billing reason.
+     * @return boolean
+     */
+    private static function is_period_billing_reason(?string $billing_reason): bool
+    {
+        return !in_array($billing_reason, self::NON_PERIOD_BILLING_REASONS, true);
+    }
+
+    /**
      * Handle the Stripe `invoice.payment_succeeded` webhook
      *
      * @param  stdClass $invoice The Stripe Invoice data.
@@ -2278,7 +2312,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         $billing_reason = $invoice->billing_reason ?? null;
 
-        if (in_array($billing_reason, self::NON_RENEWAL_BILLING_REASONS, true)) {
+        if (!self::is_period_billing_reason($billing_reason)) {
             return;
         }
 
@@ -2323,7 +2357,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         if (
             empty($invoice->subscription) ||
-            in_array($invoice->billing_reason ?? null, self::NON_RENEWAL_BILLING_REASONS, true)
+            !self::is_period_billing_reason($invoice->billing_reason ?? null)
         ) {
             return;
         }
@@ -2566,7 +2600,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     /**
      * Handle the invoice.payment_failed webhook
      *
-     * Sends an email to the customer to pay the outstanding invoice.
+     * Sends the member an email to pay the outstanding invoice when a period
+     * payment after the subscription's first invoice fails.
      *
      * @param  stdClass $invoice The event's copy of the invoice; only `id` and `hosted_invoice_url` are read.
      * @throws MeprHttpException   If there was an HTTP error connecting to Stripe.
@@ -2590,10 +2625,20 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                     $sub = MeprSubscription::get_one_by_subscr_id($invoice->customer);
                 }
 
+                $billing_reason = $invoice->billing_reason ?? null;
+
                 if (
                     $sub instanceof MeprSubscription &&
                     $sub->id > 0 &&
-                    MeprHooks::apply_filters('mepr_send_invoice_payment_failed_email', $sub->txn_count > 1, $invoice, $sub)
+                    // A subscription's first invoice can fail while the member
+                    // is still completing card authentication at checkout, so
+                    // the email is for the period payments after it.
+                    MeprHooks::apply_filters(
+                        'mepr_send_invoice_payment_failed_email',
+                        $billing_reason !== 'subscription_create' && self::is_period_billing_reason($billing_reason),
+                        $invoice,
+                        $sub
+                    )
                 ) {
                     if ($sub->gateway !== $this->id) {
                         return;
@@ -3408,13 +3453,49 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * @param MeprTransaction $txn The transaction object.
      *
      * @return integer|void
+     *
+     * @throws MeprGatewayException When Stripe refunded only part of the payment, or the whole payment but the transaction could not be updated, which leaves the transaction as it is.
      */
     public function process_refund(MeprTransaction $txn)
     {
-        $args   = MeprHooks::apply_filters('mepr_stripe_refund_args', [], $txn);
-        $refund = (object)$this->send_stripe_request("charges/{$txn->trans_num}/refund", $args);
+        $args = MeprHooks::apply_filters('mepr_stripe_refund_args', [], $txn);
+        $key  = MeprGatewayActionService::idempotency_key();
+
+        // The marker key on the refund lets a stale marker find its own attempt.
+        if (null !== $key) {
+            $args['metadata']['mepr_marker'] = $key;
+        }
+
+        $refund = (object)$this->send_stripe_request(
+            "charges/{$txn->trans_num}/refund",
+            $args,
+            'post',
+            'https://api.stripe.com/v1/',
+            true,
+            MeprGatewayActionService::idempotency_key() ?? false
+        );
+
+        MeprGatewayActionService::note_write_sent();
+
         $this->email_status('Stripe Refund: ' . MeprUtils::object_to_string($refund), $this->settings->debug);
-        return $this->record_refund($refund);
+
+        $recorded = $this->record_refund($refund);
+
+        if ((new MeprTransaction((int) $txn->id))->status !== MeprTransaction::$refunded_str) {
+            throw new MeprGatewayException(
+                !empty($refund->refunded)
+                    ? esc_html__(
+                        'The payment was refunded at Stripe, but the transaction could not be updated.',
+                        'memberpress'
+                    )
+                    : esc_html__(
+                        'Only part of the payment was refunded, and the transaction was left as it is.',
+                        'memberpress'
+                    )
+            );
+        }
+
+        return $recorded;
     }
 
     /**
@@ -3433,31 +3514,50 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $obj = MeprTransaction::get_one_by_trans_num($charge->id);
 
             if (!is_null($obj) && (int)$obj->id > 0) {
-                $txn = new MeprTransaction($obj->id);
+                // The status is checked again inside the lock, so a racing request records the refund once.
+                return MeprGatewayActionService::synchronized(
+                    MeprGatewayActionService::refund_locks(new MeprTransaction($obj->id)),
+                    function () use ($obj, $charge) {
+                        $txn = new MeprTransaction($obj->id);
 
-                if ($txn->gateway !== $this->id) {
-                    return false;
-                }
+                        if ($txn->gateway !== $this->id) {
+                            return false;
+                        }
 
-                // Seriously ... if txn was already refunded what are we doing here?
-                if ($txn->status === MeprTransaction::$refunded_str) {
-                    return $txn->id;
-                }
+                        // Seriously ... if txn was already refunded what are we doing here?
+                        if ($txn->status === MeprTransaction::$refunded_str) {
+                            return $txn->id;
+                        }
 
-                // The refund data is not always included with the charge data depending
-                // on the API version. Re-fetch with refunds expanded for the hook below.
-                $charge = (object) $this->send_stripe_request("charges/$charge->id", ['expand' => ['refunds']], 'get');
+                        // The refund data is not always included with the charge data depending
+                        // on the API version. Re-fetch with refunds expanded for the hook below.
+                        $charge = (object) $this->send_stripe_request(
+                            "charges/$charge->id",
+                            ['expand' => ['refunds']],
+                            'get'
+                        );
 
-                $txn->status      = MeprTransaction::$refunded_str;
-                $txn->refunded_at = MeprUtils::db_now();
-                $txn->store();
+                        // A partial refund leaves the transaction as it is.
+                        if (
+                            isset($charge->amount, $charge->amount_refunded)
+                            && $charge->amount_refunded < $charge->amount
+                        ) {
+                            return $txn->id;
+                        }
 
-                MeprUtils::send_refunded_txn_notices(
-                    $txn,
-                    MeprHooks::apply_filters('mepr_stripe_transaction_refunded_event_args', '', $txn, $charge)
+                        $txn->status      = MeprTransaction::$refunded_str;
+                        $txn->refunded_at = MeprUtils::db_now();
+                        $txn->store();
+
+                        MeprUtils::send_refunded_txn_notices(
+                            $txn,
+                            MeprHooks::apply_filters('mepr_stripe_transaction_refunded_event_args', '', $txn, $charge)
+                        );
+
+                        return $txn->id;
+                    },
+                    MeprGatewayActionService::WEBHOOK_LOCK_WAIT
                 );
-
-                return $txn->id;
             }
         }
 
@@ -3962,7 +4062,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             'payment_method_types' => $this->get_setup_intent_payment_method_types($min_payment, $max_payment, $currency),
             'description'          => $prd->post_title,
             'metadata'             => [
-                'platform'              => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
+                'platform'              => self::PLATFORM_NAME,
                 'transaction_id'        => $txn->id,
                 'site_url'              => get_site_url(),
                 'ip_address'            => MeprAntiCardTestingCtrl::get_ip(),
@@ -3993,7 +4093,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             'customer'             => $customer_id,
             'payment_method_types' => $this->get_update_setup_intent_payment_method_types($min_payment, $max_payment, $currency),
             'metadata'             => [
-                'platform'   => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
+                'platform'   => self::PLATFORM_NAME,
                 'site_url'   => get_site_url(),
                 'ip_address' => MeprAntiCardTestingCtrl::get_ip(),
             ],
@@ -4002,6 +4102,35 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $setup_intent = (object) $this->send_stripe_request('setup_intents', $args);
 
         return $setup_intent;
+    }
+
+    /**
+     * Saves a subscription's Stripe Customer id for the member, under the
+     * subscription's currency, when none is saved there, as happens for sub_
+     * subscriptions imported without their cus_ ids.
+     *
+     * @param  MeprUser         $usr          The member.
+     * @param  MeprSubscription $sub          The member's subscription.
+     * @param  object           $subscription The Stripe subscription.
+     * @return boolean Whether a Customer id was saved.
+     */
+    public function remember_subscription_customer(MeprUser $usr, MeprSubscription $sub, $subscription): bool
+    {
+        $currency    = $this->subscription_currency($sub);
+        $saved_id    = $usr->get_stripe_customer_id($this->get_meta_gateway_id(), $currency);
+        $customer_id = $subscription->customer ?? null;
+
+        if (
+            (is_string($saved_id) && strpos($saved_id, 'cus_') === 0)
+            || !is_string($customer_id)
+            || strpos($customer_id, 'cus_') !== 0
+        ) {
+            return false;
+        }
+
+        $usr->set_stripe_customer_id($this->get_meta_gateway_id(), $customer_id, $currency);
+
+        return true;
     }
 
     /**
@@ -4019,13 +4148,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         // Attach the payment method to the customer and set this as the default payment method for the subscription.
         if (strpos($sub->subscr_id, 'sub_') === 0) {
             $subscription = $this->retrieve_subscription($sub->subscr_id);
-            $customer_id  = $usr->get_stripe_customer_id($this->get_meta_gateway_id());
-
-            if (!is_string($customer_id) || strpos($customer_id, 'cus_') !== 0) {
-                // If the Stripe customer ID isn't saved locally for this user, let's save it. This can happen if sub_
-                // subscriptions are imported and the cus_ IDs aren't imported for users.
-                $usr->set_stripe_customer_id($this->get_meta_gateway_id(), $subscription->customer);
-            }
+            $this->remember_subscription_customer($usr, $sub, $subscription);
         } else {
             $subscription = $this->get_customer_subscription($sub->subscr_id);
         }
@@ -4123,7 +4246,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * @param  callable       $callback The change to run, called with the subscription ID as an integer.
      * @param  integer        $wait     The number of seconds to wait for another request's change to finish.
      * @return mixed The callback's return value.
-     * @throws MeprGatewayException When another request is changing the subscription.
+     * @throws MeprGatewayLockedException When another request is changing the subscription.
      */
     private function with_subscription_lock($sub_id, callable $callback, int $wait = 0)
     {
@@ -4139,7 +4262,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $token = MeprLock::acquire($lock, self::SUBSCRIPTION_LOCK_TTL, $wait);
 
         if ($token === null) {
-            throw new MeprGatewayException(
+            throw new MeprGatewayLockedException(
                 wp_kses(
                     __('This subscription is already being updated. Please check back in a moment.', 'memberpress'),
                     []
@@ -4187,7 +4310,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $sub = new MeprSubscription($sub_id);
 
         if ($sub->status === MeprSubscription::$suspended_str) {
-            throw new MeprGatewayException(esc_html__('This subscription has already been paused.', 'memberpress'));
+            throw new MeprGatewayStateException(esc_html__('This subscription has already been paused.', 'memberpress'));
         }
 
         if (!MeprUtils::is_mepr_admin() && $sub->in_free_trial()) {
@@ -4201,16 +4324,57 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         } else {
             try {
                 $customer = $this->retrieve_customer($sub->subscr_id);
-            } catch (Exception $e) {
-                // If there's not already a customer then we're done here.
-                return false;
+            } catch (MeprRemoteException | MeprHttpException $e) {
+                self::rethrow_read_failure($e);
+
+                throw new MeprGatewayException(__('The Subscription could not be paused here. Please login to your gateway\'s virtual terminal to pause it.', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped, Generic.Files.LineLength.TooLong
             }
 
             // Yeah ... we're cancelling here bro ... with stripe we should be able to restart again.
             $res = $this->send_stripe_request("customers/{$customer->id}/subscription", $args, 'delete');
         }
 
+        MeprGatewayActionService::note_write_sent();
+
         return $this->record_suspend_subscription((object) $res);
+    }
+
+    /**
+     * Preserves retryable pre-write read failures for gateway action callers.
+     *
+     * Direct gateway callers keep their existing exceptions.
+     *
+     * @param MeprRemoteException|MeprHttpException $e The lookup failure.
+     *
+     * @return void
+     *
+     * @throws MeprApiException When a transient read failure leaves the gateway unavailable.
+     * @throws MeprRemoteException When the provider rate limits the read.
+     *
+     * phpcs:ignore Squiz.Commenting.FunctionCommentThrowTag.WrongNumber -- The remote exception is rethrown through a variable.
+     */
+    private static function rethrow_read_failure(Exception $e): void
+    {
+        if (!MeprGatewayActionService::is_active()) {
+            return;
+        }
+
+        MeprGatewayActionService::note_read_failure();
+
+        if ($e instanceof MeprHttpException || 0 === $e->get_http_status() || $e->get_http_status() >= 500) {
+            // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Fixed API message.
+            throw new MeprApiException(
+                MeprApiException::GATEWAY_UNAVAILABLE,
+                'The gateway could not be reached.',
+                ['retryable' => true],
+                $e
+            );
+            // phpcs:enable
+        }
+
+        if (429 === $e->get_http_status()) {
+            throw $e;
+        }
     }
 
     /**
@@ -4232,17 +4396,31 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             }
 
             if ($sub instanceof MeprSubscription) {
-                // Seriously ... if sub was already cancelled what are we doing here?
-                if ($sub->status === MeprSubscription::$suspended_str) {
-                    return $sub;
-                }
+                // The status is checked again inside the lock, so a racing request records the suspension once.
+                return MeprGatewayActionService::synchronized(
+                    MeprGatewayActionService::subscription_locks((int) $sub->id),
+                    function () use ($sub) {
+                        $sub = new MeprSubscription($sub->id);
 
-                $sub->status = MeprSubscription::$suspended_str;
-                $sub->store();
+                        /*
+                         * Seriously ... if sub was already suspended what are we doing here?
+                         * A cancelled subscription is never turned into a suspended one.
+                         */
+                        if (
+                            $sub->status === MeprSubscription::$suspended_str
+                            || $sub->status === MeprSubscription::$cancelled_str
+                        ) {
+                            return $sub;
+                        }
 
-                MeprUtils::send_suspended_sub_notices($sub);
+                        $sub->status = MeprSubscription::$suspended_str;
+                        $sub->store();
 
-                return $sub;
+                        MeprUtils::send_suspended_sub_notices($sub);
+
+                        return $sub;
+                    }
+                );
             }
         }
 
@@ -4289,7 +4467,9 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $sub = new MeprSubscription($sub_id);
 
         if ($sub->status === MeprSubscription::$active_str) {
-            throw new MeprGatewayException(esc_html__('This subscription has already been resumed.', 'memberpress'));
+            throw new MeprGatewayStateException(
+                esc_html__('This subscription has already been resumed.', 'memberpress')
+            );
         }
 
         $orig_trial        = $sub->trial;
@@ -4340,7 +4520,13 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 $save_customer_id  = true;
             } else {
                 // For sub_ subscriptions, look up the old subscription to find the customer ID.
-                $old_subscription = $this->retrieve_subscription($sub->subscr_id);
+                try {
+                    $old_subscription = $this->retrieve_subscription($sub->subscr_id);
+                } catch (MeprRemoteException | MeprHttpException $e) {
+                    self::rethrow_read_failure($e);
+
+                    throw $e;
+                }
 
                 if (!empty($old_subscription->customer) && is_string($old_subscription->customer)) {
                     $customer_id       = $old_subscription->customer;
@@ -4351,7 +4537,13 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         }
 
         if ($customer_id_valid) {
-            $customer = $this->retrieve_customer($customer_id);
+            try {
+                $customer = $this->retrieve_customer($customer_id);
+            } catch (MeprRemoteException | MeprHttpException $e) {
+                self::rethrow_read_failure($e);
+
+                throw $e;
+            }
 
             // Compare against the subscription's own currency, not the site primary,
             // or a non-primary-currency subscription could never resume.
@@ -4391,6 +4583,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $item['tax_rates'] = [$tax_rate_id];
         }
 
+        $this->check_open_subscription($sub);
+
         $args = MeprHooks::apply_filters('mepr_stripe_resume_subscription_args', [
             'customer'    => $customer->id,
             'items'       => [$item],
@@ -4402,7 +4596,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 'latest_invoice.total_tax_amounts.tax_rate',
             ],
             'metadata'    => [
-                'platform'                              => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
+                'platform'                              => self::PLATFORM_NAME,
                 'site_url'                              => get_site_url(),
                 'ip_address'                            => MeprAntiCardTestingCtrl::get_ip(),
                 self::RESUMED_SUBSCRIPTION_METADATA_KEY => (string) $sub->id,
@@ -4437,14 +4631,25 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $args['automatic_tax'] = ['enabled' => 'true'];
         }
 
+        // A retry sends the request of the first attempt, so a recomputed argument cannot change what the stored key covers.
+        $stored = MeprGatewayActionService::stored_args();
+
+        if (isset($stored['request'])) {
+            $args = $stored['request'];
+        } else {
+            MeprGatewayActionService::store_request($args);
+        }
+
         $subscription = (object) $this->send_stripe_request(
             'subscriptions',
             $args,
             'post',
             'https://api.stripe.com/v1/',
             true,
-            $this->resume_idempotency_key($sub, $args)
+            MeprGatewayActionService::idempotency_key() ?? $this->resume_idempotency_key($sub, $args)
         );
+
+        MeprGatewayActionService::note_write_sent();
 
         $sub->subscr_id    = $subscription->id;
         $sub->trial        = $orig_trial;
@@ -4495,6 +4700,47 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         }
 
         MeprUtils::send_resumed_sub_emails($sub);
+    }
+
+    /**
+     * Refuses a resume during a gateway action when the stored subscription is an incomplete Stripe
+     * subscription with an open invoice, so a retry cannot create a second one.
+     *
+     * @param  MeprSubscription $sub The subscription being resumed.
+     * @return void
+     * @throws MeprApiException When an open subscription exists or the gateway read is unavailable.
+     * @throws MeprRemoteException If Stripe answered with an error other than a missing subscription.
+     * @throws MeprHttpException When the lookup exception is not converted to an API error.
+     */
+    private function check_open_subscription(MeprSubscription $sub): void
+    {
+        if (!MeprGatewayActionService::is_active() || 0 !== strpos((string) $sub->subscr_id, 'sub_')) {
+            return;
+        }
+
+        try {
+            $existing = $this->retrieve_subscription($sub->subscr_id);
+        } catch (MeprRemoteException | MeprHttpException $e) {
+            if ($e instanceof MeprRemoteException && 'resource_missing' === $e->get_error_code()) {
+                return;
+            }
+
+            self::rethrow_read_failure($e);
+
+            throw $e;
+        }
+
+        $invoice = (array) ($existing->latest_invoice ?? []);
+
+        if ('incomplete' === ($existing->status ?? '') && 'open' === ($invoice['status'] ?? '')) {
+            // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Fixed message and reason.
+            throw new MeprApiException(
+                MeprApiException::CONFLICT,
+                'The member already has an open subscription to this product.',
+                ['reason' => 'open_subscription']
+            );
+            // phpcs:enable
+        }
     }
 
     /**
@@ -4607,7 +4853,9 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $sub = new MeprSubscription($sub_id);
 
         if ($sub->status === MeprSubscription::$cancelled_str || $sub->status === MeprSubscription::$suspended_str) {
-            throw new MeprGatewayException(esc_html__('This subscription has already been cancelled.', 'memberpress'));
+            throw new MeprGatewayStateException(
+                esc_html__('This subscription has already been cancelled.', 'memberpress')
+            );
         }
 
         if (strpos($sub->subscr_id, 'sub_') === 0) {
@@ -4615,12 +4863,11 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         } else {
             try {
                 $customer = $this->retrieve_customer($sub->subscr_id);
-            } catch (MeprRemoteException $e) {
+            } catch (MeprRemoteException | MeprHttpException $e) {
+                self::rethrow_read_failure($e);
+
                 // Tags are stripped without encoding the apostrophe, which is shown as raw text.
                 throw new MeprGatewayException(wp_kses(__('The Subscription could not be cancelled here. Please login to your gateway\'s virtual terminal to cancel it.', 'memberpress'), []));
-            } catch (Exception $e) {
-                // If there's not already a customer then we're done here.
-                return false;
             }
 
             $endpoint = "customers/{$customer->id}/subscription";
@@ -4629,6 +4876,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $args = MeprHooks::apply_filters('mepr_stripe_cancel_subscription_args', [], $sub);
 
         $subscription = $this->send_stripe_request($endpoint, $args, 'delete');
+
+        MeprGatewayActionService::note_write_sent();
 
         return $this->record_cancel_subscription((object) $subscription);
     }
@@ -4651,23 +4900,37 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             }
 
             if ($sub instanceof MeprSubscription) {
-                // Seriously ... if sub was already cancelled what are we doing here?
-                // Also, for stripe, since a suspension is only slightly different
-                // than a cancellation, we kick it into high gear and check for that too.
-                if ($sub->status === MeprSubscription::$cancelled_str || $sub->status === MeprSubscription::$suspended_str) {
-                    return $sub;
-                }
+                // The status is checked again inside the lock, so a racing request records the cancellation once.
+                return MeprGatewayActionService::synchronized(
+                    MeprGatewayActionService::subscription_locks((int) $sub->id),
+                    function () use ($sub) {
+                        $sub = new MeprSubscription($sub->id);
 
-                $sub->status = MeprSubscription::$cancelled_str;
-                $sub->store();
+                        // Seriously ... if sub was already cancelled what are we doing here?
+                        // Also, for stripe, since a suspension is only slightly different
+                        // than a cancellation, we kick it into high gear and check for that too.
+                        if (
+                            $sub->status === MeprSubscription::$cancelled_str
+                            || $sub->status === MeprSubscription::$suspended_str
+                        ) {
+                            return $sub;
+                        }
 
-                if (isset($_REQUEST['expire'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway webhook and cancellation flows set these in-process, there is no form submission.
-                    $sub->limit_reached_actions();
-                }
+                        $sub->status = MeprSubscription::$cancelled_str;
+                        $sub->store();
 
-                if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway webhook and cancellation flows set these in-process, there is no form submission.
-                    MeprUtils::send_cancelled_sub_notices($sub);
-                }
+                        if (isset($_REQUEST['expire'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway webhook and cancellation flows set these in-process, there is no form submission.
+                            $sub->limit_reached_actions();
+                        }
+
+                        if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway webhook and cancellation flows set these in-process, there is no form submission.
+                            MeprUtils::send_cancelled_sub_notices($sub);
+                        }
+
+                        return false;
+                    },
+                    MeprGatewayActionService::WEBHOOK_LOCK_WAIT
+                );
             }
         }
 
@@ -4716,7 +4979,14 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
 
         wp_enqueue_script('stripe-js', 'https://js.stripe.com/v3/', [], MEPR_VERSION);
         wp_enqueue_script('mepr-safe-message', MEPR_JS_URL . '/safe-message.js', [], MEPR_VERSION, false);
-        wp_enqueue_script('mepr-stripe-form', MEPR_GATEWAYS_URL . '/stripe/form.js', ['stripe-js', 'mepr-checkout-js', 'mepr-safe-message', 'jquery.payment'], MEPR_VERSION);
+        self::register_billing_details_script();
+        wp_enqueue_script(
+            'mepr-stripe-form',
+            MEPR_GATEWAYS_URL . '/stripe/form.js',
+            ['stripe-js', 'mepr-checkout-js', 'mepr-safe-message', 'jquery.payment', self::BILLING_DETAILS_SCRIPT],
+            MEPR_VERSION,
+            false
+        );
 
         $l10n = [
             'api_version'            => self::STRIPE_API_VERSION,
@@ -4728,6 +4998,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             'invalid_response_error' => __('The response from the server was invalid', 'memberpress'),
             'error_please_try_again' => __('An error occurred, please try again', 'memberpress'),
             'checkout_state_changed' => __('Your order details have changed. Please review the updated total and try again.', 'memberpress'),
+            'check_bank_details'     => self::check_bank_details_message(),
             'top_error'              => sprintf(
             // Translators: %1$s: open strong tag, %2$s: close strong tag, %3$s: error message.
                 esc_html__('%1$sERROR%2$s: %3$s', 'memberpress'),
@@ -4741,6 +5012,24 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             'mepr-stripe-form',
             'MeprStripeGateway',
             ['l10n_print_after' => 'MeprStripeGateway = ' . wp_json_encode($l10n)]
+        );
+    }
+
+    /**
+     * Register the script shared by the Stripe payment forms that decides which of
+     * the SEPA form's billing fields Stripe hides.
+     *
+     * @return void
+     */
+    public static function register_billing_details_script(): void
+    {
+        // A handle that is already registered is left as it is.
+        wp_register_script(
+            self::BILLING_DETAILS_SCRIPT,
+            MEPR_GATEWAYS_URL . '/stripe/billing-details.js',
+            [],
+            MEPR_VERSION,
+            false
         );
     }
 
@@ -4765,25 +5054,22 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     /**
      * Get the terms options for the payment element.
      *
-     * Suppresses Stripe's own mandate/terms text for every method type, because the checkout
-     * renders its own consent copy. Static and public so the cart checkout can localize the
-     * same value without building a gateway; it reads no instance state.
+     * Suppresses Stripe's own terms text for cards, wallets, PayPal and Bancontact. The debit
+     * mandates (SEPA Direct Debit, BECS Direct Debit, US bank accounts, and iDEAL and Cash App
+     * Pay when saved for later payments) are left to Stripe, which shows them when a payment
+     * needs one. Static and public so the cart checkout can localize the same value without
+     * building a gateway; it reads no instance state.
      *
      * @return array|stdClass
      */
     public static function get_payment_element_terms()
     {
         $terms = [
-            'applePay'      => 'never',
-            'auBecsDebit'   => 'never',
-            'bancontact'    => 'never',
-            'card'          => 'never',
-            'cashapp'       => 'never',
-            'googlePay'     => 'never',
-            'ideal'         => 'never',
-            'paypal'        => 'never',
-            'sepaDebit'     => 'never',
-            'usBankAccount' => 'never',
+            'applePay'   => 'never',
+            'bancontact' => 'never',
+            'card'       => 'never',
+            'googlePay'  => 'never',
+            'paypal'     => 'never',
         ];
 
         $terms = MeprHooks::apply_filters('mepr_stripe_payment_element_terms', $terms);
@@ -4839,6 +5125,10 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         } else {
             $txn = new MeprTransaction();
         }
+
+        $address_source = $product instanceof MeprProduct
+            ? MeprStripeAddressSource::for_signup($product, $user instanceof MeprUser ? $user : null)->address()
+            : MeprStripeAddressSource::NONE;
 
         return MeprView::get_string('/checkout/MeprStripeGateway/payment_form', get_defined_vars());
     }
@@ -4907,6 +5197,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         } catch (Exception $e) {
             // Ignore.
         }
+
+        $elements_json = isset($elements_options) ? wp_json_encode($elements_options) : '';
         ?>
       <form action="" method="post" id="mepr-stripe-payment-form">
         <input type="hidden" name="mepr_process_payment_form" value="Y" />
@@ -4927,7 +5219,14 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             <?php endif; ?>
         <?php else : ?>
       <div class="mepr-stripe-elements">
-        <div class="mepr-stripe-card-element" data-stripe-public-key="<?php echo esc_attr($this->get_public_key()); ?>" data-payment-method-id="<?php echo esc_attr($this->settings->id); ?>" data-locale-code="<?php echo esc_attr(self::get_locale_code()); ?>" data-elements-options="<?php echo isset($elements_options) ? esc_attr(wp_json_encode($elements_options)) : ''; ?>" data-user-email="<?php echo esc_attr($user->user_email); ?>"></div>
+        <div class="mepr-stripe-card-element"
+          data-stripe-public-key="<?php echo esc_attr($this->get_public_key()); ?>"
+          data-payment-method-id="<?php echo esc_attr($this->settings->id); ?>"
+          data-locale-code="<?php echo esc_attr(self::get_locale_code()); ?>"
+          data-elements-options="<?php echo esc_attr($elements_json); ?>"
+          data-user-email="<?php echo esc_attr($user->user_email); ?>"
+          data-address-source="<?php echo esc_attr(MeprStripeAddressSource::for_payment_page($user)->address()); ?>"
+        ></div>
         <div role="alert" class="mepr-stripe-card-errors"></div>
       </div>
             <?php MeprHooks::do_action('mepr_stripe_payment_form', $txn); ?>
@@ -5055,11 +5354,18 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     public function enqueue_user_account_scripts()
     {
         $sub = (isset($_GET['action']) && $_GET['action'] === 'update' && isset($_GET['sub'])) ? new MeprSubscription((int)$_GET['sub']) : false; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only navigation parameter.
-        if ($sub !== false && $sub->gateway === $this->id) {
+        if ($sub !== false && $sub->gateway === $this->id && (int) $sub->user_id === get_current_user_id()) {
             $sub_currency = $this->subscription_currency($sub);
 
             wp_enqueue_script('stripe-js', 'https://js.stripe.com/v3/', [], MEPR_VERSION . time());
-            wp_enqueue_script('stripe-account-create-token', MEPR_GATEWAYS_URL . '/stripe/account_create_token.js', ['jquery', 'stripe-js'], MEPR_VERSION);
+            self::register_billing_details_script();
+            wp_enqueue_script(
+                'stripe-account-create-token',
+                MEPR_GATEWAYS_URL . '/stripe/account_create_token.js',
+                ['jquery', 'stripe-js', self::BILLING_DETAILS_SCRIPT],
+                MEPR_VERSION,
+                false
+            );
 
             $return_url = add_query_arg([
                 'action'          => 'mepr_stripe_update_payment_method',
@@ -5068,16 +5374,59 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             ], admin_url('admin-ajax.php'));
 
             wp_localize_script('stripe-account-create-token', 'MeprStripeAccountForm', [
-                'api_version'           => self::STRIPE_API_VERSION,
-                'public_key'            => $this->get_public_key(),
-                'currency'              => strtolower($sub_currency),
-                'payment_method_types'  => $this->get_update_setup_intent_payment_method_types((float) $sub->total, (float) $sub->total, $sub_currency),
-                'elements_appearance'   => $this->get_elements_appearance(),
-                'payment_element_terms' => $this->get_payment_element_terms(),
-                'ajax_url'              => admin_url('admin-ajax.php'),
-                'return_url'            => $return_url,
+                'api_version'            => self::STRIPE_API_VERSION,
+                'public_key'             => $this->get_public_key(),
+                'currency'               => strtolower($sub_currency),
+                'payment_method_types'   => $this->get_update_setup_intent_payment_method_types(
+                    (float) $sub->total,
+                    (float) $sub->total,
+                    $sub_currency
+                ),
+                'elements_appearance'    => $this->get_elements_appearance(),
+                'payment_element_terms'  => $this->get_payment_element_terms(),
+                'ajax_url'               => admin_url('admin-ajax.php'),
+                'return_url'             => $return_url,
+                'address_source'         => MeprStripeAddressSource::for_update_form($sub->user())->address(),
+                'address_saved_message'  => self::update_form_address_saved_message(),
+                'check_bank_details'     => self::check_bank_details_message(),
+                'error_please_try_again' => __('An error occurred, please try again', 'memberpress'),
             ]);
         }
+    }
+
+    /**
+     * The message shown when a submit reveals the address fields in the SEPA
+     * bank details, which the member has not seen yet.
+     *
+     * @return string
+     */
+    public static function check_bank_details_message(): string
+    {
+        return __('Please check the address in your bank details, then submit again.', 'memberpress');
+    }
+
+    /**
+     * The sentence added to an Update form error when the member's address was
+     * saved but the payment method was not changed.
+     *
+     * @return string
+     */
+    public static function update_form_address_saved_message(): string
+    {
+        return __('Your address was saved, but your payment method was not changed.', 'memberpress');
+    }
+
+    /**
+     * The sentence added to an error shown on the account page after Stripe's
+     * redirect when the Update form saved the member's address. By then the
+     * subscription may already use the new payment method, so it says only that
+     * the address was saved.
+     *
+     * @return string
+     */
+    public static function update_form_address_saved_after_redirect_message(): string
+    {
+        return __('Your address was saved.', 'memberpress');
     }
 
     /**
@@ -5095,6 +5444,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $sub                  = new MeprSubscription($sub_id);
         $user                 = $sub->user();
         $subscribed_with_link = false;
+        $shows_address_fields = MeprStripeAddressSource::update_form_shows_address_fields($user);
 
         if (empty($message) && isset($_GET['message'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only navigation parameter.
             $message = sanitize_text_field(wp_unslash($_GET['message'])); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only navigation parameter.
@@ -5110,7 +5460,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         }
         ?>
       <div class="mp_wrapper">
-        <form action="" method="post" id="mepr-stripe-payment-form" data-sub-id="<?php echo esc_attr($sub->id); ?>">
+        <form action="" method="post" id="mepr-stripe-payment-form"
+          data-sub-id="<?php echo esc_attr($sub->id); ?>" novalidate>
           <input type="hidden" name="_mepr_nonce" value="<?php echo esc_attr(wp_create_nonce('mepr_process_update_account_form')); ?>" />
           <input type="hidden" name="address_required" value="<?php echo $mepr_options->show_address_fields && $mepr_options->require_address_fields ? 1 : 0 ?>" />
           <?php MeprView::render('/shared/errors', get_defined_vars()); ?>
@@ -5126,6 +5477,20 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
               <div><strong><?php esc_html_e('If you do not wish to use Link for this subscription, you can enter the details for a different payment method below.', 'memberpress'); ?></strong></div><br/>
             <?php else : ?>
               <div><strong><?php esc_html_e('Update your payment information below', 'memberpress'); ?></strong></div><br/>
+            <?php endif; ?>
+            <?php if ($shows_address_fields) : ?>
+              <div class="mepr-form mepr-stripe-update-address">
+                <div class="mp-form-label">
+                  <strong><?php echo esc_html_x('Billing address', 'ui', 'memberpress'); ?></strong>
+                </div>
+                <fieldset class="mp-address-group">
+                  <legend class="mp-form-label screen-reader-text">
+                    <?php echo esc_html_x('Billing address', 'ui', 'memberpress'); ?>
+                  </legend>
+                  <?php MeprUsersHelper::render_address_fields('account'); ?>
+                </fieldset>
+              </div>
+              <div class="mepr_spacer">&nbsp;</div>
             <?php endif; ?>
             <div class="mepr-stripe-elements">
               <div id="card-element" class="mepr-stripe-card-element" data-locale-code="<?php echo esc_attr(self::get_locale_code()); ?>" data-user-email="<?php echo $user instanceof MeprUser ? esc_attr($user->user_email) : ''; ?>"></div>
@@ -5402,9 +5767,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      **/
     public function listener()
     {
-        // Retrieve the request's body and parse it as JSON.
-        $body       = @file_get_contents('php://input');
-        $event_json = MeprUtils::decode_json_array((string) $body);
+        $event_json = MeprUtils::decode_json_array($this->get_input_stream());
 
         // Stripe event IDs look like evt_XXXX. Anything else is never fetched from the API.
         if (
@@ -5416,22 +5779,42 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             return;
         }
 
+        $livemode           = $event_json['livemode'] ?? null;
         $livemode_detection = MeprHooks::apply_filters('mepr_stripe_webhook_livemode_detection', false);
 
-        if ($livemode_detection && isset($event_json['livemode']) && is_bool($event_json['livemode'])) {
-            if ($event_json['livemode']) {
+        if ($livemode_detection && is_bool($livemode)) {
+            if ($livemode) {
                 add_filter('mepr_stripe_is_test_mode', '__return_false');
             } else {
                 add_filter('mepr_stripe_is_test_mode', '__return_true');
             }
         }
 
+        // Every Stripe Connect connection has a test-mode endpoint, so a live
+        // gateway receives the account's test-mode events too. With livemode
+        // detection on, the block above has already set the mode to follow
+        // the event, so this never applies. Otherwise a test-mode event cannot
+        // be fetched with the live key, so it is acknowledged unprocessed and
+        // Stripe stops retrying it, while a live event reaching a gateway in
+        // Test Mode goes on to fail below, so Stripe retries it, and it is
+        // processed if Test Mode is switched off within Stripe's retry window.
+        // The payload's flag is unverified, so it can only skip an event:
+        // every event that is processed is fetched from Stripe first.
+        if ($livemode === false && !$this->is_test_mode()) {
+            MeprUtils::debug_log(sprintf(
+                'MeprStripeGateway::listener acknowledged test-mode event %1$s on live gateway [%2$s]',
+                $event_json['id'],
+                $this->id
+            ));
+            return;
+        }
+
         // Use the id to pull the event directly from the API (purely a security measure).
         try {
             $event = (object)$this->send_stripe_request("events/{$event_json['id']}", [], 'get');
         } catch (Exception $e) {
-            http_response_code(202); // Throw a 202 here so stripe doesn't send out a billion webhook broken emails.
-            wp_die(esc_html($e->getMessage())); // Do nothing.
+            // An error response makes Stripe retry, which recovers events lost to a transient failure.
+            wp_die(esc_html($e->getMessage()), '', 500);
         }
 
         try {
@@ -5505,9 +5888,18 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 MeprHooks::do_action("mepr_stripe_event_{$event->type}", $obj, $this);
             }
         } catch (Exception $e) {
-            http_response_code(500);
-            wp_die(esc_html($e->getMessage()));
+            wp_die(esc_html($e->getMessage()), '', 500);
         }
+    }
+
+    /**
+     * Get the raw HTTP request body from the input stream.
+     *
+     * @return string The raw HTTP request body, or an empty string when it cannot be read.
+     */
+    protected function get_input_stream(): string
+    {
+        return (string) @file_get_contents('php://input');
     }
 
     /**
@@ -5711,6 +6103,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * @throws MeprHttpException When HTTP request fails.
      * @throws MeprRemoteException When API returns error.
      * @return array|object Response from Stripe API
+     *
+     * phpcs:ignore Squiz.Commenting.FunctionCommentThrowTag.WrongNumber -- The HTTP exception is thrown through a variable.
      */
     public function send_stripe_request(
         $endpoint,
@@ -5720,6 +6114,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         $blocking = true,
         $idempotency_key = false
     ) {
+        $this->before_gateway_request();
+
         $mepr_options = MeprOptions::fetch();
         $uri          = "{$domain}{$endpoint}";
 
@@ -5751,24 +6147,30 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         }
 
         if (is_wp_error($resp)) {
-            throw new MeprHttpException(wp_kses(sprintf(
+            $exception = new MeprHttpException(wp_kses(sprintf(
                 // Translators: %s: gateway name.
                 __('You had an HTTP error connecting to %s', 'memberpress'),
                 $this->name
             ), []));
+            $exception->is_write = strtoupper((string) $arg_array['method']) !== 'GET';
+
+            throw $exception;
         } else {
             $json_res = json_decode($resp['body'], true);
             if (null !== $json_res) {
                 // $this->email_status("###{$uid} Stripe Response from {$uri}\n" . MeprUtils::object_to_string($json_res, true) . "\n", $this->settings->debug);
                 if (isset($json_res['error'])) {
+                    $error_type    = (string) ($json_res['error']['type'] ?? '');
                     $error_message = sprintf(
                         '%1$s (%2$s)',
                         (string) ($json_res['error']['message'] ?? ''),
-                        (string) ($json_res['error']['type'] ?? '')
+                        $error_type
                     );
-                    $error_code    = (string) ($json_res['error']['code'] ?? '');
+                    $error_code    = (string) (
+                        $json_res['error']['code'] ?? ('idempotency_error' === $error_type ? 'idempotency_error' : '')
+                    );
 
-                    throw new MeprRemoteException($error_message, $error_code); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- remote API text, escaped where it is output.
+                    throw new MeprRemoteException($error_message, $error_code, (int) wp_remote_retrieve_response_code($resp)); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped,Generic.Files.LineLength.TooLong -- remote API text, escaped where it is output.
                 } else {
                     return $json_res;
                 }
@@ -5807,7 +6209,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     public function get_user_agent()
     {
         $app_info = [
-            'name'       => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
+            'name'       => self::PLATFORM_NAME,
             'version'    => MEPR_VERSION,
             'url'        => rtrim(MeprUtils::get_link_url('home'), '/'),
             'partner_id' => 'pp_partner_EbxCWHE5ve1yUk',
@@ -6059,11 +6461,6 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 isset($mepr_options->integrations[$method_id]['service_account_id']) &&
                 $mepr_options->integrations[$method_id]['service_account_id'] === $creds['service_account_id'] )
             ) {
-                MeprUtils::debug_log(
-                    'MeprStripeGateway::update_connect_credentials updating payment method with this data: ',
-                    [$creds]
-                );
-
                 $integ['api_keys']['test']['public'] = sanitize_text_field($creds['test_publishable_key']);
                 $integ['api_keys']['test']['secret'] = sanitize_text_field($creds['test_secret_key']);
                 $integ['api_keys']['live']['public'] = sanitize_text_field($creds['live_publishable_key']);
@@ -6523,6 +6920,11 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * stay untouched for a return to legacy mode. When nothing resolves, a
      * modern Price is created and stored under the current key.
      *
+     * The exception is a subscription billed on another period than its
+     * product (one imported every 40 days on a monthly product): stored
+     * keys follow the product's period, so it skips every lookup and gets
+     * a Price on its own period, created idempotently and never stored.
+     *
      * @param  float                 $amount         The payment amount (excluding tax).
      * @param  MeprProduct           $prd            The MemberPress product.
      * @param  MeprSubscription|null $sub            The subscription (null for one-time payments).
@@ -6542,6 +6944,22 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             ? strtoupper($sub->currency)
             : $primary_currency;
         $converted = $this->to_zero_decimal_amount($amount, $currency);
+
+        // Only subscriptions (imported from other plugins) bill in days; a product never does.
+        if (!$force_one_time && !$prd->is_one_time_payment() && $prd->period_type === 'days') {
+            throw self::unsupported_period_type('days');
+        }
+
+        // Stored prices are keyed by the product's period, so a subscription billed on
+        // another period (e.g. imported every 40 days) gets its own price, never stored.
+        // Created idempotently, so a retried resume sends the same Price and keeps its key.
+        if (
+            $sub instanceof MeprSubscription && !$force_one_time && !$prd->is_one_time_payment()
+            && ((string) $sub->period_type !== (string) $prd->period_type || (int) $sub->period !== (int) $prd->period)
+        ) {
+            return $this->create_price($amount, $prd, $sub, $force_one_time, true)->id;
+        }
+
         $price_id  = $this->get_stored_price_id($prd, $converted, $force_one_time, $currency);
 
         if ($price_id !== null) {
@@ -6626,6 +7044,34 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
+     * Stripe's recurring interval for a billing period.
+     *
+     * @param  string  $period_type One of days, weeks, months or years.
+     * @param  integer $period      The number of period types per billing.
+     * @return array{interval:string,interval_count:integer}|null Null when Stripe can't bill it: an unknown type,
+     *                                                            or longer than Stripe's three-year maximum.
+     */
+    public static function stripe_recurring(string $period_type, int $period): ?array
+    {
+        // Stripe allows at most 3 years, 36 months, 156 weeks (and so 1095 days).
+        $limits = [
+            'days'   => ['day', 1095],
+            'weeks'  => ['week', 156],
+            'months' => ['month', 36],
+            'years'  => ['year', 3],
+        ];
+
+        if (!isset($limits[$period_type]) || $period < 1 || $period > $limits[$period_type][1]) {
+            return null;
+        }
+
+        return [
+            'interval'       => $limits[$period_type][0],
+            'interval_count' => $period,
+        ];
+    }
+
+    /**
      * Create a Stripe Price for a product's payment terms.
      *
      * Recurring terms carry the full recurring block (interval and
@@ -6641,6 +7087,8 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      * @param  MeprSubscription|null $sub            The subscription (null for one-time payments).
      * @param  boolean               $force_one_time Force a one-time price (no recurring block) even
      *                                               on a recurring product.
+     * @param  boolean               $idempotent     Send an idempotency key made from the subscription
+     *                                               and the final args, so a retry gets the same Price.
      * @return stdClass The Stripe Price data.
      * @throws MeprGatewayException When the billing period type is unsupported.
      * @throws MeprHttpException If there was an HTTP error connecting to Stripe.
@@ -6648,8 +7096,13 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
      *
      * phpcs:ignore Squiz.Commenting.FunctionCommentThrowTag.WrongNumber -- send_stripe_request() propagates the HTTP and remote exceptions.
      */
-    private function create_price(float $amount, MeprProduct $prd, ?MeprSubscription $sub, bool $force_one_time = false): stdClass
-    {
+    private function create_price(
+        float $amount,
+        MeprProduct $prd,
+        ?MeprSubscription $sub,
+        bool $force_one_time = false,
+        bool $idempotent = false
+    ): stdClass {
         $mepr_options = MeprOptions::fetch();
         $product_id   = $this->get_product_id($prd);
 
@@ -6666,21 +7119,26 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
         if (!$force_one_time && !$prd->is_one_time_payment()) {
             $terms = $sub instanceof MeprSubscription ? $sub : $prd;
 
-            if ($terms->period_type === 'months') {
-                $interval = 'month';
-            } elseif ($terms->period_type === 'years') {
-                $interval = 'year';
-            } elseif ($terms->period_type === 'weeks') {
-                $interval = 'week';
-            } else {
-                // Translators: %s: the product's billing period type.
-                throw new MeprGatewayException(wp_kses(sprintf(__('Unsupported billing period type: %s', 'memberpress'), $terms->period_type), []));
+            $type  = (string) $terms->period_type;
+
+            // Only subscriptions (imported from other plugins) bill in days; a product never does.
+            if ($prd->period_type === 'days' || self::stripe_recurring($type, 1) === null) {
+                $error = self::unsupported_period_type($prd->period_type === 'days' ? 'days' : $type);
+                throw $error;
             }
 
-            $args['recurring'] = [
-                'interval'       => $interval,
-                'interval_count' => (int) $terms->period,
-            ];
+            $recurring = self::stripe_recurring($type, (int) $terms->period);
+
+            if ($recurring === null) {
+                throw new MeprGatewayException(wp_kses(sprintf(
+                    // Translators: 1: number of periods, 2: period type, e.g. "40 months".
+                    __('Stripe can\'t bill every %1$d %2$s: its longest billing period is 3 years.', 'memberpress'),
+                    (int) $terms->period,
+                    $type
+                ), []));
+            }
+
+            $args['recurring'] = $recurring;
 
             $args = $this->apply_deprecated_create_plan_args($args, $sub);
         }
@@ -6696,7 +7154,23 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $args['tax_behavior'] = $mepr_options->attr('tax_calc_type') === 'inclusive' ? 'inclusive' : 'exclusive';
         }
 
-        return (object) $this->send_stripe_request('prices', $args, 'post');
+        $key = $idempotent && $sub instanceof MeprSubscription
+            ? "mepr-price-sub-$sub->id-" . hash('sha256', (string) wp_json_encode($args))
+            : false;
+
+        return (object) $this->send_stripe_request('prices', $args, 'post', 'https://api.stripe.com/v1/', true, $key);
+    }
+
+    /**
+     * The error for a billing period type Stripe prices can't use.
+     *
+     * @param  string $period_type The period type.
+     * @return MeprGatewayException
+     */
+    private static function unsupported_period_type(string $period_type): MeprGatewayException
+    {
+        // Translators: %s: the product's billing period type.
+        return new MeprGatewayException(wp_kses(sprintf(__('Unsupported billing period type: %s', 'memberpress'), $period_type), []));
     }
 
     /**
@@ -6962,7 +7436,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
                 'latest_invoice.payment_intent',
             ],
             'metadata'         => [
-                'platform'              => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
+                'platform'              => self::PLATFORM_NAME,
                 'transaction_id'        => $txn->id,
                 'site_url'              => get_site_url(),
                 'ip_address'            => MeprAntiCardTestingCtrl::get_ip(),
@@ -7282,6 +7756,24 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
     }
 
     /**
+     * Whether an active license would lower the fee the Stripe Connect
+     * service will charge on each transaction, and that fee.
+     *
+     * Only Connect requests carry a fee, so a gateway without Connect has
+     * nothing to mention, whatever an earlier lookup cached.
+     *
+     * @return MeprLicenseFee
+     */
+    public function license_fee(): MeprLicenseFee
+    {
+        if (self::stripe_connect_status($this->id) !== 'connected') {
+            return MeprLicenseFee::none();
+        }
+
+        return MeprStripeLicenseFeeService::fetch($this->id);
+    }
+
+    /**
      * Merges the fee metadata relayed from /fee into a Stripe request's metadata.
      *
      * The set is written on the object the fee is taken from: the top-level
@@ -7363,7 +7855,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             'customer'     => $customer_id,
             'description'  => $prd->display_name(),
             'metadata'     => [
-                'platform'       => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
+                'platform'       => self::PLATFORM_NAME,
                 'site_url'       => get_site_url(),
                 'ip_address'     => MeprAntiCardTestingCtrl::get_ip(),
                 'transaction_id' => $txn->id,
@@ -8168,7 +8660,7 @@ class MeprStripeGateway extends MeprBaseRealAjaxGateway
             $default_checkout_recurring = MeprHooks::apply_filters('mepr_stripe_checkout_methods_for_recurring_payment', $default_checkout_recurring);
             $default_payment_methods    = array_merge($default_payment_methods, $default_checkout_recurring);
 
-            $default_checkout_one_time = $mepr_options->currency_code === 'EUR' ? ['sepa_debit', 'ideal', 'bancontact', 'giropay'] : [];
+            $default_checkout_one_time = $mepr_options->currency_code === 'EUR' ? ['sepa_debit', 'ideal', 'bancontact'] : [];
 
             if ($mepr_options->currency_code === 'EUR' || $mepr_options->currency_code === 'PLN') {
                 $default_checkout_one_time[] = 'p24';

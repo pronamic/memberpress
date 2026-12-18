@@ -303,13 +303,13 @@ class UpdateService
     /**
      * Determines whether a plugin should be auto-updated during WordPress background updates.
      *
-     * @param boolean|null $update Whether to auto-update.
-     * @param object       $item   The plugin update offer, including `plugin`, `slug` and `new_version`.
-     * @param string       $slug   The plugin slug this callback serves.
+     * @param mixed  $update Whether to auto-update. Earlier callbacks may return a non-boolean.
+     * @param object $item   The plugin update offer, including `plugin`, `slug` and `new_version`.
+     * @param string $slug   The plugin slug this callback serves.
      *
-     * @return boolean|null Whether to auto-update the plugin, or $update if this is not our plugin.
+     * @return mixed Whether to auto-update the plugin, or $update if this is not our plugin.
      */
-    public function pluginAutoUpdate($update, $item, string $slug): ?bool
+    public function pluginAutoUpdate($update, $item, string $slug)
     {
         if (! isset($item->slug) || $item->slug !== $slug) {
             return $update;
@@ -321,13 +321,13 @@ class UpdateService
     /**
      * Determines whether a theme should be auto-updated during WordPress background updates.
      *
-     * @param boolean|null $update Whether to auto-update.
-     * @param object       $item   The theme update offer, including `theme`, `id` and `new_version`.
-     * @param string       $slug   The theme slug this callback serves.
+     * @param mixed  $update Whether to auto-update. Earlier callbacks may return a non-boolean.
+     * @param object $item   The theme update offer, including `theme`, `id` and `new_version`.
+     * @param string $slug   The theme slug this callback serves.
      *
-     * @return boolean|null Whether to auto-update the theme, or $update if this is not our theme.
+     * @return mixed Whether to auto-update the theme, or $update if this is not our theme.
      */
-    public function themeAutoUpdate($update, $item, string $slug): ?bool
+    public function themeAutoUpdate($update, $item, string $slug)
     {
         if (! isset($item->id) || $item->id !== $slug) {
             return $update;
@@ -339,13 +339,13 @@ class UpdateService
     /**
      * Decides whether a matched plugin or theme should auto-update under the host plugin's policy.
      *
-     * @param boolean|null  $update The incoming update decision, returned untouched when the license is inactive.
+     * @param mixed         $update The incoming update decision, returned untouched when the license is inactive.
      * @param object        $item   The matched update offer.
      * @param ExtensionType $type   The extension type of the matched offer.
      *
-     * @return boolean|null The auto-update decision, or $update when the license is inactive.
+     * @return mixed The auto-update decision, or $update when the license is inactive.
      */
-    private function shouldAutoUpdate($update, $item, ExtensionType $type): ?bool
+    private function shouldAutoUpdate($update, $item, ExtensionType $type)
     {
         if (! $this->plugin->getLicenseActivationStatus()) {
             return $update;

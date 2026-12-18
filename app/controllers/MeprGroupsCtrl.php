@@ -484,20 +484,39 @@ class MeprGroupsCtrl extends MeprCptCtrl
      * Remove memberships when a group is trashed.
      *
      * @param  integer $id The ID of the group being trashed.
-     * @return void
+     * @return integer|false|null The affected rows, false on failure, or null for another post type.
      */
     public static function trash_group_remove_memberships($id)
     {
         global $post_type, $wpdb;
         if ($post_type !== MeprGroup::$cpt) {
-            return;
+            return null;
         }
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $wpdb->query($wpdb->prepare(
+        $product_ids = $wpdb->get_col($wpdb->prepare(
+            "SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value = %d",
+            MeprProduct::$group_id_str,
+            $id
+        ));
+
+        if ($wpdb->last_error) {
+            return false;
+        }
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $deleted = $wpdb->query($wpdb->prepare(
             "DELETE FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value = %d",
             MeprProduct::$group_id_str,
             $id
         ));
+
+        if (false !== $deleted) {
+            foreach ($product_ids as $product_id) {
+                wp_cache_delete((int) $product_id, 'post_meta');
+            }
+        }
+
+        return $deleted;
     }
 
     // It's not used anywhere

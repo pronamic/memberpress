@@ -24,6 +24,9 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
         add_action('mepr_control_table_footer', [$this, 'export_footer_link'], 10, 3);
 
         add_action('wp_ajax_mepr_refund_txn_and_cancel_sub', [$this, 'refund_txn_and_cancel_sub']);
+        // Early, so the snapshot exists for the other listeners on this event.
+        add_action('mepr_event_transaction_completed', [$this, 'save_price_snapshot'], 5);
+        add_action('mepr_event_subscription_created', [$this, 'save_subscription_price_terms'], 5);
 
         // Screen Options.
         $hook = 'memberpress_page_memberpress-trans';
@@ -53,6 +56,50 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
         // Capture complete and refunded events for offline gateway.
         if (class_exists('MeprArtificialGateway')) {
             add_action('mepr_txn_store', 'MeprArtificialGateway::capture_txn_status_for_events');
+        }
+    }
+
+    /**
+     * Save the completed transaction's price snapshot (see MeprTransaction::price_snapshot()).
+     *
+     * This runs inside payment completion, after the charge. A missing snapshot only makes
+     * readers fall back, so a failure is logged and never interrupts the completion.
+     *
+     * @param MeprEvent $event The transaction-completed event.
+     *
+     * @return void
+     */
+    public function save_price_snapshot($event)
+    {
+        try {
+            $txn = $event->get_data();
+
+            if ($txn instanceof MeprTransaction) {
+                $txn->save_price_snapshot();
+            }
+        } catch (\Throwable $e) {
+            MeprUtils::debug_log('Price snapshot not saved: ' . $e->getMessage(), [$e]);
+        }
+    }
+
+    /**
+     * Save the coupon terms a new subscription was priced with, which the price snapshots of its
+     * payments read (see MeprSubscription::price_snapshot_terms()).
+     *
+     * @param MeprEvent $event The subscription-created event.
+     *
+     * @return void
+     */
+    public function save_subscription_price_terms($event)
+    {
+        try {
+            $sub = $event->get_data();
+
+            if ($sub instanceof MeprSubscription) {
+                $sub->save_price_snapshot_terms();
+            }
+        } catch (\Throwable $e) {
+            MeprUtils::debug_log('Subscription price terms not saved: ' . $e->getMessage(), [$e]);
         }
     }
 
@@ -224,29 +271,7 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
         if (empty($errors)) {
             $txn->store();
 
-            if ($txn->status === MeprTransaction::$complete_str) {
-                MeprEvent::record('transaction-completed', $txn);
-
-                // This is a recurring payment.
-                $sub = $txn->subscription();
-                if ($sub && $sub->txn_count > 1) {
-                    MeprEvent::record('recurring-transaction-completed', $txn);
-                } elseif (!$sub) {
-                    MeprEvent::record('non-recurring-transaction-completed', $txn);
-                }
-            }
-
-            if (empty($txn->subscription_id)) {
-                // If the transaction is not part of a subscription (stand-alone transaction).
-                MeprHooks::do_action('mepr_signup', $txn);
-            } elseif (
-                isset($sub) &&
-                count($sub->transactions()) <= 1 &&
-                $txn->status === MeprTransaction::$complete_str
-            ) {
-                // If the transaction is the only completed transaction of a recurring subscription.
-                MeprHooks::do_action('mepr_signup', $txn);
-            }
+            self::fire_created_events($txn);
 
             $message = __('A transaction was created successfully.', 'memberpress');
 
@@ -255,6 +280,40 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
             MeprView::render('/admin/transactions/edit_trans', get_defined_vars());
         } else {
             $this->new_trans($errors);
+        }
+    }
+
+    /**
+     * Records the events and fires the signup hook of a transaction that was just stored.
+     *
+     * Shared by the admin create form and the transactions-create API operation.
+     *
+     * @param MeprTransaction $txn The stored transaction.
+     *
+     * @return void
+     */
+    public static function fire_created_events(MeprTransaction $txn): void
+    {
+        $complete = MeprTransaction::$complete_str === $txn->status;
+        $sub      = $txn->subscription();
+
+        if ($complete) {
+            MeprEvent::record('transaction-completed', $txn);
+
+            // This is a recurring payment.
+            if ($sub && $sub->txn_count > 1) {
+                MeprEvent::record('recurring-transaction-completed', $txn);
+            } elseif (!$sub) {
+                MeprEvent::record('non-recurring-transaction-completed', $txn);
+            }
+        }
+
+        if (empty($txn->subscription_id)) {
+            // If the transaction is not part of a subscription (stand-alone transaction).
+            MeprHooks::do_action('mepr_signup', $txn);
+        } elseif ($sub && count($sub->transactions()) <= 1 && $complete) {
+            // If the transaction is the only completed transaction of a recurring subscription.
+            MeprHooks::do_action('mepr_signup', $txn);
         }
     }
 
@@ -716,6 +775,48 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Stops a refund that an earlier refund attempt with an unknown outcome blocks.
+     *
+     * @param MeprTransaction $txn The transaction.
+     *
+     * @return void
+     */
+    private function die_reconcile_required(MeprTransaction $txn)
+    {
+        wp_die(
+            esc_html(
+                sprintf(
+                    // Translators: %d: Transaction ID.
+                    __(
+                        'An earlier refund of this transaction has an unknown outcome and must be reconciled first. On Stripe, retry it with: wp memberpress transaction refund %d. On other gateways, check the payment at the gateway first, and if it was not refunded, run the same command with --clear-marker and a --reason.', // phpcs:ignore Generic.Files.LineLength.TooLong -- One translatable string.
+                        'memberpress'
+                    ),
+                    $txn->id
+                )
+            ),
+            '',
+            ['response' => 409]
+        );
+    }
+
+    /**
+     * Stops an admin refund the gateway did not record.
+     *
+     * @return void
+     */
+    private function die_not_refunded()
+    {
+        wp_die(
+            esc_html__(
+                'The transaction was not refunded. A refund the gateway holds as pending is recorded once the gateway completes it.', // phpcs:ignore Generic.Files.LineLength.TooLong -- One translatable string.
+                'memberpress'
+            ),
+            '',
+            ['response' => 409]
+        );
+    }
+
+    /**
      * Refunds a transaction via AJAX.
      *
      * @return void
@@ -737,8 +838,25 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
         $txn = new MeprTransaction(intval(wp_unslash($_POST['id'])));
 
         try {
-            $txn->refund();
+            $refunded = MeprGatewayActionService::synchronized(
+                MeprGatewayActionService::refund_locks($txn),
+                function () use (&$txn) {
+                    // The transaction may have changed before the lock was taken, so it is read again.
+                    $txn = new MeprTransaction((int) $txn->id);
+
+                    return $txn->refund();
+                }
+            );
+
+            if (false === $refunded) {
+                $this->die_not_refunded();
+            }
+
             MeprHooks::do_action('mepr_txn_refunded', $txn);
+        } catch (MeprGatewayLockedException $e) {
+            wp_die(esc_html($e->getMessage()), '', ['response' => 409]);
+        } catch (MeprApiException $e) {
+            $this->die_reconcile_required($txn);
         } catch (Exception $e) {
             wp_die(esc_html($e->getMessage()), '', ['response' => 500]);
         }
@@ -768,14 +886,44 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
         $txn = new MeprTransaction(intval(wp_unslash($_POST['id'])));
 
         try {
-            $txn->refund();
-            MeprHooks::do_action('mepr_txn_refunded_and_canceled', $txn);
-            $sub = $txn->subscription();
-            if ($sub) {
-                $sub->cancel();
+            $refunded = MeprGatewayActionService::synchronized(
+                MeprGatewayActionService::refund_locks($txn),
+                function () use (&$txn) {
+                    // The transaction may have changed before the lock was taken, so it is read again.
+                    $txn = new MeprTransaction((int) $txn->id);
+
+                    return $txn->refund();
+                }
+            );
+
+            if (false === $refunded) {
+                $this->die_not_refunded();
             }
+
+            MeprHooks::do_action('mepr_txn_refunded_and_canceled', $txn);
+        } catch (MeprGatewayLockedException $e) {
+            wp_die(esc_html($e->getMessage()), '', ['response' => 409]);
+        } catch (MeprApiException $e) {
+            $this->die_reconcile_required($txn);
         } catch (Exception $e) {
             wp_die(esc_html($e->getMessage()), '', ['response' => 500]);
+        }
+
+        $sub = $txn->subscription();
+
+        if ($sub) {
+            try {
+                $sub->cancel();
+            } catch (Exception $e) {
+                wp_die(
+                    esc_html__(
+                        'The refund succeeded, but the subscription could not be cancelled. Do not refund it again.',
+                        'memberpress'
+                    ),
+                    '',
+                    ['response' => $e instanceof MeprGatewayLockedException ? 409 : 500]
+                );
+            }
         }
 
         die('true'); // Don't localize this string.
@@ -1045,18 +1193,32 @@ class MeprTransactionsCtrl extends MeprBaseCtrl
             if ($run_time >= $max_time) {
                 return;
             }
-            $txn = new MeprTransaction($row->id);
-            MeprEvent::record('transaction-expired', $txn);
-
-            if ($txn->subscription()) {
-                MeprEvent::record('recurring-transaction-expired', $txn);
-            } else {
-                MeprEvent::record('non-recurring-transaction-expired', $txn);
-            }
-
-            MeprHooks::do_action('mepr_txn_expired', $txn, $row->sub_status); // DEPRECATED.
-            MeprHooks::do_action('mepr_transaction_expired', $txn, $row->sub_status);
+            self::fire_expired_events(new MeprTransaction($row->id), $row->sub_status);
         }
+    }
+
+    /**
+     * Records the events and fires the hooks of an expired transaction.
+     *
+     * Shared by the expiry cron and the transactions-expire API operation.
+     *
+     * @param MeprTransaction $txn        The expired transaction.
+     * @param string|null     $sub_status The status of its subscription, `none` without one, null when it is gone.
+     *
+     * @return void
+     */
+    public static function fire_expired_events(MeprTransaction $txn, ?string $sub_status): void
+    {
+        MeprEvent::record('transaction-expired', $txn);
+
+        if ($txn->subscription()) {
+            MeprEvent::record('recurring-transaction-expired', $txn);
+        } else {
+            MeprEvent::record('non-recurring-transaction-expired', $txn);
+        }
+
+        MeprHooks::do_action('mepr_txn_expired', $txn, $sub_status); // DEPRECATED.
+        MeprHooks::do_action('mepr_transaction_expired', $txn, $sub_status);
     }
 
     /**

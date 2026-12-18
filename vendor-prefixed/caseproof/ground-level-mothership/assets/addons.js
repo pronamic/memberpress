@@ -51,6 +51,12 @@ class AddonsManager {
 
         this.searchInput.addEventListener('keyup', this.filterVisibleProducts.bind(this));
         this.searchInput.addEventListener('input', this.resetProductDisplay.bind(this));
+
+        var searchTerm = new URLSearchParams(window.location.search).get('s');
+        if (searchTerm && searchTerm.trim()) {
+            this.searchInput.value = searchTerm.trim();
+            this.filterVisibleProducts();
+        }
     }
 
     /**

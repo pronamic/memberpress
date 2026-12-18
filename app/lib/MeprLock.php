@@ -26,6 +26,13 @@ class MeprLock
     private static array $held = [];
 
     /**
+     * The seconds a renewal extends each lock this request holds for, and the token it was acquired with, keyed by lock name.
+     *
+     * @var array<string,array{ttl:integer,origin:string}>
+     */
+    private static array $leases = [];
+
+    /**
      * Whether the shutdown release is registered for this request.
      *
      * @var boolean
@@ -57,7 +64,7 @@ class MeprLock
         }
 
         if ($token !== null) {
-            self::hold($name, $token);
+            self::hold($name, $token, $ttl);
         }
 
         return $token;
@@ -67,6 +74,8 @@ class MeprLock
      * Release the named lock, if the given token still owns it. A database
      * error is logged, and the lock then expires on its own.
      *
+     * The token a lock was acquired with also releases it after renewals.
+     *
      * @param  string $name  The lock name.
      * @param  string $token The token returned by acquire().
      * @return void
@@ -74,6 +83,10 @@ class MeprLock
     public static function release(string $name, string $token): void
     {
         global $wpdb;
+
+        if ((self::$leases[$name]['origin'] ?? null) === $token) {
+            $token = self::$held[$name];
+        }
 
         $option = self::option_name($name);
 
@@ -93,7 +106,103 @@ class MeprLock
         }
 
         if ((self::$held[$name] ?? null) === $token) {
-            unset(self::$held[$name]);
+            unset(self::$held[$name], self::$leases[$name]);
+        }
+    }
+
+    /**
+     * Extend a lock this request holds, if the stored token is still its own.
+     *
+     * The stored value, and so the token, changes with each renewal. When
+     * the lock was lost, this request no longer holds it.
+     *
+     * @param  string $name The lock name.
+     * @return string|null The new ownership token, or null when the lock is no longer held.
+     */
+    public static function renew(string $name): ?string
+    {
+        global $wpdb;
+
+        $current = self::$held[$name] ?? null;
+
+        if ($current === null) {
+            return null;
+        }
+
+        $option  = self::option_name($name);
+        $token   = (time() + self::$leases[$name]['ttl']) . ':' . wp_generate_uuid4();
+        $updated = $wpdb->query(
+            $wpdb->prepare(
+                "UPDATE $wpdb->options SET option_value = %s WHERE option_name = %s AND option_value = %s",
+                $token,
+                $option,
+                $current
+            )
+        );
+
+        wp_cache_delete($option, 'options');
+
+        if (1 !== $updated) {
+            unset(self::$held[$name], self::$leases[$name]);
+
+            return null;
+        }
+
+        self::$held[$name] = $token;
+
+        return $token;
+    }
+
+    /**
+     * Renew every lock this request holds, before a long running call.
+     *
+     * @return void
+     * @throws MeprGatewayLockedException When a held lock was lost.
+     */
+    public static function renew_held(): void
+    {
+        foreach (array_keys(self::$held) as $name) {
+            if (self::renew($name) === null) {
+                throw new MeprGatewayLockedException(
+                    // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                    __('This record is already being updated. Please check back in a moment.', 'memberpress')
+                );
+            }
+        }
+    }
+
+    /**
+     * Run a callback while holding the named lock, waiting up to $wait seconds for it.
+     *
+     * A lock this request already holds is not taken again, so nested callers
+     * share it and only the outermost caller releases it.
+     *
+     * @param  string   $name     The lock name.
+     * @param  integer  $ttl      The number of seconds until the lock expires.
+     * @param  callable $callback The callback to run.
+     * @param  integer  $wait     The number of seconds to wait for the lock.
+     * @return mixed The callback's return value.
+     * @throws MeprGatewayLockedException When another caller holds the lock.
+     */
+    public static function synchronized(string $name, int $ttl, callable $callback, int $wait = 0)
+    {
+        if (self::holds($name)) {
+            return $callback();
+        }
+
+        $token = self::acquire($name, $ttl, $wait);
+
+        if ($token === null) {
+            throw new MeprGatewayLockedException(
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                __('This record is already being updated. Please check back in a moment.', 'memberpress')
+            );
+        }
+
+        try {
+            return $callback();
+        } finally {
+            self::release($name, $token);
         }
     }
 
@@ -196,13 +305,18 @@ class MeprLock
      * Record a lock this request now holds, and register the shutdown
      * release the first time.
      *
-     * @param  string $name  The lock name.
-     * @param  string $token The ownership token.
+     * @param  string  $name  The lock name.
+     * @param  string  $token The ownership token.
+     * @param  integer $ttl   The number of seconds a renewal extends the lock for.
      * @return void
      */
-    private static function hold(string $name, string $token): void
+    private static function hold(string $name, string $token, int $ttl): void
     {
-        self::$held[$name] = $token;
+        self::$held[$name]   = $token;
+        self::$leases[$name] = [
+            'ttl'    => $ttl,
+            'origin' => $token,
+        ];
 
         if (!self::$shutdown_registered) {
             register_shutdown_function([self::class, 'release_held']);

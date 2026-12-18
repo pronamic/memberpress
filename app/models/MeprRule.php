@@ -469,13 +469,7 @@ class MeprRule extends MeprCptModel
 
             $all_types = MeprHooks::apply_filters('mepr_rule_types_before_partial', $all_types);
 
-            $all_types = array_merge(
-                $all_types,
-                [
-                    'partial' => __('Partial', 'memberpress'),
-                    'custom'  => __('Custom URI', 'memberpress'),
-                ]
-            );
+            $all_types['partial'] = __('Partial', 'memberpress');
 
             $all_types = MeprHooks::apply_filters('mepr_rule_types', $all_types);
 
@@ -531,7 +525,7 @@ class MeprRule extends MeprCptModel
         } elseif (preg_match('#^tax_(.*?)\|\|cpt_(.*?)$#', $type, $matches) || preg_match('#^all_tax_(.*?)$#', $type, $matches)) {
             $contents[$type] = self::get_tax_array($matches[1]);
             return $contents[$type];
-        } elseif ($type === 'partial' || $type === 'custom') {
+        } elseif ($type === 'partial') {
             $contents[$type] = false;
         }
 
@@ -1139,7 +1133,7 @@ class MeprRule extends MeprCptModel
 
         foreach (self::$all_rules as $curr_rule) {
             if (isset($curr_rule->ID)) { // Occassionally some how this loop ends up with nulled out rules which causes issues. This check will prevent that from happening.
-                if (is_a($context, 'WP_Post') && $curr_rule->mepr_type !== 'custom') {
+                if (is_a($context, 'WP_Post')) {
                     if ($curr_rule->mepr_type === 'all') {
                         // We're going to add this rule immediately if it's set to all and it's not an exception.
                         if (!self::is_exception_to_rule($context, $curr_rule)) {
@@ -1196,16 +1190,6 @@ class MeprRule extends MeprCptModel
                     }
 
                     $post_rules = MeprHooks::apply_filters('mepr_extend_post_rules', $post_rules, $curr_rule, $context);
-                } elseif ($curr_rule->mepr_type === 'custom' && is_string($context)) {
-                    $uri = empty($context) ? esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'] ?? '')) : $context;
-                    $uri = html_entity_decode($uri); // Needed to decode &#038; and other html entities.
-
-                    if (
-                        ($curr_rule->is_mepr_content_regexp && preg_match('~' . $curr_rule->mepr_content . '~i', $uri)) ||
-                        (!$curr_rule->is_mepr_content_regexp && stripos($uri, $curr_rule->mepr_content) === 0)
-                    ) {
-                        $post_rules[] = $curr_rule;
-                    }
                 }
                 $post_rules = MeprHooks::apply_filters('mepr_extend_rules', $post_rules, $curr_rule, $context);
             }
@@ -1513,9 +1497,12 @@ class MeprRule extends MeprCptModel
     }
 
     /**
-     * Check if a rule has dripped for a user.
+     * Check whether a rule has started granting access to a user.
      *
-     * @param  integer|false $user_id The user ID.
+     * A rule grants access from the start unless a callback on
+     * mepr_rule_has_dripped holds it back.
+     *
+     * @param  integer|false $user_id The user ID; false or 0 means the current user.
      * @return boolean
      */
     public function has_dripped($user_id = false)
@@ -1524,60 +1511,7 @@ class MeprRule extends MeprCptModel
             $user_id = get_current_user_id();
         }
 
-        // If the drip is disabled, then let's kill this thing.
-        if (!$this->drip_enabled) {
-            return true;
-        }
-
-        if ($this->drip_after === 'registers') {
-            $registered_ts = MeprUtils::db_date_to_ts(MeprUser::get_user_registration_date($user_id));
-
-            return $this->has_time_passed($registered_ts, $this->drip_unit, $this->drip_amount);
-        }
-
-        if ($this->drip_after === 'fixed' && !empty($this->drip_after_fixed)) {
-            $fixed_ts          = strtotime($this->drip_after_fixed);
-            $has_dripped_fixed = $this->has_time_passed($fixed_ts, $this->drip_unit, $this->drip_amount, true);
-
-            return MeprHooks::apply_filters('mepr_rule_has_dripped_fixed', $has_dripped_fixed, $this);
-        }
-
-        // Any product associated with this rule.
-        if ($this->drip_after === 'rule-products') {
-            $products = [];
-
-            $mepr_access = $this->mepr_access;
-            foreach ($mepr_access['membership'] as $prod_id) {
-                $products[] = new MeprProduct($prod_id);
-            }
-        } else {
-            $products = [new MeprProduct($this->drip_after)];
-        }
-
-        foreach ($products as $product) {
-            // If the product doesn't exist, then let's ignore this rule.
-            if (!isset($product->ID) || (int)$product->ID <= 0) {
-                continue;
-            }
-
-            // Not logged in.
-            if (!$user_id) {
-                continue;
-            }
-
-            $purchased_ts = MeprUtils::db_date_to_ts(MeprUser::get_user_product_signup_date($user_id, $product->ID));
-
-            // User hasn't purchased this membership.
-            if (!$purchased_ts) {
-                continue;
-            }
-
-            if ($this->has_time_passed($purchased_ts, $this->drip_unit, $this->drip_amount)) {
-                return true;
-            }
-        }
-
-        return false; // If we made it here the user doens't have access.
+        return (bool) MeprHooks::apply_filters('mepr_rule_has_dripped', true, $this, (int) $user_id);
     }
 
     /**
@@ -1607,9 +1541,12 @@ class MeprRule extends MeprCptModel
     }
 
     /**
-     * Check if a rule has expired for a user.
+     * Check whether a rule has stopped granting access to a user.
      *
-     * @param  integer|false $user_id The user ID.
+     * A rule grants access for as long as the user has it unless a callback
+     * on mepr_rule_has_expired ends it.
+     *
+     * @param  integer|false $user_id The user ID; false or 0 means the current user.
      * @return boolean
      */
     public function has_expired($user_id = false)
@@ -1618,110 +1555,7 @@ class MeprRule extends MeprCptModel
             $user_id = get_current_user_id();
         }
 
-        // If the expiration is disabled, then let's kill this thing.
-        if (!$this->expires_enabled) {
-            return false;
-        }
-
-        if ($this->expires_after === 'registers') {
-            $registered_ts = MeprUtils::db_date_to_ts(MeprUser::get_user_registration_date($user_id));
-
-            return $this->has_time_passed($registered_ts, $this->expires_unit, $this->expires_amount);
-        }
-
-        if ($this->expires_after === 'fixed' && !empty($this->expires_after_fixed)) {
-            $fixed_ts = strtotime($this->expires_after_fixed);
-
-            return $this->has_time_passed($fixed_ts, $this->expires_unit, $this->expires_amount, true);
-        }
-
-        // Any product associated with this rule.
-        if ($this->expires_after === 'rule-products') {
-            $products = [];
-
-            $mepr_access = $this->mepr_access;
-            foreach ($mepr_access['membership'] as $prod_id) {
-                $products[] = new MeprProduct($prod_id);
-            }
-        } else {
-            $products = [new MeprProduct($this->expires_after)];
-        }
-
-        foreach ($products as $product) {
-            // If the expiration is disabled, then let's kill this thing.
-            if (!isset($product->ID) || (int)$product->ID <= 0) {
-                continue;
-            }
-
-            if (!$user_id) {
-                continue;
-            }
-
-            $purchased_ts = MeprUtils::db_date_to_ts(MeprUser::get_user_product_signup_date($user_id, $product->ID));
-
-            // User hasn't purchased this.
-            if (!$purchased_ts) {
-                continue;
-            }
-
-            if (!$this->has_time_passed($purchased_ts, $this->expires_unit, $this->expires_amount)) {
-                return false;
-            }
-        }
-
-        // If we made it here the user doesn't have access.
-        return true;
-    }
-
-    /**
-     * Check if a time has passed.
-     * Should probably put this in Utils at some point
-     *
-     * @param  integer $ts       The timestamp.
-     * @param  string  $unit     The unit of time.
-     * @param  integer $amount   The amount of time.
-     * @param  boolean $is_fixed Whether the time is fixed.
-     * @return boolean
-     */
-    public function has_time_passed($ts, $unit, $amount, $is_fixed = false)
-    {
-        // Convert $ts to the start of the day, so drips/expirations don't come in at odd hours throughout the day.
-        if (!$is_fixed) {
-            // $datetime = gmdate('Y-m-d 00:00:01', $ts);
-            // $ts = strtotime($datetime);
-            $datetime = gmdate('Y-m-d H:i:s', $ts);
-            $datetime = get_date_from_gmt($datetime, 'Y-m-d 00:00:01'); // Convert to local WP timezone.
-            $ts       = (int) get_gmt_from_date($datetime, 'U'); // Now back to a unix timestamp.
-        }
-
-        switch ($unit) {
-            case 'days':
-                $days_ts = MeprUtils::days($amount);
-                if ((time() - $ts) > $days_ts) {
-                    return true;
-                }
-                break;
-            case 'weeks':
-                $weeks_ts = MeprUtils::weeks($amount);
-                if ((time() - $ts) > $weeks_ts) {
-                    return true;
-                }
-                break;
-            case 'months':
-                $months_ts = MeprUtils::months($amount, $ts);
-                if ((time() - $ts) > $months_ts) {
-                    return true;
-                }
-                break;
-            case 'years':
-                $years_ts = MeprUtils::years($amount, $ts);
-                if ((time() - $ts) > $years_ts) {
-                    return true;
-                }
-                break;
-        }
-
-        return false;
+        return (bool) MeprHooks::apply_filters('mepr_rule_has_expired', false, $this, (int) $user_id);
     }
 
     /**
@@ -1774,78 +1608,36 @@ class MeprRule extends MeprCptModel
     }
 
     /**
-     * Get the available time units.
-     *
-     * @return array
-     */
-    public static function get_time_units()
-    {
-        return [
-            __('day(s)', 'memberpress')   => 'days',
-            __('week(s)', 'memberpress')  => 'weeks',
-            __('month(s)', 'memberpress') => 'months',
-            __('year(s)', 'memberpress')  => 'years',
-        ];
-    }
-
-    /**
-     * Get the expiration description for a rule.
-     *
-     * @param  string $type       The expiration type.
-     * @param  string $fixed_date The fixed date.
-     * @return string
-     */
-    public static function get_expires_after($type, $fixed_date = null)
-    {
-        switch ($type) {
-            case 'registers':
-                return __('member registers', 'memberpress');
-            break;
-            case 'fixed':
-                return MeprAppHelper::format_date($fixed_date);
-            break;
-            case 'rule-products':
-                return __('member purchases any membership for this rule', 'memberpress');
-            break;
-            default:
-                $product = new MeprProduct($type);
-                return sprintf(
-                    // Translators: %s: product name.
-                    __('member purchases %s', 'memberpress'),
-                    $product->post_title
-                );
-            break;
-        }
-    }
-
-    /**
      * Store the rule metadata.
+     *
+     * WordPress's update_post_meta() strips slashes from what it is given,
+     * so each value is slashed first and stored as it is held.
      *
      * @return void
      */
     public function store_meta()
     {
-        update_post_meta($this->ID, self::$mepr_type_str, $this->mepr_type);
-        update_post_meta($this->ID, self::$mepr_content_str, $this->mepr_content);
-        update_post_meta($this->ID, self::$is_mepr_content_regexp_str, $this->is_mepr_content_regexp);
+        update_post_meta($this->ID, self::$mepr_type_str, wp_slash($this->mepr_type));
+        update_post_meta($this->ID, self::$mepr_content_str, wp_slash($this->mepr_content));
+        update_post_meta($this->ID, self::$is_mepr_content_regexp_str, wp_slash($this->is_mepr_content_regexp));
 
-        update_post_meta($this->ID, self::$drip_enabled_str, $this->drip_enabled);
-        update_post_meta($this->ID, self::$drip_amount_str, $this->drip_amount);
-        update_post_meta($this->ID, self::$drip_unit_str, $this->drip_unit);
-        update_post_meta($this->ID, self::$drip_after_fixed_str, $this->drip_after_fixed);
-        update_post_meta($this->ID, self::$drip_after_str, $this->drip_after);
-        update_post_meta($this->ID, self::$expires_enabled_str, $this->expires_enabled);
-        update_post_meta($this->ID, self::$expires_amount_str, $this->expires_amount);
-        update_post_meta($this->ID, self::$expires_unit_str, $this->expires_unit);
-        update_post_meta($this->ID, self::$expires_after_str, $this->expires_after);
-        update_post_meta($this->ID, self::$expires_after_fixed_str, $this->expires_after_fixed);
-        update_post_meta($this->ID, self::$unauth_excerpt_type_str, $this->unauth_excerpt_type);
-        update_post_meta($this->ID, self::$unauth_excerpt_size_str, $this->unauth_excerpt_size);
-        update_post_meta($this->ID, self::$unauth_message_type_str, $this->unauth_message_type);
-        update_post_meta($this->ID, self::$unauth_message_str, $this->unauth_message);
-        update_post_meta($this->ID, self::$unauth_login_str, $this->unauth_login);
-        update_post_meta($this->ID, self::$unauth_modern_paywall_str, $this->unauth_modern_paywall);
-        update_post_meta($this->ID, self::$auto_gen_title_str, $this->auto_gen_title);
+        update_post_meta($this->ID, self::$drip_enabled_str, wp_slash($this->drip_enabled));
+        update_post_meta($this->ID, self::$drip_amount_str, wp_slash($this->drip_amount));
+        update_post_meta($this->ID, self::$drip_unit_str, wp_slash($this->drip_unit));
+        update_post_meta($this->ID, self::$drip_after_fixed_str, wp_slash($this->drip_after_fixed));
+        update_post_meta($this->ID, self::$drip_after_str, wp_slash($this->drip_after));
+        update_post_meta($this->ID, self::$expires_enabled_str, wp_slash($this->expires_enabled));
+        update_post_meta($this->ID, self::$expires_amount_str, wp_slash($this->expires_amount));
+        update_post_meta($this->ID, self::$expires_unit_str, wp_slash($this->expires_unit));
+        update_post_meta($this->ID, self::$expires_after_str, wp_slash($this->expires_after));
+        update_post_meta($this->ID, self::$expires_after_fixed_str, wp_slash($this->expires_after_fixed));
+        update_post_meta($this->ID, self::$unauth_excerpt_type_str, wp_slash($this->unauth_excerpt_type));
+        update_post_meta($this->ID, self::$unauth_excerpt_size_str, wp_slash($this->unauth_excerpt_size));
+        update_post_meta($this->ID, self::$unauth_message_type_str, wp_slash($this->unauth_message_type));
+        update_post_meta($this->ID, self::$unauth_message_str, wp_slash($this->unauth_message));
+        update_post_meta($this->ID, self::$unauth_login_str, wp_slash($this->unauth_login));
+        update_post_meta($this->ID, self::$unauth_modern_paywall_str, wp_slash($this->unauth_modern_paywall));
+        update_post_meta($this->ID, self::$auto_gen_title_str, wp_slash($this->auto_gen_title));
     }
 
     /**
@@ -1858,37 +1650,6 @@ class MeprRule extends MeprCptModel
         if (self::claim_cleanup_run(self::$last_run_str, MeprUtils::days(1))) {
             self::delete_auto_drafts();
         }
-    }
-
-    /**
-     * Get the directory where rule files will be stored.
-     * This returns the directory where rule files will be stored
-     * for use with the rewrite (via .htaccess) system.
-     *
-     * @param  boolean $escape Whether to escape the directory path.
-     * @return string
-     */
-    public static function rewrite_rule_file_dir($escape = false)
-    {
-        $rule_file_path_array = wp_upload_dir();
-        $rule_file_path       = $rule_file_path_array['basedir'];
-        $rule_file_dir        = "{$rule_file_path}/mepr/rules";
-
-        if (!is_dir($rule_file_dir)) {
-            if (!wp_mkdir_p($rule_file_dir)) {
-                MeprUtils::debug_log("Could not create rule file directory: {$rule_file_dir}");
-                return '';
-            }
-        }
-
-        // Use forward slashes (works in windows too).
-        $rule_file_dir = str_replace('\\', '/', $rule_file_dir);
-
-        if ($escape) {
-            $rule_file_dir = str_replace([' ', '(', ')'], ['\ ', '\(', '\)'], $rule_file_dir);
-        }
-
-        return $rule_file_dir;
     }
 
     // THESE TWO FUNCTIONS SHOULD PROBABLY BE DEPRECATED AT SOME POINT
@@ -2145,9 +1906,47 @@ class MeprRule extends MeprCptModel
     }
 
     /**
+     * Get the ids of the terms that rule content names: a term id, an exact slug or an exact name.
+     *
+     * @param  string $content  The rule content.
+     * @param  string $taxonomy The taxonomy.
+     * @return integer[]
+     */
+    public static function content_term_ids($content, $taxonomy)
+    {
+        $content = (string) $content;
+        $ids     = [];
+
+        if (ctype_digit($content)) {
+            $term = get_term((int) $content, $taxonomy);
+            if ($term instanceof WP_Term) {
+                $ids[] = $term->term_id;
+            }
+        }
+
+        // The runtime compares slugs and names exactly, while these lookups are looser.
+        $by_slug = get_term_by('slug', $content, $taxonomy);
+        if ($by_slug instanceof WP_Term && $content === $by_slug->slug) {
+            $ids[] = $by_slug->term_id;
+        }
+
+        $by_name = get_terms([
+            'taxonomy'   => $taxonomy,
+            'name'       => $content,
+            'hide_empty' => false,
+            'fields'     => 'id=>name',
+        ]);
+        if (is_array($by_name)) {
+            $ids = array_merge($ids, array_keys($by_name, $content, true));
+        }
+
+        return array_values(array_unique(array_map('intval', $ids)));
+    }
+
+    /**
      * Get the matched content for a rule.
      *
-     * Rules without matchable content, such as custom rules, return an empty
+     * Rules without matchable content, such as partial rules, return an empty
      * result: 0 when counting, an empty string for `sql` and an empty array
      * otherwise.
      *
@@ -2168,7 +1967,7 @@ class MeprRule extends MeprCptModel
         global $wpdb;
 
         if ($count) {
-            $fields = 'COUNT(*)';
+            $fields = 'COUNT(DISTINCT p.ID)';
         } elseif ($type === 'ids') {
             $fields = 'p.ID';
         } elseif (!preg_match('/^p\.(\*|\w+)(,\s*p\.\w+)*$/', $fields)) {
@@ -2192,130 +1991,141 @@ class MeprRule extends MeprCptModel
             );
         }
 
-        if ($this->mepr_type !== 'custom') {
-            if ($this->mepr_type === 'all') {
-                $query = $select . $wpdb->prepare(
-                    '%i AS p ' .
-                    "WHERE (p.post_status='publish' || p.post_status='future')",
-                    $wpdb->posts
-                ) . $exclude_sql;
-            } elseif (preg_match('#^all_tax_(.*?)$#', $this->mepr_type, $matches)) {
-                // Custom Taxonomies.
-                $query = $select . $wpdb->prepare(
-                    '%i AS p ' .
-                                  'INNER JOIN %i AS t ' .
-                                     'ON t.slug=%s ' .
-                                  'INNER JOIN %i AS x ' .
-                                     'ON x.term_id=t.term_id ' .
-                                    'AND x.taxonomy=%s ' .
-                                  'INNER JOIN %i AS r ' .
-                                     'ON r.object_id=p.ID ' .
-                                    'AND r.term_taxonomy_id=x.term_taxonomy_id ' .
-                                  "WHERE (p.post_status='publish'|| p.post_status='future')",
-                    $wpdb->posts,
-                    $wpdb->terms,
-                    $this->mepr_content,
-                    $wpdb->term_taxonomy,
-                    $matches[1],
-                    $wpdb->term_relationships
+        if ($this->mepr_type === 'all') {
+            $query = $select . $wpdb->prepare(
+                '%i AS p ' .
+                "WHERE (p.post_status='publish' || p.post_status='future')",
+                $wpdb->posts
+            ) . $exclude_sql;
+        } elseif (preg_match('#^all_tax_(.*?)$#', $this->mepr_type, $matches)) {
+            // Custom Taxonomies.
+            $term_ids = self::content_term_ids($this->mepr_content, $matches[1]) ?: [0];
+            $query    = $select . $wpdb->prepare(
+                '%i AS p ' .
+                              'INNER JOIN %i AS x ' .
+                                 'ON x.term_id IN (' . implode(',', array_fill(0, count($term_ids), '%d')) . ') ' .
+                                'AND x.taxonomy=%s ' .
+                              'INNER JOIN %i AS r ' .
+                                 'ON r.object_id=p.ID ' .
+                                'AND r.term_taxonomy_id=x.term_taxonomy_id ' .
+                              "WHERE (p.post_status='publish'|| p.post_status='future')",
+                array_merge(
+                    [$wpdb->posts, $wpdb->term_taxonomy],
+                    $term_ids,
+                    [$matches[1], $wpdb->term_relationships]
+                )
+            );
+        } elseif (preg_match('#^all_(.*?)$#', $this->mepr_type, $matches)) {
+            // Custom Post Types. The built-in types are all_posts and all_pages, for the post and page post types.
+            $post_type = in_array($matches[1], ['posts', 'pages'], true) ? substr($matches[1], 0, -1) : $matches[1];
+            $query     = $select . $wpdb->prepare(
+                '%i AS p ' .
+                "WHERE (p.post_status='publish' || p.post_status='future') " .
+                'AND p.post_type=%s',
+                $wpdb->posts,
+                $post_type
+            ) . $exclude_sql;
+        } elseif (preg_match('#^single_(.*?)$#', $this->mepr_type, $matches)) {
+            // Custom Post Type.
+            $query = $select . $wpdb->prepare(
+                '%i AS p ' .
+                              "WHERE (p.post_status='publish' || p.post_status='future') " .
+                                'AND p.ID=%d ' .
+                                'AND p.post_type=%s',
+                $wpdb->posts,
+                $this->mepr_content,
+                $matches[1]
+            );
+        } elseif (preg_match('#^parent_(.*?)$#', $this->mepr_type, $matches)) {
+            // Descendants at any depth, the same lineage get_rules() protects.
+            $ids   = [];
+            $seen  = [];
+            $level = (int) $this->mepr_content > 0 ? [(int) $this->mepr_content] : [];
+            while (!empty($level)) {
+                $seen  = array_merge($seen, $level);
+                $level = array_diff(
+                    array_map(
+                        'intval',
+                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+                        $wpdb->get_col($wpdb->prepare(
+                            'SELECT ID FROM %i WHERE post_type=%s AND post_parent IN ('
+                                . implode(',', array_fill(0, count($level), '%d')) . ')',
+                            array_merge([$wpdb->posts, $matches[1]], $level)
+                        ))
+                    ),
+                    $seen
                 );
-            } elseif (preg_match('#^all_(.*?)$#', $this->mepr_type, $matches)) {
-                // Custom Post Types.
-                $query = $select . $wpdb->prepare(
-                    '%i AS p ' .
-                    "WHERE (p.post_status='publish' || p.post_status='future') " .
-                    'AND p.post_type=%s',
-                    $wpdb->posts,
-                    $matches[1]
-                ) . $exclude_sql;
-            } elseif (preg_match('#^single_(.*?)$#', $this->mepr_type, $matches)) {
-                // Custom Post Type.
-                $query = $select . $wpdb->prepare(
-                    '%i AS p ' .
-                                  "WHERE (p.post_status='publish' || p.post_status='future') " .
-                                    'AND p.ID=%d ' .
-                                    'AND p.post_type=%s',
-                    $wpdb->posts,
-                    $this->mepr_content,
-                    $matches[1]
-                );
-            } elseif (preg_match('#^parent_(.*?)$#', $this->mepr_type, $matches)) {
-                // Custom Post Type.
-                $query = $select . $wpdb->prepare(
-                    '%i AS p ' .
-                                  "WHERE (p.post_status='publish' || p.post_status='future') " .
-                                    'AND p.post_parent=%s ' .
-                                    'AND p.post_type=%s',
-                    $wpdb->posts,
-                    $this->mepr_content,
-                    $matches[1]
-                );
-            } elseif ($this->mepr_type === 'category') {
-                // Posts Categorized.
-                $query = $select . $wpdb->prepare(
-                    '%i AS p ' .
-                                  'INNER JOIN %i AS t ' .
-                                     'ON t.slug=%s ' .
-                                  'INNER JOIN %i AS x ' .
-                                     'ON x.term_id=t.term_id ' .
-                                    "AND x.taxonomy='category' " .
-                                  'INNER JOIN %i AS r ' .
-                                     'ON r.object_id=p.ID ' .
-                                    'AND r.term_taxonomy_id=x.term_taxonomy_id ' .
-                                  "WHERE (p.post_status='publish' || p.post_status='future') " .
-                                    "AND p.post_type='post'",
-                    $wpdb->posts,
-                    $wpdb->terms,
-                    $this->mepr_content,
-                    $wpdb->term_taxonomy,
-                    $wpdb->term_relationships
-                );
-            } elseif ($this->mepr_type === 'tag') {
-                // Posts Tagged.
-                $query = $select . $wpdb->prepare(
-                    '%i AS p ' .
-                                  'INNER JOIN %i AS t ' .
-                                     'ON t.slug=%s ' .
-                                  'INNER JOIN %i AS x ' .
-                                     'ON x.term_id=t.term_id ' .
-                                    "AND x.taxonomy='post_tag' " .
-                                  'INNER JOIN %i AS r ' .
-                                     'ON r.object_id=p.ID ' .
-                                    'AND r.term_taxonomy_id=x.term_taxonomy_id ' .
-                                  "WHERE (p.post_status='publish' || p.post_status='future') " .
-                                    "AND p.post_type='post'",
-                    $wpdb->posts,
-                    $wpdb->terms,
-                    $this->mepr_content,
-                    $wpdb->term_taxonomy,
-                    $wpdb->term_relationships
-                );
-            } elseif (preg_match('#^tax_(.*?)\|\|cpt_(.*?)$#', $this->mepr_type, $matches)) {
-                // Custom Taxonomies and Post Types.
-                $query = $select . $wpdb->prepare(
-                    '%i AS p ' .
-                                  'INNER JOIN %i AS t ' .
-                                     'ON t.slug=%s ' .
-                                  'INNER JOIN %i AS x ' .
-                                     'ON x.term_id=t.term_id ' .
-                                    'AND x.taxonomy=%s ' .
-                                  'INNER JOIN %i AS r ' .
-                                     'ON r.object_id=p.ID ' .
-                                    'AND r.term_taxonomy_id=x.term_taxonomy_id ' .
-                                  "WHERE (p.post_status='publish' || p.post_status='future') " .
-                                    'AND p.post_type=%s',
-                    $wpdb->posts,
-                    $wpdb->terms,
-                    $this->mepr_content,
-                    $wpdb->term_taxonomy,
-                    $matches[1],
-                    $wpdb->term_relationships,
-                    $matches[2]
-                );
+                $ids = array_merge($ids, $level);
             }
+
+            $ids   = $ids ?: [0];
+            $query = $select . $wpdb->prepare(
+                '%i AS p ' .
+                              "WHERE (p.post_status='publish' || p.post_status='future') " .
+                                'AND p.post_type=%s ' .
+                                'AND p.ID IN (' . implode(',', array_fill(0, count($ids), '%d')) . ')',
+                array_merge([$wpdb->posts, $matches[1]], $ids)
+            );
+        } elseif ($this->mepr_type === 'category') {
+            // Posts Categorized.
+            $term_ids = self::content_term_ids($this->mepr_content, 'category') ?: [0];
+            $query    = $select . $wpdb->prepare(
+                '%i AS p ' .
+                              'INNER JOIN %i AS x ' .
+                                 'ON x.term_id IN (' . implode(',', array_fill(0, count($term_ids), '%d')) . ') ' .
+                                "AND x.taxonomy='category' " .
+                              'INNER JOIN %i AS r ' .
+                                 'ON r.object_id=p.ID ' .
+                                'AND r.term_taxonomy_id=x.term_taxonomy_id ' .
+                              "WHERE (p.post_status='publish' || p.post_status='future') " .
+                                "AND p.post_type='post'",
+                array_merge(
+                    [$wpdb->posts, $wpdb->term_taxonomy],
+                    $term_ids,
+                    [$wpdb->term_relationships]
+                )
+            );
+        } elseif ($this->mepr_type === 'tag') {
+            // Posts Tagged.
+            $term_ids = self::content_term_ids($this->mepr_content, 'post_tag') ?: [0];
+            $query    = $select . $wpdb->prepare(
+                '%i AS p ' .
+                              'INNER JOIN %i AS x ' .
+                                 'ON x.term_id IN (' . implode(',', array_fill(0, count($term_ids), '%d')) . ') ' .
+                                "AND x.taxonomy='post_tag' " .
+                              'INNER JOIN %i AS r ' .
+                                 'ON r.object_id=p.ID ' .
+                                'AND r.term_taxonomy_id=x.term_taxonomy_id ' .
+                              "WHERE (p.post_status='publish' || p.post_status='future') " .
+                                "AND p.post_type='post'",
+                array_merge(
+                    [$wpdb->posts, $wpdb->term_taxonomy],
+                    $term_ids,
+                    [$wpdb->term_relationships]
+                )
+            );
+        } elseif (preg_match('#^tax_(.*?)\|\|cpt_(.*?)$#', $this->mepr_type, $matches)) {
+            // Custom Taxonomies and Post Types.
+            $term_ids = self::content_term_ids($this->mepr_content, $matches[1]) ?: [0];
+            $query    = $select . $wpdb->prepare(
+                '%i AS p ' .
+                              'INNER JOIN %i AS x ' .
+                                 'ON x.term_id IN (' . implode(',', array_fill(0, count($term_ids), '%d')) . ') ' .
+                                'AND x.taxonomy=%s ' .
+                              'INNER JOIN %i AS r ' .
+                                 'ON r.object_id=p.ID ' .
+                                'AND r.term_taxonomy_id=x.term_taxonomy_id ' .
+                              "WHERE (p.post_status='publish' || p.post_status='future') " .
+                                'AND p.post_type=%s',
+                array_merge(
+                    [$wpdb->posts, $wpdb->term_taxonomy],
+                    $term_ids,
+                    [$matches[1], $wpdb->term_relationships, $matches[2]]
+                )
+            );
         }
 
-        // Custom rules and unrecognized types have no content to match.
+        // Partial rules and unrecognized types have no content to match.
         if ('' === $query) {
             return 'sql' === $type ? '' : ($count ? 0 : []);
         }

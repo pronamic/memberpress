@@ -51,6 +51,13 @@ class MeprMigratorLearnDash extends MeprMigrator
     protected const BULK_INSERT_CHUNK = 500;
 
     /**
+     * Number of questions skipped or changed in this request, for the end-of-step summary.
+     *
+     * @var integer
+     */
+    protected $questions_to_check = 0;
+
+    /**
      * Do the migration based on the given data.
      *
      * @param array $data The data array for the current step.
@@ -499,13 +506,23 @@ class MeprMigratorLearnDash extends MeprMigrator
 
         self::finish();
 
+        // Carried between batch requests so the summary counts the whole run.
+        $questions_to_check = absint($data['questions_to_check'] ?? 0) + $this->questions_to_check;
+
         if ($processor->has_items()) {
             $this->send_success_response($data, [
-                'step'   => 'courses',
-                'cursor' => $processor->get_cursor(),
-                'limit'  => $processor->get_limit(),
-                'logs'   => $this->logs,
+                'step'               => 'courses',
+                'cursor'             => $processor->get_cursor(),
+                'limit'              => $processor->get_limit(),
+                'logs'               => $this->logs,
+                'questions_to_check' => $questions_to_check,
             ]);
+        }
+
+        $summary = $this->questions_to_check_summary($questions_to_check);
+
+        if ($summary !== '') {
+            $this->logs[] = $summary;
         }
 
         if (empty($data['options']['userProgress'])) {
@@ -1356,12 +1373,184 @@ class MeprMigratorLearnDash extends MeprMigrator
     }
 
     /**
+     * Map a LearnDash question's feedback messages to the Quizzes question fields.
+     *
+     * Quizzes shows `feedback` for a wrong answer and `correct_feedback` for a right one.
+     * Like LearnDash, the correct message is used for both with the "same text" option and for essays.
+     *
+     * @param  object $ld_question The LearnDash question row.
+     * @return array<string,string> The feedback and correct_feedback values.
+     */
+    protected function map_question_feedback(object $ld_question): array
+    {
+        $correct      = wp_kses_post((string) ($ld_question->correct_msg ?? ''));
+        $same_message = !empty($ld_question->correct_same_text) || ($ld_question->answer_type ?? '') === 'essay';
+        $incorrect    = $same_message ? $correct : wp_kses_post((string) ($ld_question->incorrect_msg ?? ''));
+
+        return [
+            'feedback'         => $incorrect,
+            'correct_feedback' => $correct,
+        ];
+    }
+
+    /**
+     * List what a LearnDash question loses when imported into Course Quizzes.
+     *
+     * Quizzes has no per-answer points, gives fill-blank points per blank and escapes answer text.
+     * LearnDash always enables answer points on assessments, so those are checked for custom option points instead.
+     *
+     * @param  object           $ld_question The LearnDash question row.
+     * @param  array<int,array> $answer_data The parsed answer data.
+     * @return array<int,string> One description per loss, empty when nothing is lost.
+     */
+    protected function get_question_import_losses(object $ld_question, array $answer_data): array
+    {
+        $type          = (string) ($ld_question->answer_type ?? '');
+        $losses        = [];
+        $answer_points = !empty($ld_question->answer_points_activated);
+        $answer_text   = isset($answer_data[0]['_answer']) && is_string($answer_data[0]['_answer'])
+            ? $answer_data[0]['_answer']
+            : '';
+
+        if ($type === 'cloze_answer' && preg_match_all('#\{(.*?)}#im', $answer_text) > 1) {
+            $losses[] = __(
+                'points are given for each correct blank in Course Quizzes, so the score differs',
+                'memberpress'
+            );
+        }
+
+        if ($type === 'assessment_answer') {
+            if ($this->has_custom_assessment_points($answer_text)) {
+                $losses[] = __(
+                    'custom option points are not supported, so options are scored by position',
+                    'memberpress'
+                );
+            }
+        } elseif ($answer_points && $type !== 'essay') {
+            $losses[] = __(
+                'points for each answer are not supported, so only the question total was kept',
+                'memberpress'
+            );
+        }
+
+        if (in_array($type, ['single', 'multiple', 'sort_answer', 'matrix_sort_answer'], true)) {
+            foreach ($answer_data as $answer) {
+                $html_sort_string = $type === 'matrix_sort_answer' && !empty($answer['_sortStringHtml']);
+
+                if (!empty($answer['_html']) || $html_sort_string) {
+                    $losses[] = __('answers formatted as HTML are shown as plain text, tags included', 'memberpress');
+                    break;
+                }
+            }
+        }
+
+        return $losses;
+    }
+
+    /**
+     * Whether a LearnDash assessment gives any option points other than its position on the scale.
+     *
+     * @param  string $answer_text The assessment answer text, e.g. "Low { [Bad|1] [Good|5] } High".
+     * @return boolean
+     */
+    protected function has_custom_assessment_points(string $answer_text): bool
+    {
+        if (!preg_match('#\{(.*?)}#im', $answer_text, $scale)) {
+            return false;
+        }
+
+        preg_match_all('#\[([^|\]]+)(?:\|(\d+))?]#im', $scale[1], $options);
+
+        foreach ($options[2] as $index => $points) {
+            if ($points !== '' && (int) $points !== $index + 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Add a log entry for a LearnDash question that was skipped or changed, and count it for the summary.
+     *
+     * @param  object            $ld_question The LearnDash question row.
+     * @param  string            $quiz_title  The title of the quiz the question belongs to.
+     * @param  array<int,string> $losses      What the import changed; empty when the question was skipped.
+     * @param  string            $skip_reason Why the question was skipped; defaults to an unsupported answer type.
+     * @return void
+     */
+    protected function log_question_to_check(
+        object $ld_question,
+        string $quiz_title,
+        array $losses = [],
+        string $skip_reason = ''
+    ): void {
+        $title = trim((string) ($ld_question->title ?? ''));
+        $args  = [
+            $title !== '' ? $title : __('Untitled', 'memberpress'),
+            $ld_question->id,
+            $ld_question->answer_type ?? '',
+            $quiz_title,
+        ];
+
+        if (empty($losses)) {
+            // Translators: %1$s: question title, %2$s: LearnDash question ID, %3$s: answer type, %4$s: quiz title, %5$s: reason.
+            $message = __(
+                'Skipped LearnDash question "%1$s" [ID: %2$s, type: %3$s] in quiz "%4$s": %5$s.',
+                'memberpress'
+            );
+
+            $args[] = $skip_reason !== '' ? rtrim($skip_reason, '.') : __('unsupported answer type', 'memberpress');
+        } else {
+            // Translators: %1$s: question title, %2$s: LearnDash question ID, %3$s: answer type, %4$s: quiz title, %5$s: changes.
+            $message = __(
+                'Imported LearnDash question "%1$s" [ID: %2$s, type: %3$s] in quiz "%4$s" with changes: %5$s.',
+                'memberpress'
+            );
+
+            $args[] = implode('; ', $losses);
+        }
+
+        $this->logs[] = esc_html(vsprintf($message, $args));
+
+        ++$this->questions_to_check;
+    }
+
+    /**
+     * Build the summary log line for the questions skipped or changed during the courses step.
+     *
+     * @param  integer $count The number of questions logged.
+     * @return string The escaped summary, or an empty string when there is nothing to check.
+     */
+    protected function questions_to_check_summary(int $count): string
+    {
+        if ($count < 1) {
+            return '';
+        }
+
+        return esc_html(
+            sprintf(
+                // Translators: %d: the number of questions.
+                _n(
+                    '%d LearnDash question was skipped or imported with changes. See the entry above.',
+                    '%d LearnDash questions were skipped or imported with changes. See the entries above.',
+                    $count,
+                    'memberpress'
+                ),
+                $count
+            )
+        );
+    }
+
+    /**
      * Migrate a single quiz and the questions within it.
+     *
+     * Bank-syncs the quiz only when the question read succeeded and the block re-store did not fail;
+     * every quiz is synced after a successful save, including quizzes with no questions. A failed
+     * read, re-store, or Bank sync is logged and swallowed, not thrown.
      *
      * @param Quiz    $quiz      The Courses quiz instance.
      * @param WP_Post $ld_lesson The LearnDash Quiz post instance.
-     *
-     * @throws Exception If migration fails.
      */
     protected function migrate_quiz(Quiz $quiz, $ld_lesson)
     {
@@ -1382,6 +1571,18 @@ class MeprMigratorLearnDash extends MeprMigrator
                 )
             );
 
+            // A read error also returns an empty set; don't treat it as "no questions" and sync.
+            if ($wpdb->last_error !== '') {
+                $this->log_quiz_failure(
+                    $quiz,
+                    // Translators: %1$s: quiz title, %2$s: quiz ID, %3$s: error message.
+                    __('Could not read the LearnDash questions for migrated quiz "%1$s" [ID: %2$s]; re-run the migrator. %3$s', 'memberpress'),
+                    $wpdb->last_error
+                );
+
+                return;
+            }
+
             if (!empty($ld_questions)) {
                 $questions          = [];
                 $required           = false;
@@ -1395,18 +1596,18 @@ class MeprMigratorLearnDash extends MeprMigrator
 
                 foreach ($ld_questions as $i => $ld_question) {
                     if (!array_key_exists($ld_question->answer_type, self::QUESTION_TYPE_MAP)) {
+                        $this->log_question_to_check($ld_question, $quiz->post_title);
                         continue;
                     }
 
-                    $question_data = [
+                    $question_data = array_merge([
                         'quiz_id'  => $quiz->ID,
                         'number'   => $i + 1,
                         'text'     => wp_strip_all_tags($ld_question->question),
                         'type'     => self::QUESTION_TYPE_MAP[$ld_question->answer_type],
                         'required' => (int) $required,
                         'points'   => (int) $ld_question->points,
-                        'feedback' => $ld_question->incorrect_msg,
-                    ];
+                    ], $this->map_question_feedback($ld_question));
 
                     $answer_data = $this->parse_question_answer_data($ld_question->answer_data);
 
@@ -1510,8 +1711,12 @@ class MeprMigratorLearnDash extends MeprMigrator
                             $likert_scale_answer = $this->convert_likert_scale_answer($answer);
 
                             list($question_data['options'], $question_data['settings']) = $likert_scale_answer;
+
+                            // LearnDash stores the top option's score; Quizzes multiplies points by position instead.
+                            $question_data['points'] = 1;
                             break;
                         default:
+                            $this->log_question_to_check($ld_question, $quiz->post_title);
                             continue 2;
                     }
 
@@ -1525,13 +1730,14 @@ class MeprMigratorLearnDash extends MeprMigrator
                         $question                             = $this->migrate_model(Question::class, $existing_id, $question_data);
                         $questions[]                          = $question;
                         $migrated_questions[$ld_question->id] = $question->id;
+
+                        $losses = $this->get_question_import_losses($ld_question, $answer_data);
+
+                        if (!empty($losses)) {
+                            $this->log_question_to_check($ld_question, $quiz->post_title, $losses);
+                        }
                     } catch (Exception $e) {
-                        $this->logs[] = $this->model_migration_failed_log(
-                            Question::class,
-                            !empty($question_data['text']) ? $question_data['text'] : __('Untitled', 'memberpress'),
-                            $ld_question->id,
-                            $e->getMessage()
-                        );
+                        $this->log_question_to_check($ld_question, $quiz->post_title, [], $e->getMessage());
                     }
                 }
 
@@ -1547,10 +1753,94 @@ class MeprMigratorLearnDash extends MeprMigrator
                 }
 
                 $quiz->post_content = $quiz->post_content . implode("\n\n", $content);
-                $quiz->store();
 
+                // Quiz::store() throws on failure; also treat a WP_Error/empty return as a failure.
+                $store_failed = false;
+                $store_error  = '';
+                try {
+                    $store_result = $quiz->store();
+                    if ($store_result instanceof WP_Error) {
+                        $store_failed = true;
+                        $store_error  = $store_result->get_error_message();
+                    } elseif (empty($store_result)) {
+                        $store_failed = true;
+                        $store_error  = __('quiz ID was empty', 'memberpress');
+                    }
+                } catch (\Throwable $e) {
+                    $store_failed = true;
+                    $store_error  = $e->getMessage();
+                }
+
+                // Persist the LearnDash-id -> question-id map either way: the question rows are
+                // already saved, so a re-run without it duplicates them.
                 update_post_meta($quiz->ID, '_mepr_learndash_migrated_questions', $migrated_questions);
+
+                if ($store_failed) {
+                    // The quiz re-save failed, so any appended question blocks weren't written;
+                    // re-run the migrator. The id map above keeps that re-run duplicate-free.
+                    $this->log_quiz_failure(
+                        $quiz,
+                        // Translators: %1$s: quiz title, %2$s: quiz ID, %3$s: error message.
+                        __('Could not re-save migrated quiz "%1$s" [ID: %2$s]; re-run the migrator. %3$s', 'memberpress'),
+                        $store_error
+                    );
+
+                    return;
+                }
             }
+        }
+
+        $this->sync_question_bank($quiz);
+    }
+
+    /**
+     * Appends an escaped migration-failure log line for a quiz, with its title and ID.
+     *
+     * Logs are inserted into the migrator UI with `.html()`, so the title, ID and error are escaped.
+     *
+     * @param  object $quiz   The Courses quiz instance.
+     * @param  string $format The sprintf format: %1$s title, %2$s ID, %3$s error message.
+     * @param  string $error  The error detail.
+     * @return void
+     */
+    private function log_quiz_failure(object $quiz, string $format, string $error): void
+    {
+        $this->logs[] = esc_html(sprintf(
+            $format,
+            isset($quiz->post_title) ? $quiz->post_title : '',
+            isset($quiz->ID) ? $quiz->ID : '',
+            $error
+        ));
+    }
+
+    /**
+     * Links the quiz's questions in the Question Bank, as saving it in the editor does.
+     *
+     * Delegates to {@see Quiz::sync_question_bank_join()} when the installed Course Quizzes has it;
+     * older versions have no Bank join, so it is skipped. A sync failure is logged and swallowed, so
+     * it does not fail the already-saved quiz migration.
+     *
+     * @param  object $quiz The Courses quiz instance.
+     * @return void
+     */
+    protected function sync_question_bank(object $quiz): void
+    {
+        // Course Quizzes versions before the Question Bank have no join to sync.
+        if (!method_exists($quiz, 'sync_question_bank_join')) {
+            return;
+        }
+
+        try {
+            $quiz->sync_question_bank_join();
+        } catch (\Throwable $e) {
+            // The quiz and its blocks are already saved; log the Bank sync failure instead of
+            // failing the whole quiz migration, so the backfill can repair it later.
+            $this->log_quiz_failure(
+                $quiz,
+                // Translators: %1$s: quiz title, %2$s: quiz ID, %3$s: error message.
+                __('Question Bank sync failed for migrated quiz "%1$s" [ID: %2$s]; run the backfill to repair it. %3$s', 'memberpress'),
+                $e->getMessage()
+            );
         }
     }
 
@@ -1854,7 +2144,8 @@ class MeprMigratorLearnDash extends MeprMigrator
                 $settings['lowLabel']  = trim(substr($answer, 0, $pos));
                 $settings['highLabel'] = trim(substr($answer, $pos + strlen($matches[0][0])));
 
-                preg_match_all('#\[([^|\]]+)]#im', $matches[1][0], $option_matches);
+                // Same pattern as LearnDash: an option may carry custom points as [label|n].
+                preg_match_all('#\[([^|\]]+)(?:\|\d+)?]#im', $matches[1][0], $option_matches);
 
                 if (!empty($option_matches[1])) {
                     foreach ($option_matches[1] as $option) {

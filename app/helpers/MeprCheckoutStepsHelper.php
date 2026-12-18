@@ -346,9 +346,11 @@ class MeprCheckoutStepsHelper
      * physical products, or admin setting). When only zip/postal code would be
      * shown, Stripe's Payment Element already collects it, so the step is redundant.
      *
+     * @param array|null $cart_items The cart's items, or null to read them from the current cart session.
+     *
      * @return boolean
      */
-    public static function needs_billing_step()
+    public static function needs_billing_step(?array $cart_items = null): bool
     {
         // "Show at Signup" displays the address fields; tax/required/physical config makes
         // them mandatory. For logged-in buyers the show-only trigger also honors
@@ -361,8 +363,10 @@ class MeprCheckoutStepsHelper
             return true;
         }
 
-        $session    = MeprCartSessionService::current_session();
-        $cart_items = $session ? MeprCartSessionService::get_items($session) : [];
+        if ($cart_items === null) {
+            $session    = MeprCartSessionService::current_session();
+            $cart_items = $session ? MeprCartSessionService::get_items($session) : [];
+        }
 
         return self::needs_full_address($cart_items);
     }

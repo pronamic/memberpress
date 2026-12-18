@@ -157,12 +157,11 @@ class MeprCartProductsCtrl extends MeprBaseCartCtrl
         }
         update_post_meta($id, MeprProduct::$enable_registration_page_str, $enable_registration_page);
 
-        // Customize Payment Methods / User Information Fields are standalone-registration-only
-        // (UI hides them for other types and when Standalone registration page is off). Force them
-        // off so a cart-only product can never carry them. Runs after the legacy save (store_meta)
-        // on mepr_membership_save_meta, so these overrides win.
+        // Customize User Information Fields is standalone-registration-only (the UI hides it for
+        // other types and when the standalone registration page is off). Force it off so a
+        // cart-only product can never carry it. Runs after the legacy save (store_meta) on
+        // mepr_membership_save_meta, so this override wins.
         if ($type !== MeprProduct::TYPE_MEMBERSHIP || $enable_registration_page !== '1') {
-            update_post_meta($id, MeprProduct::$customize_payment_methods_str, false);
             update_post_meta($id, MeprProduct::$customize_profile_fields_str, false);
         }
 

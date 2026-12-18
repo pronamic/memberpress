@@ -1,4 +1,6 @@
 (function ($) {
+  var ADDRESS_INPUTS = MeprStripeBillingDetails.ADDRESS_INPUTS;
+
   $(document).ready(function() {
     $('.mepr-signup-form, #mepr-stripe-payment-form').each(function () {
       new MeprStripeForm(this);
@@ -46,7 +48,13 @@
     this.initPaymentMethods();
     this.$form.on('submit', $.proxy(this.handleSubmit, this));
     this.$form.on('meprAfterCheckoutStateUpdated', $.proxy(this.updateElements, this));
-    this.$form.find('input[name="user_email"]').on('change', $.proxy(this.updateBillingDetails, this));
+    this.$form.find('input[name="user_email"], input[name="user_first_name"], input[name="user_last_name"]').on('change', $.proxy(this.updateBillingDetails, this));
+
+    // Geolocation and a browser restore change address values without an input event, so their own events are bound
+    // too; the submit check catches any other change.
+    this.$form.on('input change mepr-geolocated', '[name^="mepr-address-"]', $.proxy(this.syncBillingFields, this));
+    this.$form.on('input change mepr-geolocated', '[name^="mepr-address-"]', $.proxy(this.updateBillingDetails, this));
+    $(window).on('pageshow', $.proxy(this.syncBillingFields, this));
   }
 
   /**
@@ -71,7 +79,12 @@
             $wrapper: $wrapper,
             stripe: stripe,
             elements: null,
-            paymentElement: null
+            paymentElement: null,
+            addressSource: $cardElement.attr('data-address-source') || 'none',
+            paymentMethodTypes: null,
+            billingFields: {email: false, address: false},
+            submitDetails: null,
+            submitAddressHidden: false
           };
 
       self.paymentMethods.push(paymentMethod);
@@ -112,20 +125,10 @@
       }, options);
 
       paymentMethod.elements = paymentMethod.stripe.elements(options);
+      paymentMethod.paymentMethodTypes = options.paymentMethodTypes;
       paymentMethod.applePayConfig = applePayConfig;
-
-      var paymentElementOptions = {
-        defaultValues: {
-          billingDetails: self.getBillingDetails(paymentMethod)
-        },
-        terms: MeprStripeGateway.payment_element_terms
-      };
-
-      if (applePayConfig) {
-        paymentElementOptions.applePay = applePayConfig;
-      }
-
-      paymentMethod.paymentElement = paymentMethod.elements.create('payment', paymentElementOptions);
+      paymentMethod.billingFields = self.billingFieldsFor(paymentMethod);
+      paymentMethod.paymentElement = paymentMethod.elements.create('payment', self.paymentElementOptions(paymentMethod));
 
       self.attachPaymentElementHandlers(paymentMethod);
 
@@ -134,6 +137,122 @@
       paymentMethod.$cardErrors.text(e.message);
       throw e;
     }
+  };
+
+  /**
+   * The options a Payment Element is created with, hiding the fields in the payment method's billingFields.
+   *
+   * The billing details prefill Stripe's fields, hidden or not: Link recognizes
+   * a returning customer by the email, and SEPA's visible name field shows the
+   * member's name. When the element offers SEPA, its email and address are
+   * hidden when the form holds them.
+   *
+   * @param  {object} paymentMethod The payment method object.
+   * @return {object}
+   */
+  MeprStripeForm.prototype.paymentElementOptions = function (paymentMethod) {
+    var options = {
+      defaultValues: {
+        billingDetails: MeprStripeBillingDetails.forPrefill(this.getBillingDetails(paymentMethod), paymentMethod.paymentMethodTypes)
+      },
+      terms: MeprStripeGateway.payment_element_terms
+    };
+
+    if (MeprStripeBillingDetails.offersSepa(paymentMethod.paymentMethodTypes)) {
+      options.fields = MeprStripeBillingDetails.fields(paymentMethod.billingFields);
+    }
+
+    if (paymentMethod.applePayConfig) {
+      options.applePay = paymentMethod.applePayConfig;
+    }
+
+    return options;
+  };
+
+  /**
+   * Which of SEPA's billing fields Stripe hides for a payment method, given the form as it is now: none when the
+   * element does not offer SEPA.
+   *
+   * @param  {object} paymentMethod The payment method object.
+   * @return {{email: boolean, address: boolean}}
+   */
+  MeprStripeForm.prototype.billingFieldsFor = function (paymentMethod) {
+    if (!MeprStripeBillingDetails.offersSepa(paymentMethod.paymentMethodTypes)) {
+      return {email: false, address: false};
+    }
+
+    return MeprStripeBillingDetails.hidden(
+      paymentMethod.addressSource,
+      this.getBillingDetails(paymentMethod).address,
+      this.emailInput().length > 0 || !!paymentMethod.$cardElement.attr('data-user-email'),
+      this.hasAddressInputs(paymentMethod)
+    );
+  };
+
+  /**
+   * Bring each Payment Element's hidden SEPA fields in line with the form.
+   */
+  MeprStripeForm.prototype.syncBillingFields = function () {
+    for (var i = 0; i < this.paymentMethods.length; i++) {
+      this.syncPaymentMethodFields(this.paymentMethods[i]);
+    }
+  };
+
+  /**
+   * Bring a payment method's hidden SEPA fields in line with the form. An element that does not offer SEPA is
+   * left as it is.
+   *
+   * @param {object} paymentMethod The payment method object.
+   */
+  MeprStripeForm.prototype.syncPaymentMethodFields = function (paymentMethod) {
+    // The billing details of a submit in flight are already captured.
+    if (
+      this.submitting
+      || !paymentMethod.paymentElement
+      || !MeprStripeBillingDetails.offersSepa(paymentMethod.paymentMethodTypes)
+    ) {
+      return;
+    }
+
+    var next = this.billingFieldsFor(paymentMethod);
+
+    MeprStripeBillingDetails.sync(paymentMethod.paymentElement, paymentMethod.billingFields, next);
+    paymentMethod.billingFields = next;
+  };
+
+  /**
+   * The input holding the member's email, if the form has one.
+   *
+   * @return {jQuery}
+   */
+  MeprStripeForm.prototype.emailInput = function () {
+    return this.$form.find('input[name="user_email"]');
+  };
+
+  /**
+   * Whether the form shows MemberPress's address fields, rather than carrying the saved address in hidden inputs.
+   *
+   * @return {boolean}
+   */
+  MeprStripeForm.prototype.showsAddressFields = function () {
+    return this.$form.find('[name^="mepr-address-"]').length > 0;
+  };
+
+  /**
+   * Whether the form holds the address lines a complete address needs, in the inputs getBillingDetails() reads.
+   *
+   * @param  {object} paymentMethod The payment method object.
+   * @return {boolean}
+   */
+  MeprStripeForm.prototype.hasAddressInputs = function (paymentMethod) {
+    var showsFields = this.showsAddressFields(),
+        $scope = showsFields ? this.$form : paymentMethod.$wrapper;
+
+    return MeprStripeBillingDetails.hasAddressInputs(function (key) {
+      var name = (showsFields ? 'mepr-' : 'card-') + ADDRESS_INPUTS[key];
+
+      return $scope.find('input[name="' + name + '"], select[name="' + name + '"]').length > 0;
+    });
   };
 
   /**
@@ -215,19 +334,19 @@
             // Snapshot the applied options for the submit-time staleness check.
             paymentMethod.appliedElementsContext = JSON.stringify(options);
 
+            if (options.paymentMethodTypes) {
+              paymentMethod.paymentMethodTypes = options.paymentMethodTypes;
+            }
+
             // Destroy and recreate the payment element when the Apple Pay config needs
             // to be removed, since paymentElement.update() uses a shallow merge and
             // cannot unset an existing Apple Pay config.
             if (paymentMethod.applePayConfig && !newApplePayConfig) {
               paymentMethod.applePayConfig = null;
               paymentMethod.paymentElement.destroy();
-
-              paymentMethod.paymentElement = paymentMethod.elements.create('payment', {
-                defaultValues: {
-                  billingDetails: self.getBillingDetails(paymentMethod)
-                },
-                terms: MeprStripeGateway.payment_element_terms
-              });
+              paymentMethod.paymentMethodType = null;
+              paymentMethod.billingFields = self.billingFieldsFor(paymentMethod);
+              paymentMethod.paymentElement = paymentMethod.elements.create('payment', self.paymentElementOptions(paymentMethod));
 
               self.attachPaymentElementHandlers(paymentMethod);
 
@@ -238,6 +357,9 @@
               if (newApplePayConfig) {
                 paymentMethod.paymentElement.update({ applePay: newApplePayConfig });
               }
+
+              // The payment method types can change with the order (SEPA offered for a new amount).
+              self.syncPaymentMethodFields(paymentMethod);
             }
           } else {
             self.createElements(paymentMethod, options);
@@ -264,7 +386,7 @@
         if (paymentMethod.paymentElement) {
           paymentMethod.paymentElement.update({
             defaultValues: {
-              billingDetails: self.getBillingDetails(paymentMethod)
+              billingDetails: MeprStripeBillingDetails.forPrefill(self.getBillingDetails(paymentMethod), paymentMethod.paymentMethodTypes)
             }
           });
         }
@@ -307,6 +429,13 @@
 
       self.selectedPaymentMethod.$cardErrors.html('');
 
+      if (!self.checkBillingFields(self.selectedPaymentMethod)) {
+        return;
+      }
+
+      // The form data sent is read with the billing details just checked.
+      const formData = new FormData(self.form);
+
       let result;
 
       // Covers a missing Elements instance as well as Stripe.js throwing.
@@ -323,8 +452,54 @@
         return;
       }
 
-      self.processForm();
+      self.processForm(formData);
     }
+  };
+
+  /**
+   * Run the shared billing details check on the selected payment method before the form is sent, showing the
+   * matching error when the form cannot be sent. The billing details it checked are the ones confirmed later.
+   *
+   * @param  {object} paymentMethod The selected payment method object.
+   * @return {boolean} Whether the form can be submitted.
+   */
+  MeprStripeForm.prototype.checkBillingFields = function (paymentMethod) {
+    var details = this.getBillingDetails(paymentMethod);
+
+    if (paymentMethod.paymentElement && MeprStripeBillingDetails.offersSepa(paymentMethod.paymentMethodTypes)) {
+      var next = this.billingFieldsFor(paymentMethod),
+          result = MeprStripeBillingDetails.check(
+            paymentMethod.paymentElement,
+            paymentMethod.billingFields,
+            next,
+            paymentMethod.paymentMethodType,
+            details,
+            {
+              // A visible email field is validated by the server before the payment is confirmed.
+              email: !this.emailInput().filter(':not([type="hidden"])').length,
+              // So are visible required address fields.
+              address: !(paymentMethod.addressSource === 'required' && this.showsAddressFields())
+            }
+          );
+
+      paymentMethod.billingFields = next;
+
+      if (result.state === 'revealed') {
+        this.handlePaymentError(MeprStripeGateway.check_bank_details);
+        return false;
+      }
+
+      if (result.state === 'missing') {
+        console.error('MemberPress: the billing details hidden from Stripe are missing: ' + result.missing.join(', '));
+        this.handlePaymentError(MeprStripeGateway.error_please_try_again);
+        return false;
+      }
+    }
+
+    paymentMethod.submitDetails = details;
+    paymentMethod.submitAddressHidden = paymentMethod.billingFields.address;
+
+    return true;
   };
 
   /**
@@ -364,14 +539,6 @@
    */
   MeprStripeForm.prototype.getBillingDetails = function (paymentMethod) {
     var self = this,
-        keys = {
-          line1: 'mepr-address-one',
-          line2: 'mepr-address-two',
-          city: 'mepr-address-city',
-          country: 'mepr-address-country',
-          state: 'mepr-address-state',
-          postal_code: 'mepr-address-zip'
-        },
         email = '',
         name = [],
         address = {},
@@ -424,8 +591,9 @@
       }
     }
 
-    $.each(keys, function (key, value) {
-      var $field = self.$form.find('input[name="' + value + '"], select[name="' + value + '"]');
+    $.each(ADDRESS_INPUTS, function (key, suffix) {
+      var inputName = 'mepr-' + suffix,
+          $field = self.$form.find('input[name="' + inputName + '"], select[name="' + inputName + '"]');
 
       if ($field.length) {
         var val = $field.val();
@@ -441,9 +609,9 @@
     if (addressFieldsPresent) {
       details.address = address;
     } else {
-      $.each(keys, function (key, value) {
-        var cardAddressKey = value.replace('mepr-', 'card-'),
-            $field = paymentMethod.$wrapper.find('input[name="' + cardAddressKey + '"]');
+      $.each(ADDRESS_INPUTS, function (key, suffix) {
+        var inputName = 'card-' + suffix,
+            $field = paymentMethod.$wrapper.find('input[name="' + inputName + '"], select[name="' + inputName + '"]');
 
         if ($field.length) {
           var val = $field.val();
@@ -527,9 +695,14 @@
    */
   MeprStripeForm.prototype.handleAction = async function (action, clientSecret, returnUrl) {
     var self = this,
-        stripe = self.selectedPaymentMethod.stripe,
-        elements = self.selectedPaymentMethod.elements,
-        billingDetails = self.getBillingDetails(self.selectedPaymentMethod),
+        paymentMethod = self.selectedPaymentMethod,
+        stripe = paymentMethod.stripe,
+        elements = paymentMethod.elements,
+        billingDetails = MeprStripeBillingDetails.forConfirm(
+          paymentMethod.submitDetails,
+          paymentMethod.paymentMethodType,
+          paymentMethod.submitAddressHidden
+        ),
         confirmParams = {
           return_url: returnUrl,
           payment_method_data: {
@@ -550,23 +723,33 @@
       };
     }
 
-    const { error } = await stripe[action]({
-      elements: elements,
-      clientSecret: clientSecret,
-      confirmParams: confirmParams
-    });
+    let result;
 
-    if (error) {
-      self.handlePaymentError(error.message);
+    // Stripe.js throws, rather than returning an error, when a hidden billing field has no value.
+    try {
+      result = await stripe[action]({
+        elements: elements,
+        clientSecret: clientSecret,
+        confirmParams: confirmParams
+      });
+    } catch (err) {
+      console.error(err);
+      self.handlePaymentError(MeprStripeGateway.error_please_try_again);
+      return;
+    }
+
+    if (result.error) {
+      self.handlePaymentError(result.error.message);
     }
   };
 
   /**
    * Process the form.
+   *
+   * @param {FormData} formData The form data read when the form was submitted.
    */
-  MeprStripeForm.prototype.processForm = function () {
-    var self = this,
-        formData = new FormData(self.form);
+  MeprStripeForm.prototype.processForm = function (formData) {
+    var self = this;
 
     formData.append('action', 'mepr_process_' + (self.isSpc ? 'signup' : 'payment') + '_form');
 

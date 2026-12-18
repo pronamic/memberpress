@@ -190,7 +190,7 @@ class MeprAuthorizeWebhooks
      */
     public function log($data)
     {
-        MeprUtils::debug_log('', [$data], WP_CONTENT_DIR . '/authorize-net.log');
+        MeprUtils::debug_log('', [$data], MeprUtils::protected_log_path('authorize-net.log'));
     }
 
     /**
@@ -289,21 +289,31 @@ class MeprAuthorizeWebhooks
             return false;
         }
 
-        $txn = new MeprTransaction($txn_res->id);
+        /*
+         * Wait briefly for the lock so the common case records now, and check the status again inside it.
+         * A lock still held after the wait answers 503, and Authorize.net sends the event again.
+         */
+        return MeprGatewayActionService::synchronized(
+            MeprGatewayActionService::refund_locks(new MeprTransaction($txn_res->id)),
+            function () use ($txn_res) {
+                $txn = new MeprTransaction($txn_res->id);
 
-        if ($txn->status === MeprTransaction::$refunded_str) {
-            return $txn;
-        }
+                if ($txn->status === MeprTransaction::$refunded_str) {
+                    return $txn;
+                }
 
-        $txn->status      = MeprTransaction::$refunded_str;
-        $txn->refunded_at = MeprUtils::db_now();
-        $txn->store();
+                $txn->status      = MeprTransaction::$refunded_str;
+                $txn->refunded_at = MeprUtils::db_now();
+                $txn->store();
 
-        if (!defined('TESTS_RUNNING')) {
-            MeprUtils::send_refunded_txn_notices($txn);
-        }
+                if (!defined('TESTS_RUNNING')) {
+                    MeprUtils::send_refunded_txn_notices($txn);
+                }
 
-        return $txn;
+                return $txn;
+            },
+            MeprGatewayActionService::WEBHOOK_LOCK_WAIT
+        );
     }
 
     /**

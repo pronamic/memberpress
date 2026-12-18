@@ -93,6 +93,16 @@ class MeprOptions
     }
 
     /**
+     * Whether the stored options could not be read, so store() will not persist.
+     *
+     * @return boolean
+     */
+    public static function is_read_failed()
+    {
+        return self::$read_failed;
+    }
+
+    /**
      * The validation error shown when the current request must not persist options.
      *
      * @return string
@@ -1141,7 +1151,6 @@ class MeprOptions
             ];
         }
 
-        $this->disable_mod_rewrite           = isset($params[$this->disable_mod_rewrite_str]);
         $this->hide_admin_bar_menu           = isset($params[$this->hide_admin_bar_menu_str]);
         $this->enable_wp_rest_api_protection = isset($params[$this->enable_wp_rest_api_protection_str]);
         $this->anti_card_testing_enabled     = isset($params[$this->anti_card_testing_enabled_str]);
@@ -1235,10 +1244,6 @@ class MeprOptions
         $this->unauth_excerpt_size               = $params[$this->unauth_excerpt_size_str];
         $this->unauth_show_login                 = isset($params[$this->unauth_show_login_str]);
         $this->disable_grace_init_days           = isset($params[$this->disable_grace_init_days_str]);
-        $this->authorize_seo_views               = isset($params[$this->authorize_seo_views_str]);
-        $this->seo_unauthorized_noindex          = isset($params[$this->seo_unauthorized_noindex_str]);
-        $this->paywall_enabled                   = isset($params[$this->paywall_enabled_str]);
-        $this->paywall_num_free_views            = (isset($params[$this->paywall_num_free_views_str])) ? (int)$params[$this->paywall_num_free_views_str] : 1;
         $this->disable_summary_email             = isset($params[$this->disable_summary_email_str]);
         $this->redirect_on_unauthorized          = isset($params[$this->redirect_on_unauthorized_str]);
         $this->unauthorized_redirect_url         = trim(stripslashes($params[$this->unauthorized_redirect_url_str]));

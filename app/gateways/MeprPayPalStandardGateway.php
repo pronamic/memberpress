@@ -631,7 +631,7 @@ class MeprPayPalStandardGateway extends MeprBasePayPalGateway
         $res = $this->send_nvp_request('RefundTransaction', $args);
         $this->email_status("RefundTransaction Response:\n" . MeprUtils::object_to_string($res, true) . "\n", $this->settings->debug);
 
-        if (!isset($res['ACK']) or strtoupper($res['ACK']) !== 'SUCCESS') {
+        if (!$this->is_nvp_success($res)) {
             throw new MeprGatewayException(esc_html__('The refund was unsuccessful. Please login at PayPal and refund the transaction there.', 'memberpress'));
         }
 
@@ -649,26 +649,41 @@ class MeprPayPalStandardGateway extends MeprBasePayPalGateway
         $obj = MeprTransaction::get_one_by_trans_num(sanitize_text_field(wp_unslash($_POST['parent_txn_id'] ?? '')));
 
         if (!is_null($obj) && (int)$obj->id > 0) {
-            $txn = new MeprTransaction($obj->id);
+            /*
+             * Wait briefly for the lock so the common case records now, and check the status again
+             * inside it so a racing request records the refund once. A lock still held after the
+             * wait answers 503, and PayPal sends the IPN again.
+             */
+            return MeprGatewayActionService::synchronized(
+                MeprGatewayActionService::refund_locks(new MeprTransaction($obj->id)),
+                function () use ($obj) {
+                    $txn = new MeprTransaction($obj->id);
 
-            // Seriously ... if txn was already refunded what are we doing here?
-            if ($txn->status === MeprTransaction::$refunded_str) {
-                return $txn;
-            }
+                    // Seriously ... if txn was already refunded what are we doing here?
+                    if ($txn->status === MeprTransaction::$refunded_str) {
+                        return $txn;
+                    }
 
-            $txn->status      = MeprTransaction::$refunded_str;
-            $txn->refunded_at = MeprUtils::db_now();
+                    $txn->status      = MeprTransaction::$refunded_str;
+                    $txn->refunded_at = MeprUtils::db_now();
 
-            $this->email_status("Processing Refund: \n" . MeprUtils::object_to_string($_POST) . "\n Affected Transaction: \n" . MeprUtils::object_to_string($txn), $this->settings->debug);
+                    $this->email_status(
+                        "Processing Refund: \n" . MeprUtils::object_to_string($_POST)
+                        . "\n Affected Transaction: \n" . MeprUtils::object_to_string($txn),
+                        $this->settings->debug
+                    );
 
-            $txn->store();
+                    $txn->store();
 
-            MeprUtils::send_refunded_txn_notices(
-                $txn,
-                MeprHooks::apply_filters('mepr_paypal_std_transaction_refunded_event_args', '', $txn)
+                    MeprUtils::send_refunded_txn_notices(
+                        $txn,
+                        MeprHooks::apply_filters('mepr_paypal_std_transaction_refunded_event_args', '', $txn)
+                    );
+
+                    return $txn;
+                },
+                MeprGatewayActionService::WEBHOOK_LOCK_WAIT
             );
-
-            return $txn;
         }
 
         return false;
@@ -856,20 +871,36 @@ class MeprPayPalStandardGateway extends MeprBasePayPalGateway
             return false;
         }
 
-        // A suspend must never override a terminal status: a cancelled subscription
-        // stays cancelled. PayPal emits both a suspend and a cancel IPN for the same
-        // max-failed-payment event, so an out-of-order suspend must not resurrect it.
-        // Bail too if it is already suspended (nothing to do).
-        if ($sub->status === MeprSubscription::$suspended_str || $sub->status === MeprSubscription::$cancelled_str) {
-            return $sub;
-        }
+        /*
+         * Wait briefly for the lock so the common case records now, and check the status again
+         * inside it so a racing request records the suspension once. A lock still held after the
+         * wait answers 503, and PayPal sends the IPN again.
+         */
+        return MeprGatewayActionService::synchronized(
+            MeprGatewayActionService::subscription_locks((int) $sub->id),
+            function () use ($sub) {
+                $sub = new MeprSubscription($sub->id);
 
-        $sub->status = MeprSubscription::$suspended_str;
-        $sub->store();
+                // A suspend must never override a terminal status: a cancelled subscription
+                // stays cancelled. PayPal emits both a suspend and a cancel IPN for the same
+                // max-failed-payment event, so an out-of-order suspend must not resurrect it.
+                // Bail too if it is already suspended (nothing to do).
+                if (
+                    $sub->status === MeprSubscription::$suspended_str
+                    || $sub->status === MeprSubscription::$cancelled_str
+                ) {
+                    return $sub;
+                }
 
-        MeprUtils::send_suspended_sub_notices($sub);
+                $sub->status = MeprSubscription::$suspended_str;
+                $sub->store();
 
-        return $sub;
+                MeprUtils::send_suspended_sub_notices($sub);
+
+                return $sub;
+            },
+            MeprGatewayActionService::WEBHOOK_LOCK_WAIT
+        );
     }
 
     /**
@@ -968,23 +999,36 @@ class MeprPayPalStandardGateway extends MeprBasePayPalGateway
             return false;
         }
 
-        // Seriously ... if sub was already cancelled what are we doing here?
-        if ($sub->status === MeprSubscription::$cancelled_str) {
-            return $sub;
-        }
+        /*
+         * Wait briefly for the lock so the common case records now, and check the status again
+         * inside it so a racing request records the cancellation once. A lock still held after the
+         * wait answers 503, and PayPal sends the IPN again.
+         */
+        return MeprGatewayActionService::synchronized(
+            MeprGatewayActionService::subscription_locks((int) $sub->id),
+            function () use ($sub) {
+                $sub = new MeprSubscription($sub->id);
 
-        $sub->status = MeprSubscription::$cancelled_str;
-        $sub->store();
+                // Seriously ... if sub was already cancelled what are we doing here?
+                if ($sub->status === MeprSubscription::$cancelled_str) {
+                    return $sub;
+                }
 
-        if (isset($_REQUEST['expire'])) {
-            $sub->limit_reached_actions();
-        }
+                $sub->status = MeprSubscription::$cancelled_str;
+                $sub->store();
 
-        if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) {
-            MeprUtils::send_cancelled_sub_notices($sub);
-        }
+                if (isset($_REQUEST['expire'])) {
+                    $sub->limit_reached_actions();
+                }
 
-        return $sub;
+                if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) {
+                    MeprUtils::send_cancelled_sub_notices($sub);
+                }
+
+                return $sub;
+            },
+            MeprGatewayActionService::WEBHOOK_LOCK_WAIT
+        );
     }
 
     /**
@@ -1425,6 +1469,8 @@ class MeprPayPalStandardGateway extends MeprBasePayPalGateway
      */
     private function send_nvp_request($method_name, $args, $method = 'post', $blocking = true)
     {
+        $this->before_gateway_request();
+
         $mepr_options = MeprOptions::fetch();
         $args         = array_merge(
             [
@@ -1493,7 +1539,7 @@ class MeprPayPalStandardGateway extends MeprBasePayPalGateway
 
         $this->email_status("PayPal Update subscription response: \n" . MeprUtils::object_to_string($res, true) . "\n", $this->settings->debug);
 
-        if (strtolower($res['ACK']) !== 'success') {
+        if (!$this->is_nvp_success($res)) {
             throw new MeprGatewayException(esc_html__('There was a problem cancelling, try logging in directly at PayPal to update the status of your recurring profile.', 'memberpress'));
         }
 

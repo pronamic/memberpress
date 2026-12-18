@@ -1,5 +1,13 @@
 class MeprPayPalVaultingForm {
     /**
+     * Milliseconds a completion request may take before its outcome is treated as unknown:
+     * well above the site's own limit for the Payments Service call plus recording.
+     *
+     * @type {number}
+     */
+    static completionTimeout = 60000;
+
+    /**
      * Cache for PayPal SDK instances by namespace.
      * Prevents loading the same SDK configuration multiple times.
      * The namespace is generated from the config hash in PHP, so identical
@@ -126,6 +134,17 @@ class MeprPayPalVaultingForm {
         this.submitting = false;
         this.checkoutTokens = {};
         this.cardFieldsError = null;
+
+        // The PayPal order or setup token whose completion is running, completed or had an unknown
+        // outcome. It may have been paid, so the next attempt completes it instead of creating another.
+        this.heldCompletion = null;
+        // The running completion request of the held order, shared by every attempt made while it runs.
+        this.heldCheck = null;
+        // The running Google Pay payment, whose answer a second Pay in the same sheet receives.
+        this.googlePayment = null;
+        // Set while the page goes to the thank-you page, when the payment flows show no errors.
+        this.redirecting = false;
+
         this.initPaymentMethods();
     }
 
@@ -380,11 +399,14 @@ class MeprPayPalVaultingForm {
                         await buttons.resume();
                     } catch (error) {
                         console.error('Failed to resume PayPal App Switch flow:', error);
-                        this.setPayPalError(
-                            paymentMethod.element,
-                            'Unable to complete payment. The payment session may have expired. Please try again.'
-                        );
-                        this.allowResubmission();
+
+                        if (!this.redirecting) {
+                            this.setPayPalError(
+                                paymentMethod.element,
+                                'Unable to complete payment. The payment session may have expired. Please try again.'
+                            );
+                            this.allowResubmission();
+                        }
                     }
                 } else {
                     // Normal render flow.
@@ -654,10 +676,15 @@ class MeprPayPalVaultingForm {
                     status = ApplePaySession.STATUS_SUCCESS;
                 }
             } catch (error) {
-                console.error('[Apple Pay] Payment failed:', error);
-                // An empty message means the page already shows the validation errors.
-                this.setPayPalError(paymentMethod.element, error?.message ?? MeprPayPalVaultingGateway.payment_failed);
-                this.allowResubmission();
+                if (this.redirecting) {
+                    // A held order completed instead: the page is going to the thank-you page.
+                    status = ApplePaySession.STATUS_SUCCESS;
+                } else {
+                    console.error('[Apple Pay] Payment failed:', error);
+                    // An empty message means the page already shows the validation errors.
+                    this.setPayPalError(paymentMethod.element, error?.message ?? MeprPayPalVaultingGateway.payment_failed);
+                    this.allowResubmission();
+                }
             }
 
             // Either status closes the sheet. Apple closes it by itself after its 30-second limit, and this call then throws.
@@ -813,6 +840,12 @@ class MeprPayPalVaultingForm {
         try {
             await googlePaymentsClient.loadPaymentData(paymentDataRequest);
         } catch (error) {
+            // The sheet can close while a payment it stopped waiting for is still running; that payment
+            // releases the form or goes to the thank-you page when it ends.
+            if (this.googlePayment || this.redirecting) {
+                return;
+            }
+
             // Only show an error if the user didn't cancel.
             if (error?.statusCode !== 'CANCELED') {
                 console.error('[Google Pay] Payment failed:', error);
@@ -831,7 +864,26 @@ class MeprPayPalVaultingForm {
      * @param {Object} paymentData The payment data from Google Pay.
      * @return {Promise<Object>} Transaction state result.
      */
-    async onGooglePaymentAuthorized(paymentMethod, paymentData) {
+    onGooglePaymentAuthorized(paymentMethod, paymentData) {
+        // One Google Pay payment at a time: the sheet stays open after it stops waiting and can
+        // authorize again, so a second Pay gets the running payment's answer instead of starting another.
+        if (!this.googlePayment) {
+            this.googlePayment = this.authorizeGooglePayment(paymentMethod, paymentData).finally(() => {
+                this.googlePayment = null;
+            });
+        }
+
+        return this.googlePayment;
+    }
+
+    /**
+     * Run one Google Pay payment: create the order, confirm it with PayPal and complete it.
+     *
+     * @param {Object} paymentMethod The payment method object.
+     * @param {Object} paymentData The payment data from Google Pay.
+     * @return {Promise<Object>} Transaction state result.
+     */
+    async authorizeGooglePayment(paymentMethod, paymentData) {
         const { element, googlePay } = paymentMethod;
 
         // The sheet stays open after an error and can authorize again, so lock the form for each attempt.
@@ -865,6 +917,11 @@ class MeprPayPalVaultingForm {
 
             return { transactionState: 'SUCCESS' };
         } catch (error) {
+            // A held order completed instead: the page is going to the thank-you page.
+            if (this.redirecting) {
+                return { transactionState: 'SUCCESS' };
+            }
+
             // An empty message means the page already shows the validation errors; the sheet still needs one.
             console.error('[Google Pay] Payment authorization failed:', error);
             this.setPayPalError(element, error?.message ?? MeprPayPalVaultingGateway.payment_failed);
@@ -921,6 +978,12 @@ class MeprPayPalVaultingForm {
 
         // Clear any previous errors.
         this.clearErrors(selectedPaymentMethod.element);
+
+        // A held order, whose completion is running, completed or had an unknown outcome, may have
+        // been paid, so its outcome is settled before another is created.
+        if (this.heldCompletion) {
+            await this.recheckHeldCompletion();
+        }
 
         const formData = new FormData(this.form);
 
@@ -1034,7 +1097,47 @@ class MeprPayPalVaultingForm {
     }
 
     /**
+     * Complete the held PayPal order or setup token, or wait for its completion when one is running.
+     *
+     * Returns when the site refused the completion, with the hold released, so a new order can be
+     * created. Throws when it completed, so the payment flow that asked for a new order stops while
+     * the page goes to the thank-you page, and throws the held message when the outcome is still unknown.
+     *
+     * @return {Promise<void>}
+     */
+    async recheckHeldCompletion() {
+        const held = this.heldCompletion;
+
+        // One request at a time: an attempt made while a completion or re-check runs waits for its outcome.
+        if (!this.heldCheck) {
+            this.heldCheck = this.requestCompletion(held.id, held.type, held.paymentMethod, held.paymentSource)
+                .finally(() => {
+                    this.heldCheck = null;
+                });
+        }
+
+        const result = await this.heldCheck;
+
+        if (result.outcome === 'completed') {
+            this.redirectTo(result.url);
+            throw new Error('The held order was completed.');
+        }
+
+        if (result.outcome === 'unknown') {
+            throw new Error(this.heldCompletionMessage(held.type === 'payment'));
+        }
+
+        if (this.heldCompletion === held) {
+            this.heldCompletion = null;
+        }
+    }
+
+    /**
      * Completes a PayPal transaction (either capture payment or confirm setup token).
+     *
+     * The order or setup token is held from the moment its completion is sent until the site
+     * refuses it: an attempt made while the request runs waits for its answer, and an attempt
+     * after an unknown answer completes it again, instead of creating another.
      *
      * @param {string} id The PayPal order ID or setup token ID.
      * @param {string} type The transaction type: 'payment' or 'setup'.
@@ -1048,9 +1151,70 @@ class MeprPayPalVaultingForm {
         this.showLoadingState();
 
         const isPayment = type === 'payment';
+        const request = this.requestCompletion(id, type, paymentMethod, paymentSource);
+        let errorMessage;
+
+        // The order is held while its completion runs, so an attempt made meanwhile, such as a second
+        // Pay in a wallet sheet that stopped waiting, waits for this answer instead of creating another.
+        if (this.type !== 'update_account') {
+            const check = request.finally(() => {
+                if (this.heldCheck === check) {
+                    this.heldCheck = null;
+                }
+            });
+
+            this.heldCompletion = { id, type, paymentMethod, paymentSource };
+            this.heldCheck = check;
+        }
+
+        const result = await request;
+
+        if (result.outcome === 'completed') {
+            this.redirectTo(result.url);
+            return '';
+        }
+
+        if (result.outcome === 'failed') {
+            if (this.heldCompletion?.id === id) {
+                this.heldCompletion = null;
+            }
+
+            errorMessage = result.message;
+        } else if (this.type === 'update_account') {
+            // Replacing the card on an account creates no subscription, so that form asks for another try.
+            errorMessage = MeprPayPalVaultingGateway.update_failed;
+        } else {
+            errorMessage = this.heldCompletionMessage(isPayment);
+        }
+
+        // Show error at form level.
+        const hasErrors = this.form.querySelector('.mepr-form-has-errors');
+        if (hasErrors) {
+            hasErrors.textContent = errorMessage;
+            hasErrors.style.display = 'inline';
+        }
+
+        this.allowResubmission();
+        return errorMessage;
+    }
+
+    /**
+     * Ask the site to complete a PayPal transaction (capture a payment or confirm a setup token).
+     *
+     * @param {string} id The PayPal order ID or setup token ID.
+     * @param {string} type The transaction type: 'payment' or 'setup'.
+     * @param {Object} paymentMethod The payment method object.
+     * @param {string} paymentSource The payment source the transaction was created with.
+     * @return {Promise<Object>} The outcome: `{outcome: 'completed', url}` with the thank-you page URL,
+     *                           `{outcome: 'failed', message}` when the site refused it, so nothing was taken,
+     *                           or `{outcome: 'unknown'}`, when the payment may have been taken.
+     */
+    async requestCompletion(id, type, paymentMethod, paymentSource) {
+        const isPayment = type === 'payment';
         const idParam = isPayment ? 'mepr_paypal_order_id' : 'mepr_paypal_setup_token_id';
         const errorContext = isPayment ? 'Payment capture' : 'Setup token confirmation';
-        let errorMessage;
+        const abort = new AbortController();
+        const timeout = setTimeout(() => abort.abort(), MeprPayPalVaultingForm.completionTimeout);
 
         try {
             const formData = new FormData();
@@ -1075,42 +1239,46 @@ class MeprPayPalVaultingForm {
                 MeprPayPalVaultingGateway.ajax_url,
                 {
                     method: 'POST',
-                    body: formData
+                    body: formData,
+                    signal: abort.signal
                 }
             );
 
             const data = await response.json();
 
             if (response.ok && data?.success === true) {
-                // Redirect to the 'Thank You' page.
-                window.location.href = data.data;
-                return '';
+                return { outcome: 'completed', url: data.data };
             }
 
             // The site's own failure answer carries the message to show. Any other answer, such as an error page
             // from a proxy in front of the site, can arrive after the payment was taken or the subscription created.
             if (response.ok && data?.success === false) {
-                errorMessage = data.data || this.completionFailedMessage(isPayment);
-                console.error(`${errorContext} failed:`, errorMessage);
-            } else {
-                errorMessage = this.completionUnconfirmedMessage(isPayment);
-                console.error(`Unexpected answer during ${errorContext.toLowerCase()} (HTTP ${response.status}):`, data);
+                const message = data.data || this.completionFailedMessage(isPayment);
+                console.error(`${errorContext} failed:`, message);
+
+                return { outcome: 'failed', message };
             }
+
+            console.error(`Unexpected answer during ${errorContext.toLowerCase()} (HTTP ${response.status}):`, data);
         } catch (e) {
-            // The request failed or the response was unreadable, so the outcome is unknown.
-            errorMessage = this.completionUnconfirmedMessage(isPayment);
+            // The request failed, timed out or the response was unreadable, so the outcome is unknown.
             console.error(`Error during ${errorContext.toLowerCase()}:`, e);
+        } finally {
+            clearTimeout(timeout);
         }
 
-        // Show error at form level.
-        const hasErrors = this.form.querySelector('.mepr-form-has-errors');
-        if (hasErrors) {
-            hasErrors.textContent = errorMessage;
-            hasErrors.style.display = 'inline';
-        }
+        return { outcome: 'unknown' };
+    }
 
-        this.allowResubmission();
-        return errorMessage;
+    /**
+     * Go to the thank-you page. While the page leaves, the payment flows show no errors.
+     *
+     * @param {string} url The thank-you page URL.
+     * @return {void}
+     */
+    redirectTo(url) {
+        this.redirecting = true;
+        window.location.href = url;
     }
 
     /**
@@ -1128,18 +1296,13 @@ class MeprPayPalVaultingForm {
     }
 
     /**
-     * The message shown when the outcome of completing a transaction is unknown.
-     * Replacing the card on an account creates no subscription, so that form asks for another try.
+     * The message shown while a PayPal order or setup token is held because its outcome is unknown.
      *
      * @param {boolean} isPayment Whether the transaction is a payment.
      * @return {string} The localized message.
      */
-    completionUnconfirmedMessage(isPayment) {
-        if (this.type === 'update_account') {
-            return MeprPayPalVaultingGateway.update_failed;
-        }
-
-        return isPayment ? MeprPayPalVaultingGateway.payment_unconfirmed : MeprPayPalVaultingGateway.subscription_unconfirmed;
+    heldCompletionMessage(isPayment) {
+        return isPayment ? MeprPayPalVaultingGateway.payment_held : MeprPayPalVaultingGateway.subscription_held;
     }
 
     /**
@@ -1357,6 +1520,11 @@ class MeprPayPalVaultingForm {
      * @return {void}
      */
     onError(err) {
+        // A held order completed instead: the page is going to the thank-you page.
+        if (this.redirecting) {
+            return;
+        }
+
         const selectedPaymentMethod = this.getSelectedPaymentMethod();
 
         // Only show an error message if one exists.
@@ -1467,6 +1635,11 @@ class MeprPayPalVaultingForm {
                         this.allowResubmission();
                     }
                 } catch (error) {
+                    // A held order completed instead: the page is going to the thank-you page.
+                    if (this.redirecting) {
+                        return;
+                    }
+
                     // Extract user-friendly error message from PayPal error response. Saving a card charges
                     // nothing, so its fallback names the subscription or the payment method instead.
                     const paypalMessage = error?.data?.body?.details?.[0]?.description ||

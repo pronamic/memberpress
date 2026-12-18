@@ -7,12 +7,13 @@ defined('ABSPATH') || exit;
  * endpoint with a 24-hour transient cache and fail-open behavior.
  *
  * Sole entry point for plugin-side fee lookups during checkout. The service
- * issues a JWT-authed POST to MEPR_STRIPE_SERVICE_URL./api/memberpress/fee on a
- * cache miss, caches the resulting fee set in a per-gateway WordPress
- * transient for DAY_IN_SECONDS, and returns 0.0 on any non-200 / malformed /
- * transport-error path. The merchant is identified server-side by the
- * site_uuid alone; the license key, site domain, and the build's edition/version
- * diagnostics travel in the body and are never policy input.
+ * issues a JWT-authed POST to the Stripe Connect service's
+ * /api/memberpress/fee/{gateway_id} route on a cache miss and caches the
+ * resulting fee set in a per-gateway WordPress transient for DAY_IN_SECONDS.
+ * Any non-200 / malformed / transport-error path returns 0.0. The merchant is
+ * identified server-side by the site_uuid alone; the license key, site
+ * domain, and the build's edition/version diagnostics travel in the body and
+ * are never policy input.
  *
  * Before the call, a gateway that is not Stripe Connect (application fees
  * only exist on Connect requests) or a connected account in an excluded
@@ -20,10 +21,12 @@ defined('ABSPATH') || exit;
  * request.
  *
  * A successful 200 with a zero percent shares the 24-hour TTL with positive
- * responses: zero is the legitimate steady-state for unlicensed and lapsed
- * sites, and short-caching it would hammer /fee on every checkout for those
- * sites. The accepted trade-off is that a spurious upstream zero (e.g. a stale
- * read during a deploy) pins zero for up to a day before the next fetch.
+ * responses: zero is a legitimate steady-state answer, which every licensed
+ * site on an edition without a licensed rate gets (a lapsed site pays the
+ * lapsed rate), and short-caching it would hammer /fee on every checkout for
+ * those sites. The accepted trade-off is that a spurious upstream zero (e.g.
+ * a stale read during a deploy) pins zero for up to a day before the next
+ * fetch.
  *
  * License-state changes do not wait out the TTL: the DRM license handlers
  * call clear_cache(), so the long TTL only delays inputs the plugin cannot
@@ -273,6 +276,22 @@ class MeprStripeFeeService
                 delete_transient(self::LEGACY_CACHE_KEY_PREFIX . $gateway_id);
             }
         }
+    }
+
+    /**
+     * Deletes every cached fee answer: the checkout fee and the license
+     * warnings' fee.
+     *
+     * Both answer for the site's identity and license, so a reset, a connect
+     * or a license change must not leave the previous answer served for up to
+     * another day. The next lookup re-fetches.
+     *
+     * @return void
+     */
+    public static function clear_all_caches(): void
+    {
+        self::clear_cache();
+        MeprStripeLicenseFeeService::clear_cache();
     }
 
     /**

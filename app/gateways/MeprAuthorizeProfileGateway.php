@@ -126,6 +126,8 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
 
     /**
      * Webhook listener. Responds to select Auth.net webhook notifications.
+     *
+     * @throws MeprGatewayLockedException When the record is locked by another request.
      */
     public function webhook_listener()
     {
@@ -137,6 +139,9 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
         $webhook_handler = new MeprAuthorizeWebhooks($this->settings, $this->getHttpClient());
         try {
             $webhook_handler->process_webhook();
+        } catch (MeprGatewayLockedException $e) {
+            // The notifier route answers 503 so Authorize.net retries.
+            throw $e;
         } catch (Exception $e) {
             MeprUtils::debug_log('MeprAuthorizeGateway Webhook Error: ' . $e->getMessage());
         }
@@ -383,23 +388,36 @@ class MeprAuthorizeProfileGateway extends MeprBaseRealGateway
             return false;
         }
 
-        // Seriously ... if sub was already cancelled what are we doing here?
-        if ($sub->status === MeprSubscription::$cancelled_str) {
-            return $sub;
-        }
+        /*
+         * Wait briefly for the lock so the common case records now, and check the status again
+         * inside it so a racing request records the cancellation once. A lock still held after the
+         * wait answers 503, and Authorize.net sends the event again.
+         */
+        return MeprGatewayActionService::synchronized(
+            MeprGatewayActionService::subscription_locks((int) $sub->id),
+            function () use ($sub) {
+                $sub = new MeprSubscription($sub->id);
 
-        $sub->status = MeprSubscription::$cancelled_str;
-        $sub->store();
+                // Seriously ... if sub was already cancelled what are we doing here?
+                if ($sub->status === MeprSubscription::$cancelled_str) {
+                    return $sub;
+                }
 
-        if (isset($_REQUEST['expire'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            $sub->limit_reached_actions();
-        }
+                $sub->status = MeprSubscription::$cancelled_str;
+                $sub->store();
 
-        if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) {
-            MeprUtils::send_cancelled_sub_notices($sub);
-        }
+                if (isset($_REQUEST['expire'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+                    $sub->limit_reached_actions();
+                }
 
-        return $sub;
+                if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) {
+                    MeprUtils::send_cancelled_sub_notices($sub);
+                }
+
+                return $sub;
+            },
+            MeprGatewayActionService::WEBHOOK_LOCK_WAIT
+        );
     }
 
     /**

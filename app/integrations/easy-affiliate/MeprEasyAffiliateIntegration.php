@@ -597,6 +597,10 @@ class MeprEasyAffiliateIntegration
      */
     public static function save_coupon($coupon)
     {
+        /*
+         * The affiliate fields only exist on the coupon edit form. Saves that
+         * did not come from the form leave the stored association untouched.
+         */
         if (!wp_verify_nonce(sanitize_text_field(wp_unslash($_POST[MeprCoupon::$nonce_str] ?? '')), MeprCoupon::$nonce_str . wp_salt())) {
             return;
         }

@@ -1086,6 +1086,17 @@ class MeprCheckoutCtrl extends MeprBaseCtrl
     }
 
     /**
+     * The message shown when a payment is submitted for a checkout that is no longer waiting for one, or that
+     * another request is completing.
+     *
+     * @return string The message.
+     */
+    public static function checkout_already_processed_message(): string
+    {
+        return __('This checkout has already been processed. Please check your account or contact us.', 'memberpress');
+    }
+
+    /**
      * Process the payment form.
      *
      * @return void
@@ -2009,7 +2020,7 @@ class MeprCheckoutCtrl extends MeprBaseCtrl
 
         try {
             // phpcs:disable WordPress.Security.NonceVerification.Missing -- the request is authorized by verify_checkout_access() with the transaction checkout token.
-            $txn = new MeprTransaction((int) $_POST['mepr_transaction_id'] ?? 0);
+            $txn = new MeprTransaction((int) ($_POST['mepr_transaction_id'] ?? 0));
 
             if (!$txn->id) {
                 wp_send_json_error(__('Transaction not found', 'memberpress'));
@@ -2020,6 +2031,12 @@ class MeprCheckoutCtrl extends MeprBaseCtrl
 
             if (!self::verify_checkout_access($txn, $token)) {
                 wp_send_json_error(__('Invalid checkout session', 'memberpress'));
+            }
+
+            // A transaction no longer pending was paid or settled already, so a payment page left
+            // open in another tab, restored with the back button or revisited cannot pay it again.
+            if ($txn->status !== MeprTransaction::$pending_str) {
+                wp_send_json_error(self::checkout_already_processed_message());
             }
 
             $pm = $txn->payment_method();

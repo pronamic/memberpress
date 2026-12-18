@@ -13,13 +13,6 @@ function mepr_show_content_dropdown(field_name, type) {
   jQuery('#_mepr_rules_content-wrap').hide();
   jQuery('#mepr-rule-loading-icon').show();
 
-  // Remove Unauthorized override settings on Rule if type is Custom URI
-  if ('custom' == type) {
-    jQuery('#memberpress-rule-unauth').hide();
-  } else {
-    jQuery('#memberpress-rule-unauth').show();
-  }
-
   jQuery.post(ajaxurl, data, function(response) {
     jQuery('#'+field_name+"-wrap").replaceWith(response);
 
@@ -113,7 +106,9 @@ function mepr_autocomplete_setup( type ) {
 }
 
 function mepr_update_rule_post_title( type, content ) {
-  var post_title = MeprRule.types[type] + ': ' + content;
+  // A type nothing offers is labeled as its option in the type dropdown.
+  var label = MeprRule.types[type] || jQuery('#_mepr_rules_type option:selected').text().trim();
+  var post_title = label + ': ' + content;
 
   if(jQuery('#_mepr_auto_gen_title').val() == 'true') {
     jQuery('#title').val(post_title);
@@ -174,55 +169,6 @@ function mepr_update_rule_post_title( type, content ) {
 
     mepr_autocomplete_setup( $('#_mepr_rules_type').val() );
 
-    //Toggler for drips
-    if($('#_mepr_rules_drip_enabled').is(":checked")) {
-      $('#mepr-rules-drip-area').show();
-    } else {
-      $('#mepr-rules-drip-area').hide();
-    }
-    $('#_mepr_rules_drip_enabled').click(function() {
-      $('#mepr-rules-drip-area').slideToggle('fast');
-    });
-
-    //Toggler for drips expiration
-    if($('#_mepr_rules_expires_enabled').is(":checked")) {
-      $('#mepr-rules-expires-area').show();
-    } else {
-      $('#mepr-rules-expires-area').hide();
-    }
-    $('#_mepr_rules_expires_enabled').click(function() {
-      $('#mepr-rules-expires-area').slideToggle('fast');
-    });
-
-    //Fixed date drips/expirations js
-    if($('#_mepr_rules_drip_after').val() == 'fixed') {
-      $('#_mepr_rules_drip_after_fixed').show();
-    } else {
-      $('#_mepr_rules_drip_after_fixed').hide();
-    }
-
-    $('#_mepr_rules_drip_after').change(function() {
-      if($(this).val() == 'fixed') {
-        $('#_mepr_rules_drip_after_fixed').show();
-      } else {
-        $('#_mepr_rules_drip_after_fixed').hide();
-      }
-    });
-
-    if($('#_mepr_rules_expires_after').val() == 'fixed') {
-      $('#_mepr_rules_expires_after_fixed').show();
-    } else {
-      $('#_mepr_rules_expires_after_fixed').hide();
-    }
-
-    $('#_mepr_rules_expires_after').change(function() {
-      if($(this).val() == 'fixed') {
-        $('#_mepr_rules_expires_after_fixed').show();
-      } else {
-        $('#_mepr_rules_expires_after_fixed').hide();
-      }
-    });
-
     $('#mepr-rules-form').on( 'blur', '.mepr-rule-types-autocomplete', function() {
       mepr_update_rule_post_title( $('#_mepr_rules_type').val(), $(this).val() );
     });
@@ -232,11 +178,6 @@ function mepr_update_rule_post_title( type, content ) {
       $('#mepr-access-rows').append(row_tpl);
       return false;
     });
-
-    // Hide Unauthorized override
-    if ($('#_mepr_rules_type').val() == 'custom') {
-      $('#memberpress-rule-unauth').hide();
-    }
 
     var unauth_custom_ids = {
       excerpt: {

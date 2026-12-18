@@ -104,6 +104,78 @@ class MeprOptionsHelper
     }
 
     /**
+     * The currency codes MemberPress accepts.
+     *
+     * @return array<int, string>
+     */
+    public static function currency_codes()
+    {
+        return MeprHooks::apply_filters(
+            'mepr_currency_codes',
+            [
+                'USD',
+                'AED',
+                'AUD',
+                'AWG',
+                'BGN',
+                'BRL',
+                'BWP',
+                'CAD',
+                'CHF',
+                'CLP',
+                'CNY',
+                'COP',
+                'CVE',
+                'CZK',
+                'DKK',
+                'EUR',
+                'GBP',
+                'GHS',
+                'HKD',
+                'HRK',
+                'HUF',
+                'HUN',
+                'IDR',
+                'ILS',
+                'INR',
+                'ISK',
+                'JOD',
+                'JPY',
+                'KES',
+                'KRW',
+                'LYD',
+                'MAD',
+                'MMK',
+                'MRU',
+                'MXN',
+                'MYR',
+                'NGN',
+                'NOK',
+                'NPR',
+                'NZD',
+                'PEN',
+                'PHP',
+                'PKR',
+                'PLN',
+                'RON',
+                'RSD',
+                'RUB',
+                'SAR',
+                'SEK',
+                'SGD',
+                'THB',
+                'TRY',
+                'TWD',
+                'UGX',
+                'VND',
+                'XOF',
+                'ZAR',
+                'ZMW',
+            ]
+        );
+    }
+
+    /**
      * Payment currency code dropdown.
      *
      * @param  string $field_name The field name.
@@ -112,7 +184,7 @@ class MeprOptionsHelper
      */
     public static function payment_currency_code_dropdown($field_name, $code)
     {
-        $codes = MeprHooks::apply_filters('mepr_currency_codes', ['USD', 'AED', 'AUD', 'AWG', 'BGN', 'BRL', 'BWP', 'CAD', 'CHF', 'CLP', 'CNY', 'COP', 'CVE', 'CZK', 'DKK', 'EUR', 'GBP', 'GHS', 'HKD', 'HRK', 'HUF', 'HUN', 'IDR', 'ILS', 'INR', 'ISK', 'JOD', 'JPY', 'KES', 'KRW', 'LYD', 'MAD', 'MMK', 'MRU', 'MXN', 'MYR', 'NGN', 'NOK', 'NPR', 'NZD', 'PEN', 'PHP', 'PKR', 'PLN', 'RON', 'RSD', 'RUB', 'SAR', 'SEK', 'SGD', 'THB', 'TRY', 'TWD', 'UGX', 'VND', 'XOF', 'ZAR', 'ZMW']);
+        $codes = self::currency_codes();
 
         ?>
       <select name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-dropdown mepr-payment-formats-dropdown" data-saved-currency="<?php echo esc_attr($code); ?>">

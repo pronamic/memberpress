@@ -155,7 +155,7 @@ class MeprStripeConnectCtrl extends MeprBaseCtrl
     }
 
     /**
-     * Display a notice about the Stripe gateway when MemberPress.com account has been disconnected.
+     * Display a notice about the Stripe gateway when the MemberPress.com account has been disconnected.
      *
      * @return void
      */

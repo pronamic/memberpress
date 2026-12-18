@@ -447,59 +447,6 @@
       $('div.mepr-most-popular').text(badgeText);
     });
 
-  //Who Can Purchase? stuff
-    //Make who can purchase list sortable
-    $(function() {
-      $('ol#who-can-purchase-list').sortable();
-    });
-    //Show/Hide memberships dropdown
-    $('body').on('change', 'select.user_types_dropdown', function() {
-      var id = $(this).attr('data-value');
-      if($(this).val() == 'members') {
-        $('span#who_have_purchased-' + id).show();
-      } else {
-        $('span#who_have_purchased-' + id).hide();
-      }
-    });
-
-    $(window).on("load", function () {
-      var id = $('#purchase_type_dropdown').val();
-      var hide_options_func = function(id) {
-        if(id === 'had') {
-          $('#_mepr_product_who_can_purchase-product_id')
-            .find('option[value=nothing], option[value=subscribed-before], option[value=not-subscribed-before], option[value=not-subscribed-any-before]')
-            .hide();
-        }else {
-          $('#_mepr_product_who_can_purchase-product_id')
-            .find('option[value=nothing], option[value=subscribed-before], option[value=not-subscribed-before], option[value=not-subscribed-any-before]')
-            .show();
-        }
-      };
-      hide_options_func(id);
-
-      $('body').on('change', '#purchase_type_dropdown', function() {
-        var id = $(this).val();
-        hide_options_func(id);
-      });
-    });
-
-    //Add a new who can purchase row
-    $('a.add-new-who').on('click', function() {
-      var id = Math.floor(Math.random() * 995000) + 5000;
-      $('div#who_can_purchase_hidden_row span.who_have_purchased').attr('id', 'who_have_purchased-' + id);
-      $('div#who_can_purchase_hidden_row span.who_have_purchased').hide();
-      $('div#who_can_purchase_hidden_row select.user_types_dropdown').attr('data-value', id);
-      $('ol#who-can-purchase-list').append($('div#who_can_purchase_hidden_row').html());
-
-      return false;
-    });
-    //Remove a who can purchase row
-    $('body').on('click', 'a.remove-who-can-purchase-rule', function() {
-      $(this).parent().parent().remove();
-
-      return false;
-    });
-
 /*****************************************************************************/
   //Misc stuff
 
@@ -516,60 +463,6 @@
         $('#mepr-custom-page-template-select').slideUp();
       }
     });
-
-    $('#mepr-product-active-payment-methods').sortable({
-      stop: function() {
-        rebuild_product_payment_json();
-      }
-    });
-
-//MEMBERSHIP PAYMENT METHODS STUFF
-    if($('#_mepr_customize_payment_methods').is(':checked')) {
-      $('#mepr-product-payment-methods').show();
-    }
-    else {
-      $('#mepr-product-payment-methods').hide();
-    }
-
-    $('#_mepr_customize_payment_methods').on('click', function(e) {
-      $('#mepr-product-payment-methods').slideToggle('fast');
-    });
-
-    if( $('#mepr-product-inactive-payment-methods li').length >= 1 ) {
-      $('#mepr-product-inactive-payment-methods').show();
-      $('#mepr-product-inactive-payment-methods-title').show();
-    }
-
-    $('#mepr-product-active-payment-methods').on('change', 'input', function(e) {
-      if( $('#mepr-product-active-payment-methods li').length > 1 ) {
-        $('#mepr-product-inactive-payment-methods').append( $(this).parent() );
-        $('#mepr-product-inactive-payment-methods').show();
-        $('#mepr-product-inactive-payment-methods-title').show();
-        rebuild_product_payment_json();
-      }
-      else {
-        $(this).prop('checked', true);
-      }
-    });
-
-    $('#mepr-product-inactive-payment-methods').on('change', 'input', function(e) {
-      $('#mepr-product-active-payment-methods').append( $(this).parent() );
-      rebuild_product_payment_json();
-
-      if( $('#mepr-product-inactive-payment-methods li').length < 1 ) {
-        $('#mepr-product-inactive-payment-methods').hide();
-        $('#mepr-product-inactive-payment-methods-title').hide();
-      }
-    });
-
-    function rebuild_product_payment_json() {
-      var json = [];
-      $("#mepr-product-active-payment-methods input").each( function() {
-        json.push($(this).attr('data-id'));
-      });
-
-      $("#mepr-product-payment-methods-json").text(JSON.stringify(json));
-    }
 
 //TAX RATES STUFF
     if ($('#_mepr_tax_exempt').is(':checked')) {

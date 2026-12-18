@@ -8,6 +8,7 @@
  *   $transactions (array)   — MeprTransaction objects for this order
  *   $account_url (string)
  *   $delim       (string)
+ *   $allow_cancel_subs (bool) — whether members may cancel their own subscriptions
  */
 
 defined('ABSPATH') || exit;
@@ -128,7 +129,7 @@ $cancel_nonce = wp_create_nonce('mepr_cancel_cart_subscription');
                     }
 
                     if ($subscription->status === MeprSubscription::$active_str) {
-                        $can_cancel_sub = true;
+                        $can_cancel_sub = !empty($allow_cancel_subs);
                     } elseif ($subscription->status === MeprSubscription::$cancelled_str) {
                         $is_sub_cancelled = true;
                     }
@@ -179,7 +180,7 @@ $cancel_nonce = wp_create_nonce('mepr_cancel_cart_subscription');
                 data-nonce="<?php echo esc_attr($cancel_nonce); ?>"
               >
                 <label for="mepr-cancel-reason-<?php echo esc_attr($subscription->id); ?>">
-                  <?php esc_html_e('Why are you cancelling?', 'memberpress'); ?>
+                  <?php esc_html_e('Why are you cancelling? (optional)', 'memberpress'); ?>
                 </label>
                 <?php $cancel_reasons = MeprCartCtrl::subscription_cancel_reasons(); ?>
                 <select id="mepr-cancel-reason-<?php echo esc_attr($subscription->id); ?>" class="mepr-cancel-reason-select">
@@ -411,11 +412,6 @@ jQuery(document).ready(function($) {
         var genericErr  = __MEPR_GENERIC_ERROR__;
         var confirmLabel = __MEPR_CONFIRM_LABEL__;
 
-        if (!reason) {
-            alert(__MEPR_SELECT_REASON__);
-            return;
-        }
-
         if (!subId || !nonce) {
             alert(genericErr);
             return;
@@ -467,7 +463,6 @@ $mepr_order_detail_js = strtr($mepr_order_detail_js, [
     '__MEPR_AJAX_URL__'        => wp_json_encode(admin_url('admin-ajax.php')),
     '__MEPR_GENERIC_ERROR__'   => wp_json_encode(__('An error occurred. Please try again.', 'memberpress')),
     '__MEPR_CONFIRM_LABEL__'   => wp_json_encode(__('Confirm Cancellation', 'memberpress')),
-    '__MEPR_SELECT_REASON__'   => wp_json_encode(__('Please select a cancellation reason.', 'memberpress')),
     '__MEPR_CANCELLING__'      => wp_json_encode(__('Cancelling...', 'memberpress')),
     '__MEPR_CANCELLED_UNTIL__' => wp_json_encode($mepr_order_detail_cancelled_until),
     '__MEPR_CANCELLED__'       => wp_json_encode(__('Subscription cancelled', 'memberpress')),

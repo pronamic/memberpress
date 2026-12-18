@@ -11,6 +11,10 @@
  *   MeprCartCheckout.currency     — currency code (lowercase, e.g. 'usd')
  *   MeprCartCheckout.mode         — 'wizard' or 'single'
  *   MeprCartCheckout.steps        — comma-separated step IDs
+ *   MeprCartCheckout.payment_element_terms — Stripe Payment Element terms option
+ *   MeprCartCheckout.i18n         — translated messages
+ *
+ * The module object is CartCheckout; the config is always read as window.MeprCartCheckout.
  *
  * Checkout data for form restoration is read from:
  *   #mepr-cart-checkout-form data-checkout attribute (JSON-encoded)
@@ -20,10 +24,10 @@
   'use strict';
 
   // ---------------------------------------------------------------------------
-  // MeprCartCheckout — main wizard object
+  // CartCheckout — main wizard object
   // ---------------------------------------------------------------------------
 
-  var MeprCartCheckout = {
+  var CartCheckout = {
 
     // Current step index (0-based).
     currentStep: 0,
@@ -46,6 +50,9 @@
     // Billing / VAT change debounce timer (tax recalculation).
     billingTimer: null,
 
+    // Debounce timer for pushing the buyer's details into the Payment Element's prefill.
+    _prefillTimer: null,
+
     // A tax recalc is in flight, and whether a change arrived while it was.
     taxRecalcBusy: false,
     taxRecalcPending: false,
@@ -60,6 +67,20 @@
     stripeInstance: null,
     stripeElements: null,
     stripePaymentElement: null,
+
+    // The payment method type selected in the Payment Element, from its change event.
+    stripePaymentType: null,
+
+    // Which of the SEPA form's billing fields the Payment Element hides ({email, address}).
+    billingFields: { email: false, address: false },
+
+    // The payment method types the Payment Element was created with, from the mount config.
+    stripePaymentMethodTypes: null,
+
+    // Where the buyer's address comes from ('required', 'optional' or 'none'), and a logged-in
+    // buyer's email and name, from the payment mount config.
+    addressSource: 'none',
+    buyer: null,
 
     // Whether the Stripe Payment Element has been mounted at least once.
     stripeElementMounted: false,
@@ -134,6 +155,7 @@
       $(window).on('pageshow', function () {
         self.syncBillingStateField();
         self.syncVatFieldVisibility();
+        self.syncBillingFields();
         var $radio = $('.mepr-gateway-radio:checked');
         if ($radio.length) {
           self.syncGatewayPanelFromRadio($radio);
@@ -152,6 +174,15 @@
 
     bindEvents: function () {
       var self = this;
+
+      // Keep the prefill and the hidden SEPA fields of the Payment Element in line with what the buyer enters.
+      $(document).on('input change', '[data-step="billing"] [name^="billing["]', function () {
+        self.syncBillingFields();
+        self.refreshPrefill();
+      });
+      $(document).on('input change', '[data-step="account"] [name="account[email]"], [data-step="account"] [name="account[first_name]"], [data-step="account"] [name="account[last_name]"]', function () {
+        self.refreshPrefill();
+      });
 
       // Next / Continue button.
       $(document).on('click', '.mepr-checkout-next', function (e) {
@@ -491,17 +522,15 @@
       var $nextBtn = $step.find('.mepr-checkout-next');
       $nextBtn.prop('disabled', true).text('Validating...');
 
-      $.ajax({
+      this._ajax({
         url:      window.MeprCartCheckout.ajax_url,
-        type:     'POST',
-        data:     $.extend({}, formData, {
-          action: 'mepr_cart_checkout_validate_step',
-          nonce:  window.MeprCartCheckout.nonce,
-          step:   stepId,
-        }),
         dataType: 'json',
         xhrFields: { withCredentials: true },
-      })
+      }, $.extend({}, formData, {
+        action: 'mepr_cart_checkout_validate_step',
+        nonce:  window.MeprCartCheckout.nonce,
+        step:   stepId,
+      }), this.getStepFiles(stepId))
       .done(function (response) {
         if (response.success) {
           var data = response.data || {};
@@ -545,7 +574,7 @@
           window.location.href = r.data.redirect;
           return;
         }
-        var msg = (r && r.data && r.data.message) ? r.data.message : ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An error occurred. Please try again.');
+        var msg = (r && r.data && r.data.message) ? r.data.message : self.genericError();
         var failErrors = (r && r.data && r.data.errors) ? r.data.errors : null;
         var failCount  = failErrors ? Object.keys(failErrors).length : 0;
         var failShown  = failCount ? self.showFieldErrors(stepId, failErrors) : 0;
@@ -678,7 +707,7 @@
         }
       })
       .fail(function () {
-        $errorEl.text(((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An error occurred. Please try again.')).show();
+        $errorEl.text(CartCheckout.genericError()).show();
         $btn.prop('disabled', false).text('Log In');
       });
     },
@@ -715,6 +744,9 @@
           }
           if (!$field.length) { return; }
 
+          // A file input can't be set; a session saved by an older version may hold the browser's fake path.
+          if ($field.attr('type') === 'file') { return; }
+
           if ($field.is(':radio')) {
             $step.find('[name="' + $field.attr('name') + '"][value="' + value + '"]').prop('checked', true);
           } else if ($field.is(':checkbox')) {
@@ -744,8 +776,26 @@
         var name = $el.attr('name');
         if (!name) { return; }
 
+        // The chosen file is sent by getStepFiles(); $el.val() is only the browser's fake path.
+        if (this.type === 'file') { return; }
+
         var isPrefixed = (name.indexOf(prefix) === 0);
         var key, value;
+
+        // A Multi-select (key[]) and Checkboxes (key[option]) custom field post what a native form would.
+        var multi = null;
+        if (!isPrefixed && name.indexOf('[') > 0 && $step.attr('data-step-view') === 'custom-fields') {
+          multi = name.match(/^([^\[\]]+)\[([^\[\]]*)\]$/);
+        }
+        if (multi) {
+          if ($el.is('select')) {
+            flat[multi[1]] = data[multi[1]] = $el.val() || [];
+          } else if ($el.is(':checkbox')) {
+            flat[multi[1]] = data[multi[1]] = flat[multi[1]] || {};
+            if ($el.is(':checked')) { flat[multi[1]][multi[2]] = 'on'; }
+          }
+          return;
+        }
 
         if ($el.is(':checkbox')) {
           value = $el.is(':checked') ? '1' : '0';
@@ -778,6 +828,40 @@
       $.extend(postData, flat);
 
       return postData;
+    },
+
+    // ---------------------------------------------------------------------------
+    // getStepFiles — the files chosen in the step's file inputs, keyed by input name
+    // ---------------------------------------------------------------------------
+
+    getStepFiles: function (stepId) {
+      var files = {};
+
+      // A File field takes one file, so only the first is read.
+      $('[data-step="' + stepId + '"]').find('input[type="file"]').each(function () {
+        var name = $(this).attr('name');
+        if (name && this.files && this.files.length) { files[name] = this.files[0]; }
+      });
+
+      return files;
+    },
+
+    // ---------------------------------------------------------------------------
+    // _ajax — POST; multipart (as the signup and account forms send it) only when files are attached
+    // ---------------------------------------------------------------------------
+
+    _ajax: function (options, data, files) {
+      var names = Object.keys(files || {});
+
+      if (!names.length) {
+        return $.ajax($.extend({}, options, { type: 'POST', data: data }));
+      }
+
+      var body = new FormData();
+      new URLSearchParams($.param(data)).forEach(function (value, key) { body.append(key, value); });
+      names.forEach(function (name) { body.append(name, files[name]); });
+
+      return $.ajax($.extend({}, options, { type: 'POST', data: body, processData: false, contentType: false }));
     },
 
     // ---------------------------------------------------------------------------
@@ -1421,6 +1505,9 @@
       this.stripeElements = null;
       this.stripePaymentElement = null;
       this.stripeElementMounted = false;
+      this.stripePaymentType = null;
+      this.stripePaymentMethodTypes = null;
+      this.billingFields = { email: false, address: false };
     },
 
     // ---------------------------------------------------------------------------
@@ -1578,6 +1665,9 @@
         var total        = data.total;
         var savedMethods = data.saved_methods || [];
 
+        self.addressSource = data.address_source || 'none';
+        self.buyer         = data.buyer || null;
+
         // No order/PI yet — created on Pay Now. Track the confirm mode for that moment.
         self.orderId       = 0;
         self.isSetupIntent = (data.setup_intent === true);
@@ -1628,6 +1718,8 @@
           if (elementsOpts.mode === 'payment' && typeof elementsOpts.amount !== 'undefined') {
             self.stripeElements.update({ amount: elementsOpts.amount });
           }
+          // The address source can change with the cart (a bump adding a physical product).
+          self.syncBillingFields();
           self.setPaymentUpdating(false);
           return;
         }
@@ -1667,15 +1759,25 @@
 
         // Create and mount the Payment Element. Keep the button locked until the Element fires
         // 'ready' so Pay Now can't be clicked before the form is interactive (race guard).
-        // Seed the collected billing address; terms suppress Stripe's duplicate mandate text.
+        // Seed the collected billing address and pass the gateway's Payment Element terms.
+        // When the Element offers SEPA, its email and address are hidden when the buyer's details hold them.
+        self.stripePaymentMethodTypes = elementsOpts.paymentMethodTypes || null;
+        self.billingFields = self.billingFieldsFor();
         var paymentElementOptions = {
-          defaultValues: { billingDetails: self.getBillingDetails() }
+          defaultValues: { billingDetails: MeprStripeBillingDetails.forPrefill(self.getBillingDetails(), self.stripePaymentMethodTypes) }
         };
-        if (MeprCartCheckout.payment_element_terms) {
-          paymentElementOptions.terms = MeprCartCheckout.payment_element_terms;
+        if (MeprStripeBillingDetails.offersSepa(self.stripePaymentMethodTypes)) {
+          paymentElementOptions.fields = MeprStripeBillingDetails.fields(self.billingFields);
+        }
+        if (window.MeprCartCheckout.payment_element_terms) {
+          paymentElementOptions.terms = window.MeprCartCheckout.payment_element_terms;
         }
 
+        self.stripePaymentType    = null;
         self.stripePaymentElement = self.stripeElements.create('payment', paymentElementOptions);
+        self.stripePaymentElement.on('change', function (event) {
+          self.stripePaymentType = (event && event.value && typeof event.value.type === 'string') ? event.value.type : null;
+        });
         self.stripePaymentElement.on('ready', function () {
           if (mySeq !== self._initSeq) { return; }
           self.setPaymentUpdating(false);
@@ -1712,7 +1814,7 @@
     // page on account creation, same as the wizard flow). Wizard mode never runs this.
     _validateAllStepsThen: function (done) {
       var self    = this;
-      var isGuest = !!$('.mepr-checkout-account--guest').length;
+      var isGuest = this._isSinglePageGuest();
       var pending = this.steps.filter(function (id) {
         if (id === 'payment') { return false; }
         // Guests: the account step is created inside the payment request itself
@@ -1732,11 +1834,43 @@
       next();
     },
 
+    // True for a guest on the single-page checkout, whose payment request creates the account.
+    _isSinglePageGuest: function () {
+      return !this.isWizard && !!$('.mepr-checkout-account--guest').length;
+    },
+
     // Single-page guests send their account fields with the payment request — the
     // server creates the account inside that request. Empty for wizard/logged-in.
     _inlineAccountPayload: function () {
-      if (this.isWizard || !$('.mepr-checkout-account--guest').length) { return {}; }
+      if (!this._isSinglePageGuest()) { return {}; }
       return this.getStepFormData('account');
+    },
+
+    // Single-page guests: the custom field steps, saved once the account exists.
+    _inlineDetailsSteps: function () {
+      if (!this._isSinglePageGuest()) { return []; }
+      return $.grep(this.steps, function (id) {
+        return $('[data-step="' + id + '"]').attr('data-step-view') === 'custom-fields';
+      });
+    },
+
+    // The custom field values a single-page guest's order request carries.
+    _inlineDetailsPayload: function () {
+      var self = this, values = {};
+      $.each(this._inlineDetailsSteps(), function (i, id) { $.extend(values, self.getStepFormData(id).data); });
+      return values;
+    },
+
+    // The files a single-page guest's order request carries.
+    _orderFiles: function () {
+      var self = this, files = {};
+      $.each(this._inlineDetailsSteps(), function (i, id) { $.extend(files, self.getStepFiles(id)); });
+      return files;
+    },
+
+    // The buyer's form values the order request carries: consents, signup fields, custom fields and a guest's account.
+    _orderFields: function () {
+      return $.extend({}, this._consentValues(), this._signupFieldValues(), this._inlineAccountPayload(), this._inlineDetailsPayload());
     },
 
     // Account errors returned by the payment endpoints (single-page guest flow).
@@ -1815,12 +1949,17 @@
       if (!this.paymentReady) { return; }
       if (!this._consentsAccepted()) { return; }
 
+      this._lockBillingStep();
+
       // Single-page mode only: run the step pipeline (account/billing/custom fields)
       // before payment — wizard mode has already validated each step via Continue.
       var self0 = this;
       if (!this.isWizard && !this._stepsValidated) {
         this._validateAllStepsThen(function (ok) {
-          if (!ok) { return; }
+          if (!ok) {
+            self0._unlockBillingStep();
+            return;
+          }
           self0._stepsValidated = true;
           self0.placeOrder(e);
           self0._stepsValidated = false;
@@ -1842,19 +1981,27 @@
       var $formFields = $('[data-step="payment"]').find('input, select, textarea, button');
       $formFields.prop('disabled', true);
 
-      function genericError() {
-        return (MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An error occurred. Please try again.';
-      }
+      // The buyer's form values every order request in this click carries, read once.
+      var orderFields = self._orderFields();
+      var orderFiles  = self._orderFiles();
+
+      // The files ride only the first order request of this click: the one that can create the guest's account.
+      // A request that fails before the account exists has used them up; the next click reads them again.
+      var takeOrderFiles = function () {
+        var files = orderFiles;
+        orderFiles = {};
+        return files;
+      };
 
       // Ends a poll. A paid order keeps Pay disabled for good; Offline took no payment, and a new click
       // settles the same order, so it shows the server's message and gives Pay back.
       var showStillProcessing = function (fallbackMsg) {
         if (self.isOfflineCheckout) {
-          $errorEl.text(fallbackMsg || genericError()).show();
+          $errorEl.text(fallbackMsg || self.genericError()).show();
           self._resetPlaceOrderBtn($btn, originalHtml, $formFields);
           return;
         }
-        $errorEl.text((MeprCartCheckout.i18n && MeprCartCheckout.i18n.order_still_processing) || fallbackMsg || genericError()).show();
+        $errorEl.text((window.MeprCartCheckout.i18n && window.MeprCartCheckout.i18n.order_still_processing) || fallbackMsg || self.genericError()).show();
       };
 
       // Shared, gateway-neutral order completion: POST place_order. The server routes to the
@@ -1864,11 +2011,11 @@
       var submitFinalOrder = function (extraData, attempt, checkError) {
         attempt = attempt || 0;
         var savedToken = self.selectedSavedToken;
-        $.post(window.MeprCartCheckout.ajax_url, $.extend({
+        self._ajax({ url: window.MeprCartCheckout.ajax_url }, $.extend({
           action:     'mepr_cart_place_order',
           nonce:      window.MeprCartCheckout.nonce,
           gateway_id: self.selectedGatewayId || '',
-        }, self._consentValues(), self._signupFieldValues(), self._inlineAccountPayload(), extraData))
+        }, orderFields, extraData), takeOrderFiles())
         .done(function (response) {
           if (response.success && response.data && response.data.redirect) {
             window.location.href = response.data.redirect;
@@ -1881,7 +2028,7 @@
               self._resetPlaceOrderBtn($btn, originalHtml, $formFields);
               return;
             }
-            var msg = (response.data && response.data.message) ? response.data.message : genericError();
+            var msg = (response.data && response.data.message) ? response.data.message : self.genericError();
             $errorEl.text(msg).show();
             // Saved card permanently invalid — drop it and re-init so the user can enter a new card.
             if (response.data && response.data.error_code === 'saved_card_invalid' && savedToken) {
@@ -1899,7 +2046,7 @@
           var data = r && r.data;
           // A 402 means nothing was charged and nothing is in flight: show the error and give Pay back.
           if (xhr.status === 402) {
-            $errorEl.text(checkError || (data && data.message) || genericError()).show();
+            $errorEl.text(checkError || (data && data.message) || self.genericError()).show();
             self._resetPlaceOrderBtn($btn, originalHtml, $formFields);
             return;
           }
@@ -1937,7 +2084,7 @@
             self._resetPlaceOrderBtn($btn, originalHtml, $formFields);
             return;
           }
-          var msg = (r && r.data && r.data.message) ? r.data.message : genericError();
+          var msg = (r && r.data && r.data.message) ? r.data.message : self.genericError();
           $errorEl.text(msg).show();
           self._resetPlaceOrderBtn($btn, originalHtml, $formFields);
         });
@@ -1948,18 +2095,18 @@
       // returns a client_secret to confirm against. Resolves with response.data, rejects with {message}.
       var createOrderIntent = function () {
         var saveCard = self.stripeSaveCardValue();
-        return $.post(window.MeprCartCheckout.ajax_url, $.extend({
+        return self._ajax({ url: window.MeprCartCheckout.ajax_url }, $.extend({
           action:     'mepr_cart_create_payment_intent',
           nonce:      window.MeprCartCheckout.nonce,
           save_card:  saveCard,
           gateway_id: self.selectedGatewayId || '',
-        }, self._consentValues(), self._signupFieldValues(), self._inlineAccountPayload())).then(function (response) {
+        }, orderFields), takeOrderFiles()).then(function (response) {
           if (!response || !response.success) {
             var data = (response && response.data) || {};
             if (self._handleAccountPaymentError(data)) {
               return $.Deferred().reject({ handled: true }).promise();
             }
-            return $.Deferred().reject({ message: data.message || genericError() }).promise();
+            return $.Deferred().reject({ message: data.message || self.genericError() }).promise();
           }
           // Inline account creation rotates the session — adopt the fresh nonce for place_order.
           if (response.data.new_nonce) {
@@ -1976,7 +2123,7 @@
           if (self._handleAccountPaymentError(data)) {
             return $.Deferred().reject({ handled: true }).promise();
           }
-          return $.Deferred().reject({ message: (data && data.message) || genericError() }).promise();
+          return $.Deferred().reject({ message: (data && data.message) || self.genericError() }).promise();
         });
       };
 
@@ -2006,7 +2153,7 @@
             self._resetPlaceOrderBtn($btn, originalHtml, $formFields);
             return;
           }
-          $errorEl.text((err && err.message) || genericError()).show();
+          $errorEl.text((err && err.message) || self.genericError()).show();
           self._resetPlaceOrderBtn($btn, originalHtml, $formFields);
         });
         return;
@@ -2018,6 +2165,19 @@
         self._resetPlaceOrderBtn($btn, originalHtml, $formFields);
         return;
       }
+
+      // Bring the hidden SEPA fields in line with the buyer's details before anything is sent.
+      var billingCheck = self.checkBillingFields();
+      if (billingCheck !== 'ok') {
+        var checkMessage = billingCheck === 'revealed' && window.MeprCartCheckout.i18n && window.MeprCartCheckout.i18n.check_bank_details;
+        $errorEl.text(checkMessage || self.genericError()).show();
+        self._resetPlaceOrderBtn($btn, originalHtml, $formFields);
+        return;
+      }
+
+      // The billing details confirmed below are the ones read now, with the rest of the order.
+      var submitDetails       = self.getBillingDetails();
+      var submitAddressHidden = self.billingFields.address;
 
       // Step 1: Validate the Payment Element (deferred mode requires submit() before intent creation).
       self.stripeElements.submit()
@@ -2054,7 +2214,13 @@
           clientSecret:  data.client_secret,
           confirmParams: {
             return_url:          window.MeprCartCheckout.thankyou_url + '?order_id=' + (self.orderId || ''),
-            payment_method_data: { billing_details: self.getBillingDetails() },
+            payment_method_data: {
+              billing_details: MeprStripeBillingDetails.forConfirm(
+                submitDetails,
+                self.stripePaymentType,
+                submitAddressHidden
+              ),
+            },
           },
           redirect: 'if_required',
         };
@@ -2085,7 +2251,15 @@
           self._resetPlaceOrderBtn($btn, originalHtml, $formFields);
           return;
         }
-        var msg = (err && err.message) ? err.message : 'An unexpected error occurred. Please try again.';
+        var msg;
+        if (err instanceof Error) {
+          // Stripe.js throws, rather than rejecting with a message, when a hidden billing field has
+          // no value. The server's own failures arrive as plain { message } objects and keep their text.
+          console.error(err);
+          msg = self.genericError();
+        } else {
+          msg = (err && err.message) ? err.message : self.genericError();
+        }
         $errorEl.text(msg).show();
         self._resetPlaceOrderBtn($btn, originalHtml, $formFields);
       });
@@ -2121,17 +2295,17 @@
       $freeBtn.prop('disabled', true).text((window.MeprCartCheckout.i18n && window.MeprCartCheckout.i18n.processing) || 'Processing...');
       $errorEl.hide().text('');
 
-      $.post(window.MeprCartCheckout.ajax_url, $.extend({
+      this._ajax({ url: window.MeprCartCheckout.ajax_url }, $.extend({
         action:        'mepr_cart_place_order',
         nonce:         window.MeprCartCheckout.nonce,
         free_checkout: 'true',
-      }, this._consentValues(), this._signupFieldValues(), this._inlineAccountPayload()))
+      }, this._orderFields()), this._orderFiles())
       .done(function (response) {
-if (response.success && response.data && response.data.redirect) {
+        if (response.success && response.data && response.data.redirect) {
           window.location.href = response.data.redirect;
         } else {
           if (!self._handleAccountPaymentError(response.data)) {
-            var msg = (response.data && response.data.message) ? response.data.message : ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An error occurred. Please try again.');
+            var msg = (response.data && response.data.message) ? response.data.message : self.genericError();
             $errorEl.text(msg).show();
           }
           self.isProcessing = false;
@@ -2139,7 +2313,7 @@ if (response.success && response.data && response.data.redirect) {
         }
       })
       .fail(function (xhr) {
-var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An error occurred. Please try again.');
+        var msg = '';
         try {
           var resp = JSON.parse(xhr.responseText);
           if (resp && resp.data && self._handleAccountPaymentError(resp.data)) {
@@ -2149,7 +2323,7 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
           }
           if (resp && resp.data && resp.data.message) { msg = resp.data.message; }
         } catch (e) { /* use default */ }
-        $errorEl.text(msg).show();
+        $errorEl.text(msg || self.genericError()).show();
         self.isProcessing = false;
         $freeBtn.prop('disabled', false).text(originalTxt);
       });
@@ -2165,6 +2339,21 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
       if ($formFields) {
         $formFields.prop('disabled', false);
       }
+      this._unlockBillingStep();
+    },
+
+    // The billing step stays unchanged while a Pay is in flight: an edit would recalculate tax and save an address
+    // other than the one validated and confirmed. Validation reads the fields' values directly, disabled or not.
+    _lockBillingStep: function () {
+      if (this._lockedBillingFields) { return; }
+      this._lockedBillingFields = $('[data-step="billing"]').find('input, select, textarea').filter(':enabled').prop('disabled', true);
+    },
+
+    // Enables only the billing fields the lock disabled, so a field disabled for another reason stays disabled.
+    _unlockBillingStep: function () {
+      if (!this._lockedBillingFields) { return; }
+      this._lockedBillingFields.prop('disabled', false);
+      this._lockedBillingFields = null;
     },
 
     // ---------------------------------------------------------------------------
@@ -2184,7 +2373,7 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
     // ---------------------------------------------------------------------------
 
     renderSavedMethods: function (methods, defaultMethod) {
-      var i18n     = (window.MeprCartCheckout && MeprCartCheckout.i18n) || {};
+      var i18n     = (window.MeprCartCheckout && window.MeprCartCheckout.i18n) || {};
       var endingIn = i18n.ending_in || 'ending in %s';
       var ucfirst  = function (str) { return str ? str.charAt(0).toUpperCase() + str.slice(1) : ''; };
 
@@ -2263,17 +2452,115 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
                    || $billingStep.find('[name="billing[email]"]').val()
                    || '';
 
-      return {
-        name:    String(firstName + ' ' + lastName).trim(),
-        email:   String(email).trim(),
-        address: {
-          country:     $billingStep.find('[name="billing[country]"]').val()  || '',
-          state:       $billingStep.find('[name="billing[state]"]').val()    || '',
-          city:        $billingStep.find('[name="billing[city]"]').val()     || '',
-          postal_code: $billingStep.find('[name="billing[postcode]"]').val() || '',
-          line1:       $billingStep.find('[name="billing[street]"]').val()   || '',
-        },
+      // A logged-in buyer has no account step; their email and name come from the mount config, and so does their
+      // saved address when the cart has no billing step.
+      var buyer   = this.buyer || {};
+      var address = (!$billingStep.length && buyer.address) ? $.extend({}, buyer.address) : {
+        country:     $billingStep.find('[name="billing[country]"]').val()  || '',
+        state:       $billingStep.find('[name="billing[state]"]').val()    || '',
+        city:        $billingStep.find('[name="billing[city]"]').val()     || '',
+        postal_code: $billingStep.find('[name="billing[postcode]"]').val() || '',
+        line1:       $billingStep.find('[name="billing[street]"]').val()   || '',
+        line2:       '',
       };
+
+      return {
+        name:    String(firstName + ' ' + lastName).trim() || String(buyer.name || ''),
+        email:   String(email).trim() || String(buyer.email || ''),
+        address: address,
+      };
+    },
+
+    // ---------------------------------------------------------------------------
+    // billingFieldsFor — which of the SEPA form's billing fields to hide, given the form now
+    // (none when the Payment Element does not offer SEPA)
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @return {{email: boolean, address: boolean}}
+     */
+    billingFieldsFor: function () {
+      if (!MeprStripeBillingDetails.offersSepa(this.stripePaymentMethodTypes)) {
+        return { email: false, address: false };
+      }
+
+      var $billingStep = $('[data-step="billing"]');
+      var hasEmail     = $('[data-step="account"]').find('[name="account[email]"]').length > 0 || !!(this.buyer && this.buyer.email);
+      var names        = { line1: 'street', city: 'city', country: 'country', postal_code: 'postcode' };
+      // Without a billing step, the saved address the server sends stands in for the inputs.
+      var hasAddress   = (!$billingStep.length && !!(this.buyer && this.buyer.address)) || MeprStripeBillingDetails.hasAddressInputs(function (key) {
+        var name = 'billing[' + names[key] + ']';
+
+        return $billingStep.find('input[name="' + name + '"], select[name="' + name + '"]').length > 0;
+      });
+
+      // The saved-address source applies only without a billing step; a billing step still on the page (an order bump
+      // that needed one was removed) hides SEPA's address only once its own inputs are complete.
+      var source = (this.buyer && this.buyer.address && $billingStep.length) ? 'optional' : this.addressSource;
+
+      return MeprStripeBillingDetails.hidden(source, this.getBillingDetails().address, hasEmail, hasAddress);
+    },
+
+    // ---------------------------------------------------------------------------
+    // syncBillingFields — bring the Payment Element's hidden SEPA fields in line with the form
+    // ---------------------------------------------------------------------------
+
+    syncBillingFields: function () {
+      // The billing details of a Pay Now in flight are already captured.
+      if (!this.stripePaymentElement || this.isProcessing) { return; }
+
+      var next = this.billingFieldsFor();
+
+      MeprStripeBillingDetails.sync(this.stripePaymentElement, this.billingFields, next);
+      this.billingFields = next;
+    },
+
+    // ---------------------------------------------------------------------------
+    // checkBillingFields — the Pay Now check of the hidden SEPA fields (MeprStripeBillingDetails.check):
+    // 'ok', 'revealed' (a field the buyer has not seen was just revealed) or 'missing' (a hidden value
+    // the server does not validate is blank).
+    // ---------------------------------------------------------------------------
+
+    checkBillingFields: function () {
+      if (!this.stripePaymentElement) { return 'ok'; }
+
+      var next   = this.billingFieldsFor();
+      var result = MeprStripeBillingDetails.check(
+        this.stripePaymentElement,
+        this.billingFields,
+        next,
+        this.stripePaymentType,
+        this.getBillingDetails(),
+        {
+          // A guest's email and a required address are validated by the server before the order is created.
+          email:   !$('.mepr-checkout-account--guest').length,
+          address: this.addressSource !== 'required',
+        }
+      );
+
+      this.billingFields = next;
+
+      if (result.state === 'missing') {
+        console.error('MemberPress: the billing details hidden from Stripe are missing: ' + result.missing.join(', '));
+      }
+
+      return result.state;
+    },
+
+    // ---------------------------------------------------------------------------
+    // refreshPrefill — push the buyer's current details into the Payment Element's prefill.
+    // Stripe applies it only to fields it has not rendered yet.
+    // ---------------------------------------------------------------------------
+
+    refreshPrefill: function () {
+      var self = this;
+
+      clearTimeout(self._prefillTimer);
+      self._prefillTimer = setTimeout(function () {
+        if (self.stripePaymentElement) {
+          self.stripePaymentElement.update({ defaultValues: { billingDetails: MeprStripeBillingDetails.forPrefill(self.getBillingDetails(), self.stripePaymentMethodTypes) } });
+        }
+      }, 50);
     },
 
     // ---------------------------------------------------------------------------
@@ -2323,7 +2610,7 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
       var $btn      = $(e.currentTarget);
       if ($btn.prop('disabled')) { return; }
 
-      var self      = MeprCartCheckout;
+      var self      = CartCheckout;
       var productId = $btn.data('product-id');
       var $qtyVal   = $('.mepr-sidebar-qty-value[data-product-id="' + productId + '"]');
       var $minus    = $('.mepr-sidebar-qty-minus[data-product-id="' + productId + '"]');
@@ -2368,12 +2655,12 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
             if (response.data.sidebar_html && window.MeprCartCheckout.replaceSidebarHtml) {
               window.MeprCartCheckout.replaceSidebarHtml(response.data.sidebar_html);
             }
-            MeprCartCheckout.updateTotalsDisplay(response.data.totals);
-            MeprCartCheckout.updateBylines(response.data.bylines);
-            MeprCartCheckout.updateCartBadge(response.data.cart_count);
+            CartCheckout.updateTotalsDisplay(response.data.totals);
+            CartCheckout.updateBylines(response.data.bylines);
+            CartCheckout.updateCartBadge(response.data.cart_count);
             // Qty change can orphan a product-specific coupon — same endpoint returns coupon_removed.
             if (response.data.coupon_removed) {
-              MeprCartCheckout.notifyCouponRemoved(response.data.coupon_removed);
+              CartCheckout.notifyCouponRemoved(response.data.coupon_removed);
             }
             self.sidebarQtyCommitted[productId] = finalQty;
             refreshing = self.refreshPaymentUiAfterTotalChange();
@@ -2422,7 +2709,7 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
       $item.addClass('mepr-sidebar-item--removing');
 
       var refreshing = false;
-      MeprCartCheckout.setPaymentUpdating(true);
+      CartCheckout.setPaymentUpdating(true);
 
       $.post(window.MeprCartCheckout.ajax_url, {
         action:     'mepr_cart_update_sidebar',
@@ -2441,15 +2728,15 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
           } else {
             $item.remove();
           }
-          MeprCartCheckout.updateTotalsDisplay(response.data.totals);
-          MeprCartCheckout.updateBylines(response.data.bylines);
-          MeprCartCheckout.updateCartBadge(response.data.cart_count);
+          CartCheckout.updateTotalsDisplay(response.data.totals);
+          CartCheckout.updateBylines(response.data.bylines);
+          CartCheckout.updateCartBadge(response.data.cart_count);
           // Removing the item may have orphaned the applied coupon — the server detached it and the
           // re-rendered sidebar dropped the coupon row; just notify the buyer.
           if (response.data.coupon_removed) {
-            MeprCartCheckout.notifyCouponRemoved(response.data.coupon_removed);
+            CartCheckout.notifyCouponRemoved(response.data.coupon_removed);
           }
-          refreshing = MeprCartCheckout.refreshPaymentUiAfterTotalChange();
+          refreshing = CartCheckout.refreshPaymentUiAfterTotalChange();
         } else {
           $item.removeClass('mepr-sidebar-item--removing');
           $btn.trigger('focus');
@@ -2461,7 +2748,7 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
       })
       .always(function () {
         if (!refreshing) {
-          MeprCartCheckout.setPaymentUpdating(false);
+          CartCheckout.setPaymentUpdating(false);
         }
       });
     },
@@ -2732,7 +3019,7 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
         }
       })
       .fail(function () {
-        $error.text(i18n.generic_error || 'An error occurred. Please try again.').show();
+        $error.text(self.genericError()).show();
         self.setPaymentUpdating(false);
       })
       .always(function () {
@@ -2902,20 +3189,25 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
       return $('<div>').text(str).html();
     },
 
-  }; // end MeprCartCheckout
+    // The localized generic error, or its English text when the config has none.
+    genericError: function () {
+      return (window.MeprCartCheckout.i18n && window.MeprCartCheckout.i18n.generic_error) || 'An error occurred. Please try again.';
+    },
+
+  }; // end CartCheckout
 
   // ---------------------------------------------------------------------------
   // Expose display helpers on the localized config object so add-ons can update
   // the sidebar without duplicating rendering logic.
   if (window.MeprCartCheckout) {
-    window.MeprCartCheckout.updateTotalsDisplay = function (totals) { MeprCartCheckout.updateTotalsDisplay(totals); };
-    window.MeprCartCheckout.updateTaxDisplay    = function (items, sub, totals) { MeprCartCheckout.updateTaxDisplay(items, sub, totals); };
-    window.MeprCartCheckout.updateCartBadge     = function (count) { MeprCartCheckout.updateCartBadge(count); };
-    window.MeprCartCheckout.updateBylines       = function (bylines) { MeprCartCheckout.updateBylines(bylines); };
-    window.MeprCartCheckout.replaceSidebarHtml  = function (html) { return MeprCartCheckout.replaceSidebarHtml(html); };
-    window.MeprCartCheckout.getTaxRequestFields = function () { return MeprCartCheckout.getTaxRequestFields(); };
-    window.MeprCartCheckout.beginTaxPaint       = function () { return MeprCartCheckout.beginTaxPaint(); };
-    window.MeprCartCheckout.isCurrentTaxPaint   = function (token) { return MeprCartCheckout.isCurrentTaxPaint(token); };
+    window.MeprCartCheckout.updateTotalsDisplay = function (totals) { CartCheckout.updateTotalsDisplay(totals); };
+    window.MeprCartCheckout.updateTaxDisplay    = function (items, sub, totals) { CartCheckout.updateTaxDisplay(items, sub, totals); };
+    window.MeprCartCheckout.updateCartBadge     = function (count) { CartCheckout.updateCartBadge(count); };
+    window.MeprCartCheckout.updateBylines       = function (bylines) { CartCheckout.updateBylines(bylines); };
+    window.MeprCartCheckout.replaceSidebarHtml  = function (html) { return CartCheckout.replaceSidebarHtml(html); };
+    window.MeprCartCheckout.getTaxRequestFields = function () { return CartCheckout.getTaxRequestFields(); };
+    window.MeprCartCheckout.beginTaxPaint       = function () { return CartCheckout.beginTaxPaint(); };
+    window.MeprCartCheckout.isCurrentTaxPaint   = function (token) { return CartCheckout.isCurrentTaxPaint(token); };
   }
 
   /*
@@ -2949,10 +3241,12 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
     var params;
     var action;
     var deferred;
+    var isMultipart = typeof FormData !== 'undefined' && options.data instanceof FormData;
 
-    if (options.meprNonceReplay || typeof options.data !== 'string' || !window.MeprCartCheckout) { return; }
+    if (options.meprNonceReplay || (typeof options.data !== 'string' && !isMultipart) || !window.MeprCartCheckout) { return; }
 
-    params = new URLSearchParams(options.data);
+    // A multipart body is replayed as is (file kept) with only the nonce swapped.
+    params = isMultipart ? options.data : new URLSearchParams(options.data);
     action = params.get('action') || '';
 
     if ((action.indexOf('mepr_cart_') !== 0 && action !== TAX_ACTION) || action === REFRESH_ACTION || !params.has('nonce')) { return; }
@@ -2981,7 +3275,7 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
 
           $.ajax($.extend({}, originalOptions, {
             url:             originalOptions.url || options.url,
-            data:            params.toString(),
+            data:            isMultipart ? params : params.toString(),
             meprNonceReplay: true,
             success:         null,
             error:           null,
@@ -3001,7 +3295,7 @@ var msg = ((MeprCartCheckout.i18n && MeprCartCheckout.i18n.generic_error) || 'An
 
   $(function () {
     if ($('#mepr-cart-checkout-form').length) {
-      MeprCartCheckout.init();
+      CartCheckout.init();
     }
   });
 

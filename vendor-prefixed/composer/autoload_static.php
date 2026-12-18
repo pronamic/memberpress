@@ -4,7 +4,7 @@
 
 namespace MemberPress\Composer\Autoload;
 
-class ComposerStaticInit541142cf1bce9fcc03e6df1a7c81b408
+class ComposerStaticInit81f65a27a4e644ef4a5e3059d54a0706
 {
     public static $files = array (
         '777fc43cbd09bd0f2e6536dac23b7087' => __DIR__ . '/..' . '/caseproof/growth-tools/src/functions.php',
@@ -243,9 +243,9 @@ class ComposerStaticInit541142cf1bce9fcc03e6df1a7c81b408
     public static function getInitializer(ClassLoader $loader)
     {
         return \Closure::bind(function () use ($loader) {
-            $loader->prefixLengthsPsr4 = ComposerStaticInit541142cf1bce9fcc03e6df1a7c81b408::$prefixLengthsPsr4;
-            $loader->prefixDirsPsr4 = ComposerStaticInit541142cf1bce9fcc03e6df1a7c81b408::$prefixDirsPsr4;
-            $loader->classMap = ComposerStaticInit541142cf1bce9fcc03e6df1a7c81b408::$classMap;
+            $loader->prefixLengthsPsr4 = ComposerStaticInit81f65a27a4e644ef4a5e3059d54a0706::$prefixLengthsPsr4;
+            $loader->prefixDirsPsr4 = ComposerStaticInit81f65a27a4e644ef4a5e3059d54a0706::$prefixDirsPsr4;
+            $loader->classMap = ComposerStaticInit81f65a27a4e644ef4a5e3059d54a0706::$classMap;
 
         }, null, ClassLoader::class);
     }

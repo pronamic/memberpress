@@ -1,0 +1,14 @@
+.mepr-rule-drip-expiration-area {
+  padding: 15px;
+}
+
+.mepr-rule-drip-expiration-area input,
+.mepr-rule-drip-expiration-area select {
+  vertical-align: middle;
+  height: 30px;
+}
+
+/* Reads as part of the sentence, on the text's baseline. */
+.mepr-rule-drip-expiration-after-label {
+  vertical-align: baseline;
+}

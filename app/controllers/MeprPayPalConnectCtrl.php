@@ -174,103 +174,6 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
     }
 
     /**
-     * Add a site health test callback
-     *
-     * @param array $tests Array of tests to be run.
-     *
-     * @return array
-     */
-    public function add_site_health_test($tests)
-    {
-        $tests['direct']['mepr_paypal_connect_test'] = [
-            'label' => __('MemberPress - PayPal Connect Security', 'memberpress'),
-            'test'  => [$this, 'run_site_health_test'],
-        ];
-
-        return $tests;
-    }
-
-    /**
-     * Check and show upgrade notices for PayPal integration.
-     *
-     * @return void
-     */
-    public function check_and_show_upgrade_notices()
-    {
-        $mepr_options = MeprOptions::fetch();
-        $integrations = $mepr_options->integrations;
-
-        if (! is_array($integrations)) {
-            return;
-        }
-
-        $has_old_paypal_integration = false;
-
-        foreach ($integrations as $integration) {
-            if (isset($integration['gateway']) && $integration['gateway'] === 'MeprPayPalStandardGateway') {
-                $has_old_paypal_integration = true;
-                break;
-            }
-        }
-
-        if ($has_old_paypal_integration === false) {
-            return;
-        }
-
-        $has_commerce_gateway = false;
-
-        foreach ($mepr_options->integrations as $integration) {
-            if (isset($integration['gateway']) && 'MeprPayPalCommerceGateway' === $integration['gateway']) {
-                $has_commerce_gateway = true;
-                break;
-            }
-        }
-
-        if (! $has_commerce_gateway && ( ! isset($_COOKIE['mepr_paypal_connect_upgrade_dismissed']) || false === (bool) $_COOKIE['mepr_paypal_connect_upgrade_dismissed'] )) {
-            ?>
-      <div class="notice notice-error mepr-notice is-dismissible" id="mepr_paypal_connect_upgrade_notice">
-        <p>
-        <p><span class="dashicons dashicons-warning mepr-warning-notice-icon"></span><strong class="mepr-warning-notice-title"><?php esc_html_e('MemberPress Security Notice', 'memberpress'); ?></strong></p>
-        <p><strong><?php esc_html_e('Your current PayPal payment connection is out of date and may become insecure. Please click the button below to upgrade your PayPal payment method now.', 'memberpress'); ?></strong></p>
-        <p><a href="<?php echo esc_url(admin_url('admin.php?page=memberpress-options#mepr-integration')); ?>" class="button button-primary"><?php esc_html_e('Upgrade PayPal Standard to Fix this Error Now', 'memberpress'); ?></a></p>
-        </p>
-            <?php wp_nonce_field('mepr_paypal_connect_upgrade_notice_dismiss', 'mepr_paypal_connect_upgrade_notice_dismiss'); ?>
-      </div>
-            <?php
-        }
-    }
-
-    /**
-     * Show notices if commerce is not connected
-     *
-     * @return void
-     */
-    public function show_notices_if_commerce_not_connected()
-    {
-        $mepr_options         = MeprOptions::fetch();
-        $has_commerce_gateway = false;
-
-        foreach ($mepr_options->integrations as $integration) {
-            if (isset($integration['gateway']) && 'MeprPayPalCommerceGateway' === $integration['gateway']) {
-                $has_commerce_gateway = true;
-                break;
-            }
-        }
-
-        if ($has_commerce_gateway && ! MeprPayPalCommerceGateway::has_method_with_connect_status('not-connected')) {
-            ?>
-      <div class="notice notice-error mepr-notice" id="mepr_stripe_connect_upgrade_notice">
-        <p>
-        <p><span class="dashicons dashicons-warning mepr-warning-notice-icon"></span><strong class="mepr-warning-notice-title"><?php esc_html_e('Your MemberPress PayPal Connection is incomplete', 'memberpress'); ?></strong></p>
-        <p><strong><?php esc_html_e('Your PayPal connection in MemberPress must be connected in order to accept PayPal payments. Please click the button below to finish connecting your PayPal payment method now.', 'memberpress'); ?></strong></p>
-        <p><a href="<?php echo esc_url(admin_url('admin.php?page=memberpress-options#mepr-integration')); ?>" class="button button-primary"><?php esc_html_e('Connect PayPal Payment Method', 'memberpress'); ?></a></p>
-        </p>
-      </div>
-            <?php
-        }
-    }
-
-    /**
      * Show admin notices
      *
      * @return void
@@ -313,6 +216,62 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Show a deprecation notice if a PayPal Commerce Platform gateway is configured.
+     *
+     * @return void
+     */
+    public function maybe_show_commerce_deprecation_notice()
+    {
+        if (
+            ! MeprUtils::is_logged_in_and_an_admin()
+            || (int) get_option('mepr_paypal_commerce_deprecated_dismissals', 0) >= 3
+            || get_transient('mepr_dismiss_notice_paypal_commerce_deprecated')
+        ) {
+            return;
+        }
+
+        $mepr_options = MeprOptions::fetch();
+
+        if (! is_array($mepr_options->integrations)) {
+            return;
+        }
+
+        foreach ($mepr_options->integrations as $integration) {
+            if (isset($integration['gateway']) && MeprPayPalCommerceGateway::class === $integration['gateway']) {
+                $label = ! empty($integration['label']) ? $integration['label'] : __('PayPal', 'memberpress');
+                MeprView::render('/admin/gateways/paypal/commerce-deprecation-notice', compact('label'));
+                return;
+            }
+        }
+    }
+
+    /**
+     * Dismiss the PayPal Commerce Platform deprecation notice via AJAX.
+     *
+     * Hides it for a week, or for good once it has been dismissed three times.
+     *
+     * @return void
+     */
+    public function dismiss_commerce_deprecation_notice()
+    {
+        if (check_ajax_referer('mepr_dismiss_notice', false, false) && MeprUtils::is_logged_in_and_an_admin()) {
+            // Already snoozed: extra clicks from other tabs or admins must not count as another week.
+            if (get_transient('mepr_dismiss_notice_paypal_commerce_deprecated')) {
+                wp_send_json_success();
+            }
+
+            $dismissals = (int) get_option('mepr_paypal_commerce_deprecated_dismissals', 0) + 1;
+            update_option('mepr_paypal_commerce_deprecated_dismissals', $dismissals, false);
+
+            if ($dismissals < 3) {
+                set_transient('mepr_dismiss_notice_paypal_commerce_deprecated', true, WEEK_IN_SECONDS);
+            }
+        }
+
+        wp_send_json_success();
+    }
+
+    /**
      * Add ajax endpoints
      *
      * @return void
@@ -320,16 +279,17 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
     protected function add_ajax_endpoints()
     {
         add_action('wp_ajax_mepr_paypal_connect_rollback', [$this, 'rollback_paypal_to_standard']);
-        add_action('wp_ajax_mepr_paypal_connect_upgrade_standard_gateway', [$this, 'upgrade_standard_gateway']);
         add_action('wp_ajax_mepr_paypal_connect_update_creds', [$this, 'process_update_creds']);
         add_action('wp_ajax_mepr_paypal_connect_update_creds_sandbox', [$this, 'process_update_creds_sandbox']);
         add_action('wp_ajax_mepr_paypal_connect_disconnect', [$this, 'process_remove_creds']);
+        add_action('wp_ajax_mepr_dismiss_paypal_commerce_deprecation', [$this, 'dismiss_commerce_deprecation_notice']);
         add_action('wp_ajax_mepr_paypal_commerce_get_smart_button_mode', [$this, 'get_smart_button_mode']);
         add_action('wp_ajax_nopriv_mepr_paypal_commerce_get_smart_button_mode', [$this, 'get_smart_button_mode']);
         add_action('wp_ajax_mepr_paypal_commerce_create_smart_button', [$this, 'generate_smart_button_object']);
         add_action('wp_ajax_nopriv_mepr_paypal_commerce_create_smart_button', [$this, 'generate_smart_button_object']);
         add_action('admin_init', [$this, 'onboarding_success']);
         add_action('admin_notices', [$this, 'admin_notices']);
+        add_action('admin_notices', [$this, 'maybe_show_commerce_deprecation_notice']);
         add_filter('mepr_signup_form_payment_description', [$this, 'maybe_render_payment_form'], 10, 3);
     }
 
@@ -586,7 +546,11 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
      */
     public static function debug_log($data): void
     {
-        MeprUtils::debug_log('', [$data], WP_CONTENT_DIR . '/paypal-connect.log');
+        MeprUtils::debug_log(
+            '',
+            [MeprGatewayLogRedactor::redact($data)],
+            MeprUtils::protected_log_path('paypal-connect.log')
+        );
     }
 
     /**
@@ -615,30 +579,6 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
         if (! wp_verify_nonce(sanitize_text_field(wp_unslash($_REQUEST['_wpnonce'] ?? '')), 'mepr_paypal_connect_action')) {
             wp_die(esc_html__('Security check failed.', 'memberpress'));
         }
-    }
-
-    /**
-     * Upgrade the standard gateway
-     *
-     * @return void
-     */
-    public function upgrade_standard_gateway()
-    {
-        $this->verify_gateway_action_request();
-
-        $mepr_options              = MeprOptions::fetch();
-        $id                        = filter_input(INPUT_GET, 'method-id', FILTER_SANITIZE_STRING);
-        $standard_gateway_settings = $mepr_options->integrations[ $id ];
-
-        if (! isset($mepr_options->legacy_integrations)) {
-            $mepr_options->legacy_integrations = [];
-        }
-
-        $mepr_options->legacy_integrations[ $id ]     = $standard_gateway_settings;
-        $mepr_options->integrations[ $id ]['gateway'] = MeprPayPalCommerceGateway::class;
-        $mepr_options->store(false);
-        $url = admin_url('admin.php?page=memberpress-options#mepr-integration');
-        MeprUtils::wp_redirect($url);
     }
 
     /**
@@ -982,47 +922,5 @@ class MeprPayPalConnectCtrl extends MeprBaseCtrl
         $message = esc_html__('You have reverted PayPal to legacy gateway', 'memberpress');
         $url     = admin_url('admin.php?page=memberpress-options&paypal-gateway-message=' . $message . '#mepr-integration');
         MeprUtils::wp_redirect($url);
-    }
-
-    /**
-     * Run a site health check and return the result
-     *
-     * @return array
-     */
-    public function run_site_health_test()
-    {
-        $result = [
-            'label'       => __('MemberPress is securely connected to PayPal', 'memberpress'),
-            'status'      => 'good',
-            'badge'       => [
-                'label' => __('Security', 'memberpress'),
-                'color' => 'blue',
-            ],
-            'description' => sprintf(
-                '<p>%s</p>',
-                __('Your MemberPress PayPal connection is complete and secure.', 'memberpress')
-            ),
-            'actions'     => '',
-            'test'        => 'run_site_health_test',
-        ];
-
-        if (class_exists('MeprPaypalCommerceGateway') && ! MeprPayPalCommerceGateway::has_method_with_connect_status('not-connected')) {
-            $result = [
-                'label'       => __('MemberPress is not securely connected to PayPal', 'memberpress'),
-                'status'      => 'critical',
-                'badge'       => [
-                    'label' => __('Security', 'memberpress'),
-                    'color' => 'red',
-                ],
-                'description' => sprintf(
-                    '<p>%s</p>',
-                    __('Your current PayPal payment connection is out of date and may become insecure or stop working. Please click the button below to re-connect your PayPal payment method now.', 'memberpress')
-                ),
-                'actions'     => '<a href="' . admin_url('admin.php?page=memberpress-options#mepr-integration') . '" class="button button-primary">' . __('Re-connect PayPal Payments to Fix this Error Now', 'memberpress') . '</a>',
-                'test'        => 'run_site_health_test',
-            ];
-        }
-
-        return $result;
     }
 }

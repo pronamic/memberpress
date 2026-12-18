@@ -15,6 +15,24 @@ class MeprRulesHelper
     }
 
     /**
+     * Gets the label of a rule type, naming a type nothing offers as unavailable.
+     *
+     * @param  string $type The rule type.
+     * @return string
+     */
+    public static function type_label(string $type): string
+    {
+        $types = MeprRule::get_types();
+
+        if (isset($types[$type])) {
+            return $types[$type];
+        }
+
+        // Translators: %s: the rule type's stored name.
+        return sprintf(__('%s (unavailable)', 'memberpress'), $type);
+    }
+
+    /**
      * Renders the access row.
      *
      * @param MeprRuleAccessCondition|null $access_condition The access condition.
@@ -142,29 +160,25 @@ class MeprRulesHelper
      */
     public static function content_dropdown($field_name, $content, $type = 'all', $options = [])
     {
-        $types = MeprRule::get_types();
-
-        if (!isset($type) or empty($type) or !array_key_exists($type, $types)) {
+        if (empty($type)) {
             $type = 'all';
         }
 
-        if ($type === 'custom') {
-            $is_regexp = false;
+        // A rule type can render its own field.
+        if (has_action("mepr_rule_content_field_$type")) {
+            do_action("mepr_rule_content_field_$type", $field_name, (string) $content, (array) $options);
+            return;
+        }
 
-            $posted_regexp = MeprAppCtrl::get_param("_is{$field_name}_regexp", null);
-
-            if ($posted_regexp !== null) {
-                $is_regexp = true;
-            } elseif (isset($options["_is{$field_name}_regexp"])) {
-                $is_regexp = $options["_is{$field_name}_regexp"];
-            }
-
-            ?>
-      <span id="<?php echo esc_attr($field_name); ?>-wrap">
-        <input type="text" name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-input" value="<?php echo esc_attr(MeprAppCtrl::get_param($field_name, $content)); ?>" onblur="mepr_update_rule_post_title( jQuery('#_mepr_rules_type').val(), this.value )" data-validation="required" data-validation-error-msg="<?php esc_attr_e('Content cannot be blank', 'memberpress'); ?>" />
-        <input type="checkbox" name="<?php echo esc_attr('_is' . $field_name . '_regexp'); ?>" id="<?php echo esc_attr('_is' . $field_name . '_regexp'); ?>" <?php checked($is_regexp); ?> />&nbsp;<?php esc_html_e('Regular Expression', 'memberpress'); ?>
-      </span>
-            <?php
+        // A stored rule of a type nothing offers posts its content back unchanged.
+        if (!array_key_exists($type, MeprRule::get_types())) {
+            MeprView::render(
+                '/admin/rules/unavailable_content',
+                [
+                    'field_name' => $field_name,
+                    'content'    => MeprAppCtrl::get_param($field_name, $content),
+                ]
+            );
             return;
         }
 
@@ -216,62 +230,6 @@ class MeprRulesHelper
       <input type="hidden" name="<?php echo esc_attr($field_name); ?>" id="<?php echo esc_attr($field_name); ?>" class="mepr-rule-types-autocomplete" value="<?php echo esc_attr($obj->id); ?>" />
       <span id="rule-content-info"><?php echo esc_html($obj->desc); ?></span>
     </span>
-        <?php
-    }
-
-    /**
-     * Renders the time units dropdown.
-     *
-     * @param  object $rule The rule.
-     * @param  string $type The type.
-     * @return void
-     */
-    public static function time_units_dropdown($rule, $type)
-    {
-        $values = MeprRule::get_time_units();
-        ?>
-    <select name="<?php echo esc_attr($type); ?>">
-        <?php foreach ($values as $name => $value) : ?>
-            <?php if ($type === MeprRule::$drip_unit_str) : ?>
-        <option value="<?php echo esc_attr($value); ?>" <?php selected($value, $rule->drip_unit); ?>><?php echo esc_html($name); ?></option>
-            <?php endif; ?>
-
-            <?php if ($type === MeprRule::$expires_unit_str) : ?>
-        <option value="<?php echo esc_attr($value); ?>" <?php selected($value, $rule->expires_unit); ?>><?php echo esc_html($name); ?></option>
-            <?php endif; ?>
-        <?php endforeach; ?>
-    </select>
-        <?php
-    }
-
-    /**
-     * Renders the drip expires after dropdown.
-     *
-     * @param  object $rule The rule.
-     * @param  string $type The type.
-     * @return void
-     */
-    public static function drip_expires_after_dropdown($rule, $type)
-    {
-        $products = MeprCptModel::all('MeprProduct', false, [
-            'orderby' => 'title',
-            'order'   => 'ASC',
-        ]);
-        ?>
-    <select name="<?php echo esc_attr($type); ?>" id="<?php echo esc_attr($type); ?>">
-      <option value="registers" <?php selected((($type === MeprRule::$drip_after_str && $rule->drip_after === 'registers') || ($type === MeprRule::$expires_after_str && $rule->expires_after === 'registers'))); ?>><?php esc_html_e('member registers', 'memberpress'); ?></option>
-      <option value="fixed" <?php selected((($type === MeprRule::$drip_after_str && $rule->drip_after === 'fixed') || ($type === MeprRule::$expires_after_str && $rule->expires_after === 'fixed'))); ?>><?php esc_html_e('fixed date', 'memberpress'); ?></option>
-      <option value="rule-products" <?php selected((($type === MeprRule::$drip_after_str && $rule->drip_after === 'rule-products') || ($type === MeprRule::$expires_after_str && $rule->expires_after === 'rule-products'))); ?>><?php esc_html_e('member purchases any membership for this rule', 'memberpress'); ?></option>
-        <?php foreach ($products as $p) : ?>
-            <?php if ($type === MeprRule::$drip_after_str) : ?>
-        <option value="<?php echo esc_attr($p->ID); ?>" <?php selected($p->ID, $rule->drip_after); ?>><?php echo esc_html(__('member purchases', 'memberpress') . ' ' . $p->post_title); ?></option>
-            <?php endif; ?>
-
-            <?php if ($type === MeprRule::$expires_after_str) : ?>
-        <option value="<?php echo esc_attr($p->ID); ?>" <?php selected($p->ID, $rule->expires_after); ?>><?php echo esc_html(__('member purchases', 'memberpress') . ' ' . $p->post_title); ?></option>
-            <?php endif; ?>
-        <?php endforeach; ?>
-    </select>
         <?php
     }
 }

@@ -369,6 +369,9 @@ class MeprCartPaymentService
             );
         }
 
+        $order_currency = !empty($order->currency)
+            ? strtoupper((string) $order->currency)
+            : MeprCurrencyService::get_active_currency();
         foreach ($txns as $txn) {
             $product = new MeprProduct((int) $txn->product_id);
             if (empty($product->ID)) {
@@ -456,6 +459,11 @@ class MeprCartPaymentService
                 MeprCartCheckoutService::apply_currency_trial($sub);
                 $sub->store();
             }
+
+            // The coupon may have changed, so re-save (or clear) the proration before the coupon.
+            if ($is_prorated) {
+                MeprCartCheckoutService::save_prorated_full($txn, $product, $order_user, $order_currency);
+            }
         }
     }
 
@@ -519,6 +527,7 @@ class MeprCartPaymentService
     /**
      * Process a refund through the active gateway.
      * Offline: no API call — skips gateway, marks transactions refunded.
+     * A failure raised as an exception carries it under `exception`.
      *
      * @param  MeprOrder    $order          The order to refund.
      * @param  integer|null $transaction_id Line transaction ID for a per-line refund, or null for order-level.
@@ -533,13 +542,55 @@ class MeprCartPaymentService
         string $reason = ''
     ): array {
         try {
-            return self::resolve_handler((string) $order->gateway)->refund($order, $transaction_id, $amount, $reason);
+            return MeprGatewayActionService::synchronized(
+                MeprGatewayActionService::cart_refund_locks((int) $order->id, $transaction_id),
+                function () use ($order, $transaction_id, $amount, $reason) {
+                    $order->load_from_array((array) MeprOrder::get_one((int) $order->id));
+                    $txns = null === $transaction_id
+                        ? MeprTransaction::get_all_by_order_id($order->id)
+                        : [new MeprTransaction($transaction_id)];
+
+                    foreach ($txns as $txn) {
+                        MeprGatewayActionService::check_refund_marker($txn);
+                    }
+
+                    return self::resolve_handler((string) $order->gateway)
+                        ->refund($order, $transaction_id, $amount, $reason);
+                }
+            );
         } catch (\Exception $e) {
             return [
-                'success' => false,
-                'error' => $e->getMessage(),
+                'success'   => false,
+                'error'     => $e->getMessage(),
+                'exception' => $e,
             ];
         }
+    }
+
+    /**
+     * Whether the selected cart handler sends a refund request for this line.
+     *
+     * @param  MeprOrder       $order The cart order.
+     * @param  MeprTransaction $txn   The payment line.
+     * @return boolean
+     */
+    public static function refund_calls_gateway(MeprOrder $order, MeprTransaction $txn): bool
+    {
+        return !(self::resolve_handler((string) $order->gateway) instanceof MeprOfflineCartService)
+            && !MeprCartCheckoutService::refund_skips_gateway($txn);
+    }
+
+    /**
+     * Whether an enabled cart gateway has a local offline refund handler.
+     *
+     * @param  string $gateway_id The gateway instance id.
+     * @return boolean
+     */
+    public static function has_local_refund_handler(string $gateway_id): bool
+    {
+        $gateway = self::get_active_gateway($gateway_id);
+
+        return $gateway && self::handler_for($gateway) instanceof MeprOfflineCartService;
     }
 
     // -------------------------------------------------------------------------

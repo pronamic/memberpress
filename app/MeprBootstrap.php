@@ -115,6 +115,7 @@ class MeprBootstrap extends Bootstrap
         define('MEPR_I18N_PATH', MEPR_PATH . '/i18n');
         define('MEPR_LIB_PATH', MEPR_PATH . '/app/lib');
         define('MEPR_INTEGRATIONS_PATH', MEPR_PATH . '/app/integrations');
+        define('MEPR_FEATURES_PATH', MEPR_PATH . '/app/features');
         define('MEPR_INTERFACES_PATH', MEPR_PATH . '/app/lib/interfaces');
         define('MEPR_DATA_PATH', MEPR_PATH . '/app/data');
         define('MEPR_BRAND_DATA_PATH', MEPR_BRAND_PATH . '/data');
@@ -179,6 +180,11 @@ class MeprBootstrap extends Bootstrap
             include_once $mepr_file;
         }
 
+        // Load feature folders. Each one adds its feature through hooks, so a build without the folder lacks the feature.
+        foreach (glob(MEPR_FEATURES_PATH . '/*/Feature.php') ?: [] as $mepr_file) {
+            include_once $mepr_file;
+        }
+
         // Load brand add-ons.
         if (file_exists(MEPR_BRAND_PATH . '/add-ons.php')) {
             require_once MEPR_BRAND_PATH . '/add-ons.php';
@@ -209,6 +215,10 @@ class MeprBootstrap extends Bootstrap
                 $filepath = MEPR_INTERFACES_PATH . "/{$class_name}.php";
             } elseif (preg_match('/^Mepr(Base|Cpt).+$/', $class_name)) { // Base classes are in lib.
                 $filepath = MEPR_LIB_PATH . "/{$class_name}.php";
+            } elseif (preg_match('/^Mepr(ApiRegistry|ApiRunner|ApiSchema)$/', $class_name)) { // API classes, silent when missing.
+                $filepath = MEPR_APIS_PATH . "/{$class_name}.php";
+            } elseif (preg_match('/^Mepr[A-Z]\w*Operations$/', $class_name)) { // API operation classes, silent when missing.
+                $filepath = MEPR_APIS_PATH . "/operations/{$class_name}.php";
             } elseif (preg_match('/^.+BrandCtrl$/', $class_name)) {
                 $filepath = MEPR_BRAND_CTRLS_PATH . "/{$class_name}.php";
             } elseif (preg_match('/^.+Ctrl$/', $class_name)) {
@@ -373,7 +383,7 @@ class MeprBootstrap extends Bootstrap
      */
     public function cleanup(): void
     {
-        remove_action('mod_rewrite_rules', 'MeprRulesCtrl::mod_rewrite_rules');
+        MeprHtaccess::leave_out_section();
 
         MeprUtils::flush_rewrite_rules();
 

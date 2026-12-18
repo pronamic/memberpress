@@ -59,14 +59,10 @@ class MeprDrmCtrl extends MeprBaseCtrl
         delete_option('mepr_drm_no_license');
         delete_option('mepr_drm_invalid_license');
 
-        // The cached checkout fee percent reflects the previous license
-        // state, so drop it — the newly licensed site must not keep stamping
-        // the unlicensed rate for up to a day.
-        MeprStripeFeeService::clear_cache();
+        MeprStripeFeeService::clear_all_caches();
 
         // Delete DRM notices.
-        $notiications = new MeprNotifications();
-        $notiications->dismiss_events('mepr-drm');
+        (new MeprNotifications())->dismiss_events('mepr-drm');
     }
 
     /**
@@ -76,9 +72,7 @@ class MeprDrmCtrl extends MeprBaseCtrl
      */
     public function drm_license_deactivated()
     {
-        // The cached fee percent reflects the previous license state; drop it
-        // so the next checkout re-resolves under the new one.
-        MeprStripeFeeService::clear_cache();
+        MeprStripeFeeService::clear_all_caches();
 
         $drm_no_license = get_option('mepr_drm_no_license', false);
 
@@ -100,9 +94,7 @@ class MeprDrmCtrl extends MeprBaseCtrl
      */
     public function drm_license_invalid_expired()
     {
-        // The cached fee percent reflects the previous license state; drop it
-        // so the next checkout re-resolves under the new one.
-        MeprStripeFeeService::clear_cache();
+        MeprStripeFeeService::clear_all_caches();
 
         $drm_invalid_license = get_option('mepr_drm_invalid_license', false);
 

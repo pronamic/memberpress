@@ -48,6 +48,7 @@ class MeprAppCtrl extends MeprBaseCtrl
         add_action('in_admin_header', 'MeprAppCtrl::admin_header', 0);
         add_action('init', 'MeprAppCtrl::maybe_auto_log_in', 5);
         add_action('init', 'MeprAppCtrl::maybe_flush_rewrite_rules', 99);
+        add_action('admin_init', 'MeprHtaccess::reconcile_on_admin_load');
 
         add_action('plugins_loaded', 'MeprAppCtrl::load_css');
 
@@ -57,6 +58,8 @@ class MeprAppCtrl extends MeprBaseCtrl
         add_filter('wp_debugging_add_constants', 'MeprAppCtrl::integrate_wp_debugging');
 
         add_action('activated_plugin', 'MeprAppCtrl::activated_plugin');
+
+        add_filter('mepr_addon_feature_enabled', [MeprFeatures::class, 'addon_feature_enabled'], 10, 3);
 
         // Hide IPN when announcements are disabled or the current user lacks access.
         if (class_exists('MeprNotifications')) {
@@ -1088,6 +1091,23 @@ class MeprAppCtrl extends MeprBaseCtrl
     }
 
     /**
+     * Enqueues the login form's styles and the script behind its show and hide
+     * password toggle, with the script's translations.
+     *
+     * @return void
+     */
+    private static function enqueue_login_assets(): void
+    {
+        wp_enqueue_style('dashicons');
+        wp_enqueue_style('mp-login-css', MEPR_CSS_URL . '/ui/login.css', null, MEPR_VERSION);
+
+        wp_register_script('mepr-login-js', MEPR_JS_URL . '/login.js', ['jquery', 'underscore', 'wp-i18n'], MEPR_VERSION);
+        wp_set_script_translations('mepr-login-js', 'memberpress');
+
+        wp_enqueue_script('mepr-login-js');
+    }
+
+    /**
      * Load scripts.
      *
      * @return void
@@ -1124,13 +1144,7 @@ class MeprAppCtrl extends MeprBaseCtrl
             is_active_widget(false, false, 'mepr_login_widget') ||
             (!$mepr_options->redirect_on_unauthorized && $mepr_options->unauth_show_login && (isset($post) && is_a($post, 'WP_Post') && MeprRule::is_locked($post) || MeprRule::is_uri_locked(esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'] ?? '')))))
         ) {
-            wp_enqueue_style('dashicons');
-            wp_enqueue_style('mp-login-css', MEPR_CSS_URL . '/ui/login.css', null, MEPR_VERSION);
-
-            wp_register_script('mepr-login-js', MEPR_JS_URL . '/login.js', ['jquery', 'underscore', 'wp-i18n'], MEPR_VERSION);
-
-            wp_enqueue_script('mepr-login-i18n');
-            wp_enqueue_script('mepr-login-js');
+            self::enqueue_login_assets();
         }
 
         if ($global_styles || $is_product_page || $is_account_page) {
@@ -1199,14 +1213,7 @@ class MeprAppCtrl extends MeprBaseCtrl
 
             wp_localize_script('mp-signup', 'MeprSignup', $local_data);
 
-            // For Show hide password.
-            wp_enqueue_style('dashicons');
-            wp_enqueue_style('mp-login-css', MEPR_CSS_URL . '/ui/login.css', null, MEPR_VERSION);
-
-            wp_register_script('mepr-login-js', MEPR_JS_URL . '/login.js', ['jquery', 'underscore', 'wp-i18n'], MEPR_VERSION);
-
-            wp_enqueue_script('mepr-login-i18n');
-            wp_enqueue_script('mepr-login-js');
+            self::enqueue_login_assets();
         }
 
         if ($global_styles || $is_group_page) {
@@ -1389,7 +1396,16 @@ class MeprAppCtrl extends MeprBaseCtrl
                     $notifiers = $obj->notifiers();
                     if (isset($notifiers[$action])) {
                         nocache_headers();
-                        call_user_func([$obj,$notifiers[$action]]);
+                        try {
+                            call_user_func([$obj,$notifiers[$action]]);
+                        } catch (MeprGatewayLockedException $e) {
+                            // A non-2xx answer makes the gateway deliver the notification again later.
+                            wp_die(
+                                esc_html__('This record is being updated. Please try again.', 'memberpress'),
+                                '',
+                                ['response' => 503]
+                            );
+                        }
                         exit;
                     }
                 }

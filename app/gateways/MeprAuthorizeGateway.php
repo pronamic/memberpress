@@ -143,6 +143,8 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
 
     /**
      * Webhook listener. Responds to select Auth.net webhook notifications.
+     *
+     * @throws MeprGatewayLockedException When the record is locked by another request.
      */
     public function webhook_listener()
     {
@@ -151,6 +153,9 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
         $webhook_handler = new MeprAuthorizeWebhooks($this->settings);
         try {
             $webhook_handler->process_webhook();
+        } catch (MeprGatewayLockedException $e) {
+            // The notifier route answers 503 so Authorize.net retries.
+            throw $e;
         } catch (Exception $e) {
             MeprUtils::debug_log('MeprAuthorizeGateway Webhook Error: ' . $e->getMessage());
         }
@@ -500,29 +505,40 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
             return false;
         }
 
-        $txn = new MeprTransaction($txn_res->id);
+        /*
+         * Wait briefly for the lock so the common case records now, and check the status again
+         * inside it so a racing request records the refund once. A lock still held after the
+         * wait answers 503, and Authorize.net sends the event again.
+         */
+        return MeprGatewayActionService::synchronized(
+            MeprGatewayActionService::refund_locks(new MeprTransaction($txn_res->id)),
+            function () use ($txn_res) {
+                $txn = new MeprTransaction($txn_res->id);
 
-        // Seriously ... if txn was already refunded what are we doing here?
-        if ($txn->status === MeprTransaction::$refunded_str) {
-            return $txn->id;
-        }
+                // Seriously ... if txn was already refunded what are we doing here?
+                if ($txn->status === MeprTransaction::$refunded_str) {
+                    return $txn->id;
+                }
 
-        $returned_amount = MeprUtils::format_float(sanitize_text_field(wp_unslash($_POST['x_amount'] ?? '')));
-        $current_amount  = MeprUtils::format_float($txn->total);
+                $returned_amount = MeprUtils::format_float(sanitize_text_field(wp_unslash($_POST['x_amount'] ?? '')));
+                $current_amount  = MeprUtils::format_float($txn->total);
 
-        if (strtoupper(sanitize_text_field(wp_unslash($_POST['x_type'] ?? ''))) === 'CREDIT' && $returned_amount < $current_amount) {
-            $txn->set_gross($returned_amount);
-            $txn->status = MeprTransaction::$complete_str;
-        } else {
-            $txn->status      = MeprTransaction::$refunded_str;
-            $txn->refunded_at = MeprUtils::db_now();
-        }
+                if (strtoupper(sanitize_text_field(wp_unslash($_POST['x_type'] ?? ''))) === 'CREDIT' && $returned_amount < $current_amount) {
+                    $txn->set_gross($returned_amount);
+                    $txn->status = MeprTransaction::$complete_str;
+                } else {
+                    $txn->status      = MeprTransaction::$refunded_str;
+                    $txn->refunded_at = MeprUtils::db_now();
+                }
 
-        $txn->store();
+                $txn->store();
 
-        MeprUtils::send_refunded_txn_notices($txn);
+                MeprUtils::send_refunded_txn_notices($txn);
 
-        return $txn->id;
+                return $txn->id;
+            },
+            MeprGatewayActionService::WEBHOOK_LOCK_WAIT
+        );
     }
 
     /**
@@ -543,11 +559,8 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
      */
     public function process_trial_payment($txn)
     {
-        $mepr_options = MeprOptions::fetch();
-        $sub          = $txn->subscription();
-
         // Prepare the $txn for the process_payment method.
-        $txn->set_subtotal($sub->trial_amount + $sub->trial_tax_reversal_amount);
+        $txn->set_subtotal($txn->subscription()->listed_trial_amount());
         $txn->status = MeprTransaction::$pending_str;
 
         // Attempt processing the payment here - the send_aim_request will throw the exceptions for us.
@@ -660,7 +673,6 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
         }
 
         if ($check_for_trial && $sub->trial && $sub->trial_amount > 0.00) {
-            $txn->set_subtotal($sub->trial_amount + $sub->trial_tax_reversal_amount);
             $this->email_status("Calling process_trial_payment ...\n\n" . MeprUtils::object_to_string($txn) . "\n\n" . MeprUtils::object_to_string($sub), $this->settings->debug);
             $this->process_trial_payment($txn);
         }
@@ -1015,23 +1027,36 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
             return false;
         }
 
-        // Seriously ... if sub was already cancelled what are we doing here?
-        if ($sub->status === MeprSubscription::$cancelled_str) {
-            return true;
-        }
+        /*
+         * Wait briefly for the lock so the common case records now, and check the status again
+         * inside it so a racing request records the cancellation once. A lock still held after the
+         * wait answers 503, and Authorize.net sends the event again.
+         */
+        return MeprGatewayActionService::synchronized(
+            MeprGatewayActionService::subscription_locks((int) $sub->id),
+            function () use ($sub) {
+                $sub = new MeprSubscription($sub->id);
 
-        $sub->status = MeprSubscription::$cancelled_str;
-        $sub->store();
+                // Seriously ... if sub was already cancelled what are we doing here?
+                if ($sub->status === MeprSubscription::$cancelled_str) {
+                    return true;
+                }
 
-        if (isset($_REQUEST['expire'])) {
-            $sub->limit_reached_actions();
-        }
+                $sub->status = MeprSubscription::$cancelled_str;
+                $sub->store();
 
-        if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) {
-            MeprUtils::send_cancelled_sub_notices($sub);
-        }
+                if (isset($_REQUEST['expire'])) {
+                    $sub->limit_reached_actions();
+                }
 
-        return true;
+                if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) {
+                    MeprUtils::send_cancelled_sub_notices($sub);
+                }
+
+                return true;
+            },
+            MeprGatewayActionService::WEBHOOK_LOCK_WAIT
+        );
     }
 
     /**
@@ -1576,6 +1601,8 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
      */
     protected function send_aim_request($method, $args, $http_method = 'post')
     {
+        $this->before_gateway_request();
+
         $args = array_merge([
             'x_login'          => $this->settings->login_name,
             'x_tran_key'       => $this->settings->transaction_key,
@@ -1602,7 +1629,11 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
 
         $remote = MeprHooks::apply_filters('mepr_authorize_send_aim_request', $remote);
 
-        $this->email_status("Sending AIM request to Authorize.net: \n" . MeprUtils::object_to_string($args, true) . "\n", $this->settings->debug);
+        $this->email_status(
+            "Sending AIM request to Authorize.net: \n" .
+                MeprUtils::object_to_string(MeprGatewayLogRedactor::redact($args), true) . "\n",
+            $this->settings->debug
+        );
 
         $response = wp_remote_post($this->settings->aimUrl, $remote);
 
@@ -1697,6 +1728,8 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
      */
     protected function send_arb_request($method, $args, $http_method = 'post')
     {
+        $this->before_gateway_request();
+
         // This method automatically puts the authentication credentials in place.
         $args = array_merge(
             [
@@ -1742,7 +1775,8 @@ class MeprAuthorizeGateway extends MeprBaseRealGateway
             $this->email_status(
                 "Got this from AuthorizeNet when sending an arb request \n" .
                            MeprUtils::object_to_string($answers, true) .
-                           "\nSent with this XML:\n{$content}\n",
+                           "\nSent with these arguments:\n" .
+                           MeprUtils::object_to_string(MeprGatewayLogRedactor::redact($args), true) . "\n",
                 $this->settings->debug
             );
 

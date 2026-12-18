@@ -52,9 +52,8 @@ class MeprMembershipMcpCtrl extends MeprFeatureAddonCtrl
     public const UNAVAILABLE_TTL = 120;
 
     /**
-     * The one brand this page ships in, by its plugin name (MEPR_PLUGIN_NAME after the build). MemberPress Lite may
-     * not install a plugin without a click (WordPress.org rules), and Membership MCP boots only on MemberPress.
-     * core-cli does not strip this controller from the Lite build, so the page checks at runtime.
+     * The one brand this page ships in, by its plugin name (MEPR_PLUGIN_NAME after the build), since Membership
+     * MCP boots only on MemberPress.
      *
      * @var string
      */

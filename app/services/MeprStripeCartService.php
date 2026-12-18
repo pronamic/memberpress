@@ -103,7 +103,8 @@ class MeprStripeCartService implements MeprCartPaymentHandlerInterface
             : [];
 
         // Charge-time address on the WP user so update_customer sends the checkout
-        // jurisdiction, not a stale profile. Display/pricing never writes this.
+        // jurisdiction, not a stale profile. Order creation saves it too, but a reused
+        // order skips that step.
         if ($user_id > 0 && $billing !== []) {
             MeprCartCheckoutService::sync_billing_to_user_meta($user_id, $billing, true);
         }
@@ -297,6 +298,11 @@ class MeprStripeCartService implements MeprCartPaymentHandlerInterface
     /**
      * Build the deferred payment-step mount config — no order or intent is created here.
      *
+     * Besides the Elements options, it tells the checkout script where the buyer's address
+     * comes from (`address_source`), and carries a logged-in buyer's email and name (`buyer`),
+     * since the account step that holds them renders only for guests, plus their saved
+     * address when a cart without a billing step uses it.
+     *
      * @param  integer         $user_id   The buyer's user ID (0 for guests).
      * @param  MeprCartSession $session   The active cart session.
      * @param  array           $totals    Calculated totals from calculate_totals().
@@ -315,12 +321,75 @@ class MeprStripeCartService implements MeprCartPaymentHandlerInterface
         // $0 first payment that still renews → SetupIntent at Pay Now (Stripe rejects a $0 PaymentIntent).
         $is_setup = (float) $totals['grand_total'] <= 0.0;
         $renewals = MeprCartCheckoutService::cart_renewal_amounts($totals, $coupon, $active_currency);
+        $items    = MeprCartSessionService::get_items($session);
+        $buyer    = $this->get_buyer_details($user_id);
+
+        if ($user_id > 0 && !MeprCheckoutStepsHelper::needs_billing_step($items)) {
+            // As at signup, a logged-in buyer without a billing step pays with their saved address, which the
+            // script confirms when it is complete.
+            $user   = new MeprUser($user_id);
+            $source = MeprStripeAddressSource::for_saved_address($user);
+
+            if ($source->address() === MeprStripeAddressSource::REQUIRED) {
+                $buyer['address'] = $this->get_saved_address($user);
+            }
+        } else {
+            $source = MeprStripeAddressSource::for_cart($items);
+        }
 
         return [
             'setup_intent'     => $is_setup,
             'elements_options' => $this->build_elements_options($totals, $save_card, $active_currency, $is_setup, $renewals),
             'total'            => $is_setup ? 0.0 : (float) $totals['grand_total'],
             'saved_methods'    => $this->get_saved_methods($user_id, $active_currency),
+            'address_source'   => $source->address(),
+            'buyer'            => $buyer,
+        ];
+    }
+
+    /**
+     * A member's saved address, by Stripe address key.
+     *
+     * @param  MeprUser $user The member.
+     * @return array<string, string>
+     */
+    private function get_saved_address(MeprUser $user): array
+    {
+        $address = [];
+
+        foreach (
+            [
+                'line1'       => 'mepr-address-one',
+                'line2'       => 'mepr-address-two',
+                'city'        => 'mepr-address-city',
+                'state'       => 'mepr-address-state',
+                'postal_code' => 'mepr-address-zip',
+                'country'     => 'mepr-address-country',
+            ] as $key => $meta_key
+        ) {
+            $address[$key] = (string) get_user_meta($user->ID, $meta_key, true);
+        }
+
+        return $address;
+    }
+
+    /**
+     * The email and name of a logged-in buyer, for the Payment Element's billing details.
+     *
+     * @param  integer $user_id The buyer's user ID (0 for guests).
+     * @return array{email: string, name: string}|null Null for a guest.
+     */
+    private function get_buyer_details(int $user_id): ?array
+    {
+        if ($user_id <= 0) {
+            return null;
+        }
+
+        $user = new MeprUser($user_id);
+
+        return [
+            'email' => (string) $user->user_email,
+            'name'  => $user->full_name(),
         ];
     }
 

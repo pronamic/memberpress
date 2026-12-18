@@ -7,6 +7,11 @@ if (!defined('ABSPATH')) {
 class MeprPayPalProGateway extends MeprBasePayPalGateway
 {
     /**
+     * The NVP error code for a payment held for Fraud Management Filters review.
+     */
+    private const FMF_PENDING_REVIEW_CODE = '11610';
+
+    /**
      * The string identifier for PayPal token in user meta and subscription meta
      *
      * @var string
@@ -397,11 +402,15 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
         // $this->email_status("DoDirectPayment Request:\n".MeprUtils::object_to_string($args,true)."\n", $this->settings->debug);
         $res = $this->send_nvp_request('DoDirectPayment', $args);
         // $this->email_status("DoDirectPayment Response:\n".MeprUtils::object_to_string($res,true)."\n", $this->settings->debug);
-        if (!isset($res['ACK']) || strtoupper($res['ACK']) !== 'SUCCESS') {
+        // A payment held for Fraud Management Filters review is not completed yet, so it fails here as before,
+        // reporting the hold rather than any other warning in the response.
+        $hold_slot = $this->nvp_payment_hold_slot($res);
+
+        if (!$this->is_nvp_success($res) || $hold_slot !== null) {
             throw new MeprGatewayException(sprintf(
                 // Translators: %s: error message.
                 esc_html__('The payment was unsuccessful. %s', 'memberpress'),
-                esc_html($this->error_str($res))
+                esc_html($this->error_str($res, $hold_slot ?? 0))
             ));
         }
 
@@ -430,7 +439,7 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             return false;
         }
 
-        if (strtolower($res['ACK']) === 'success') {
+        if ($this->is_nvp_success($res) && $this->nvp_payment_hold_slot($res) === null) {
             $txn->trans_num = $res['TRANSACTIONID'];
             $txn->txn_type  = MeprTransaction::$payment_str;
             $txn->status    = MeprTransaction::$complete_str;
@@ -491,7 +500,7 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
 
         $this->email_status("RefundTransaction Response:\n" . MeprUtils::object_to_string($res, true) . "\n", $this->settings->debug);
 
-        if (!isset($res['ACK']) || strtoupper($res['ACK']) !== 'SUCCESS') {
+        if (!$this->is_nvp_success($res)) {
             throw new MeprGatewayException(sprintf(
                 // Translators: %s: error message.
                 esc_html__('The refund was unsuccessful. %s', 'memberpress'),
@@ -514,23 +523,34 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
         $obj = MeprTransaction::get_one_by_trans_num(sanitize_text_field(wp_unslash($_POST['parent_txn_id'] ?? '')));
 
         if (!is_null($obj) && (int)$obj->id > 0) {
-            $txn = new MeprTransaction($obj->id);
+            /*
+             * Wait briefly for the lock so the common case records now, and check the status again
+             * inside it so a racing request records the refund once. A lock still held after the
+             * wait answers 503, and PayPal sends the IPN again.
+             */
+            return MeprGatewayActionService::synchronized(
+                MeprGatewayActionService::refund_locks(new MeprTransaction($obj->id)),
+                function () use ($obj) {
+                    $txn = new MeprTransaction($obj->id);
 
-            // Seriously ... if txn was already refunded what are we doing here?
-            if ($txn->status === MeprTransaction::$refunded_str) {
-                return $txn;
-            }
+                    // Seriously ... if txn was already refunded what are we doing here?
+                    if ($txn->status === MeprTransaction::$refunded_str) {
+                        return $txn;
+                    }
 
-            $txn->status      = MeprTransaction::$refunded_str;
-            $txn->refunded_at = MeprUtils::db_now();
+                    $txn->status      = MeprTransaction::$refunded_str;
+                    $txn->refunded_at = MeprUtils::db_now();
 
-            $this->email_status("Processing Refund: \n" . MeprUtils::object_to_string($_POST) . "\n Affected Transaction: \n" . MeprUtils::object_to_string($txn), $this->settings->debug);
+                    $this->email_status("Processing Refund: \n" . MeprUtils::object_to_string($_POST) . "\n Affected Transaction: \n" . MeprUtils::object_to_string($txn), $this->settings->debug);
 
-            $txn->store();
+                    $txn->store();
 
-            MeprUtils::send_refunded_txn_notices($txn);
+                    MeprUtils::send_refunded_txn_notices($txn);
 
-            return $txn;
+                    return $txn;
+                },
+                MeprGatewayActionService::WEBHOOK_LOCK_WAIT
+            );
         }
 
         return false;
@@ -629,7 +649,12 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             $usr->set_address($_REQUEST);
         }
 
-        $this->email_status("Paypal Create Subscription \$args:\n" . MeprUtils::object_to_string($args, true) . "\n", $this->settings->debug);
+        $logged = MeprGatewayLogRedactor::redact($args);
+
+        $this->email_status(
+            "Paypal Create Subscription \$args:\n" . MeprUtils::object_to_string($logged, true) . "\n",
+            $this->settings->debug
+        );
 
         $res = $this->send_nvp_request('CreateRecurringPaymentsProfile', $args);
 
@@ -752,14 +777,16 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             'CVV2'           => sanitize_text_field(wp_unslash($_REQUEST['update_cvv_code'] ?? '')),
         ], $sub);
 
+        $logged = MeprGatewayLogRedactor::redact($args);
+
         $this->email_status(
-            "PayPal Update Subscription request: \n" . MeprUtils::object_to_string($args, true) . "\n",
+            "PayPal Update Subscription request: \n" . MeprUtils::object_to_string($logged, true) . "\n",
             $this->settings->debug
         );
 
         $res = $this->send_nvp_request('UpdateRecurringPaymentsProfile', $args);
 
-        if (!isset($res['ACK']) || strtoupper($res['ACK']) !== 'SUCCESS') {
+        if (!$this->is_nvp_success($res)) {
             throw new MeprGatewayException(sprintf(
                 // Translators: %s: error message.
                 esc_html__('Updating the Credit Card was unsuccessful. %s', 'memberpress'),
@@ -831,20 +858,33 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             return false;
         }
 
-        // A suspend must never override a terminal status: a cancelled subscription
-        // stays cancelled. PayPal emits both a suspend and a cancel IPN for the same
-        // max-failed-payment event, so an out-of-order suspend must not resurrect it.
-        // Bail too if it is already suspended (nothing to do).
-        if ($sub->status === MeprSubscription::$suspended_str || $sub->status === MeprSubscription::$cancelled_str) {
-            return $sub;
-        }
+        /*
+         * Wait briefly for the lock so the common case records now, and check the status again
+         * inside it so a racing request records the suspension once. A lock still held after the
+         * wait answers 503, and PayPal sends the IPN again.
+         */
+        return MeprGatewayActionService::synchronized(
+            MeprGatewayActionService::subscription_locks((int) $sub->id),
+            function () use ($sub) {
+                $sub = new MeprSubscription($sub->id);
 
-        $sub->status = MeprSubscription::$suspended_str;
-        $sub->store();
+                // A suspend must never override a terminal status: a cancelled subscription
+                // stays cancelled. PayPal emits both a suspend and a cancel IPN for the same
+                // max-failed-payment event, so an out-of-order suspend must not resurrect it.
+                // Bail too if it is already suspended (nothing to do).
+                if ($sub->status === MeprSubscription::$suspended_str || $sub->status === MeprSubscription::$cancelled_str) {
+                    return $sub;
+                }
 
-        MeprUtils::send_suspended_sub_notices($sub);
+                $sub->status = MeprSubscription::$suspended_str;
+                $sub->store();
 
-        return $sub;
+                MeprUtils::send_suspended_sub_notices($sub);
+
+                return $sub;
+            },
+            MeprGatewayActionService::WEBHOOK_LOCK_WAIT
+        );
     }
 
     /**
@@ -941,23 +981,36 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             return false;
         }
 
-        // Seriously ... if sub was already cancelled what are we doing here?
-        if ($sub->status === MeprSubscription::$cancelled_str) {
-            return $sub;
-        }
+        /*
+         * Wait briefly for the lock so the common case records now, and check the status again
+         * inside it so a racing request records the cancellation once. A lock still held after the
+         * wait answers 503, and PayPal sends the IPN again.
+         */
+        return MeprGatewayActionService::synchronized(
+            MeprGatewayActionService::subscription_locks((int) $sub->id),
+            function () use ($sub) {
+                $sub = new MeprSubscription($sub->id);
 
-        $sub->status = MeprSubscription::$cancelled_str;
-        $sub->store();
+                // Seriously ... if sub was already cancelled what are we doing here?
+                if ($sub->status === MeprSubscription::$cancelled_str) {
+                    return $sub;
+                }
 
-        if (isset($_REQUEST['expire'])) {
-            $sub->limit_reached_actions();
-        }
+                $sub->status = MeprSubscription::$cancelled_str;
+                $sub->store();
 
-        if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) {
-            MeprUtils::send_cancelled_sub_notices($sub);
-        }
+                if (isset($_REQUEST['expire'])) {
+                    $sub->limit_reached_actions();
+                }
 
-        return $sub;
+                if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) {
+                    MeprUtils::send_cancelled_sub_notices($sub);
+                }
+
+                return $sub;
+            },
+            MeprGatewayActionService::WEBHOOK_LOCK_WAIT
+        );
     }
 
     /**
@@ -1422,10 +1475,13 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
      *
      * @return array|boolean The response from PayPal or true if not blocking.
      *
-     * @throws MeprHttpException If there is an HTTP error or PayPal returns an error.
+     * @throws MeprHttpException    If there is an HTTP error.
+     * @throws MeprGatewayException If PayPal answers with an error.
      */
     private function send_nvp_request($method_name, $args, $method = 'post', $blocking = true)
     {
+        $this->before_gateway_request();
+
         $mepr_options = MeprOptions::fetch();
         $args         = array_merge(
             [
@@ -1451,7 +1507,13 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
             'httpversion' => '1.1', // PayPal is now requiring this.
         ]);
 
-        $this->email_status("Sending Paypal Request to {$this->settings->api_url}\n" . MeprUtils::object_to_string($arg_array, true) . "\n" . json_encode($arg_array), $this->settings->debug);
+        $logged = MeprGatewayLogRedactor::redact($arg_array);
+
+        $this->email_status(
+            "Sending Paypal Request to {$this->settings->api_url}\n" .
+                MeprUtils::object_to_string($logged, true) . "\n" . wp_json_encode($logged),
+            $this->settings->debug
+        );
 
         $resp = wp_remote_post($this->settings->api_url, $arg_array);
 
@@ -1472,8 +1534,8 @@ class MeprPayPalProGateway extends MeprBasePayPalGateway
         } else {
             $resp_args = wp_parse_args($resp['body']);
 
-            if (isset($resp_args['ACK']) && strtolower($resp_args['ACK']) !== 'success') {
-                throw new MeprHttpException(esc_html($resp_args['L_LONGMESSAGE0']));
+            if (isset($resp_args['ACK']) && !$this->is_nvp_success($resp_args)) {
+                throw new MeprGatewayException(esc_html($resp_args['L_LONGMESSAGE0'] ?? ''));
             }
 
             return $resp_args;
@@ -1694,7 +1756,7 @@ The MemberPress Team
             $this->settings->debug
         );
 
-        if (strtolower($res['ACK']) !== 'success') {
+        if (!$this->is_nvp_success($res)) {
             throw new MeprGatewayException(sprintf(
                 // Translators: %s: error message.
                 esc_html__('There was a problem cancelling. %s', 'memberpress'),
@@ -1706,19 +1768,46 @@ The MemberPress Team
     }
 
     /**
-     * Get the error string from a PayPal response.
+     * The error slot that reports a payment held for Fraud Management Filters review.
+     *
+     * DoDirectPayment returns no payment status field, so a held payment is only visible as
+     * ACK=SuccessWithWarning with error 11610 in one of the L_ERRORCODEn slots. PayPal may
+     * still deny the payment, so it must not be recorded as complete.
      *
      * @param array $res The PayPal response.
      *
+     * @return integer|null The slot number n of the L_ERRORCODEn holding 11610, or null when the payment is not held.
+     */
+    private function nvp_payment_hold_slot($res): ?int
+    {
+        if (!is_array($res)) {
+            return null;
+        }
+
+        foreach ($res as $key => $value) {
+            if (preg_match('/^L_ERRORCODE(\d+)$/', (string) $key, $matches) && (string) $value === self::FMF_PENDING_REVIEW_CODE) {
+                return (int) $matches[1];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Get the error string from a PayPal response.
+     *
+     * @param array   $res  The PayPal response.
+     * @param integer $slot The error slot n to read the L_*n fields from.
+     *
      * @return string The error string.
      */
-    private function error_str($res)
+    private function error_str($res, int $slot = 0)
     {
-        $error_str  = isset($res['L_SEVERITYCODE0']) ? $res['L_SEVERITYCODE0'] : '';
+        $error_str  = isset($res["L_SEVERITYCODE{$slot}"]) ? $res["L_SEVERITYCODE{$slot}"] : '';
         $error_str .= ' ';
-        $error_str .= isset($res['L_ERRORCODE0']) ? $res['L_ERRORCODE0'] : '';
+        $error_str .= isset($res["L_ERRORCODE{$slot}"]) ? $res["L_ERRORCODE{$slot}"] : '';
         $error_str .= ' ';
-        $error_str .= isset($res['L_SHORTMESSAGE0']) ? $res['L_SHORTMESSAGE0'] : '';
+        $error_str .= isset($res["L_SHORTMESSAGE{$slot}"]) ? $res["L_SHORTMESSAGE{$slot}"] : '';
 
         return $error_str;
     }

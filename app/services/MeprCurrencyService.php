@@ -474,6 +474,68 @@ class MeprCurrencyService
     }
 
     /**
+     * Converts an amount between two currencies, where '' means the primary currency.
+     *
+     * Returns the amount unchanged, same type, when there is nothing to convert; otherwise a float.
+     *
+     * @param  float|string $amount The amount.
+     * @param  string       $from   Source currency code ('' = primary).
+     * @param  string       $to     Target currency code ('' = primary).
+     * @return float|string
+     */
+    public static function convert_amount($amount, string $from, string $to)
+    {
+        $primary = self::get_primary_currency();
+        $from    = strtoupper($from ?: $primary);
+        $to      = strtoupper($to ?: $primary);
+
+        if ((float) $amount <= 0 || $from === $to) {
+            return $amount;
+        }
+
+        return MeprExchangeRateService::convert((float) $amount, $from, $to);
+    }
+
+    /**
+     * Converts a stored amount into the display currency, the one MeprProduct::adjusted_price() prices in.
+     *
+     * With the cart off, returns the amount unchanged: legacy flows stay as they are.
+     *
+     * @param  float|string $amount The amount, in its row's currency.
+     * @param  string       $from   The row's currency code ('' = primary, as rows from before multi-currency store it).
+     * @return float|string
+     */
+    public static function to_display_currency($amount, string $from)
+    {
+        if (!MeprOptions::cart_enabled()) {
+            return $amount;
+        }
+
+        return self::convert_amount($amount, $from, self::get_display_currency());
+    }
+
+    /**
+     * Converts the credit of a current plan into the currency of the new price it is subtracted from.
+     *
+     * The new price is in the display currency, except a trial or coupon figure, which is in the primary
+     * currency. In another display currency the credit is left as stored: converting only the credit would
+     * subtract one currency from the other.
+     *
+     * @param  float|string $amount              The credit, in its row's currency.
+     * @param  string       $from                The row's currency code ('' = primary).
+     * @param  boolean      $new_is_trial_figure Whether the new price is a trial or coupon figure.
+     * @return float|string
+     */
+    public static function credit_for_new_price($amount, string $from, bool $new_is_trial_figure)
+    {
+        if ($new_is_trial_figure && strtoupper(self::get_display_currency()) !== self::get_primary_currency()) {
+            return $amount;
+        }
+
+        return self::to_display_currency($amount, $from);
+    }
+
+    /**
      * Resolve the currency WITHOUT the session leg: mepr_currency cookie > logged-in
      * preference (_mepr_preferred_currency, set on explicit switch — GAP-MC-5) > primary.
      *

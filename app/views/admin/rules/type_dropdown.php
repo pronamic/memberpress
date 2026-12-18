@@ -17,6 +17,11 @@ $types = array_merge(
     ['' => __('- Please Select -', 'memberpress')],
     MeprRule::get_types(),
 );
+
+// A stored rule of a type nothing offers keeps its type.
+if (!isset($types[$selected])) {
+    $types[$selected] = MeprRulesHelper::type_label($selected);
+}
 ?>
 
 <select

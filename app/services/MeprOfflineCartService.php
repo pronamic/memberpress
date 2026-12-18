@@ -139,14 +139,8 @@ class MeprOfflineCartService implements MeprCartPaymentHandlerInterface
         $options = MeprOptions::fetch();
 
         if (!empty($this->gateway->settings->manually_complete)) {
-            // When always_send_welcome is set, send the welcome email at placement
-            // even though the order is still pending admin completion.
-            if (!empty($this->gateway->settings->always_send_welcome)) {
-                foreach (MeprTransaction::get_all_by_order_id($order->id) as $txn_row) {
-                    MeprUtils::send_signup_notices(new MeprTransaction((array) $txn_row), false, true);
-                }
-            }
-            // Receipt fires only when admin marks the order complete.
+            // Cart orders email the receipt (plus any product welcome) when the admin marks them complete,
+            // so always_send_welcome doesn't apply.
             // pending=1 tells the thank-you template to show "awaiting confirmation".
             return [
                 'redirect' => MeprCartPaymentService::build_thankyou_url($order, $options, ['pending' => 1]),
@@ -160,11 +154,7 @@ class MeprOfflineCartService implements MeprCartPaymentHandlerInterface
         }
         $order = $finished;
 
-        // Fire offline-payment-{status} webhook events per transaction.
-        foreach (MeprTransaction::get_all_by_order_id($order->id) as $txn_row) {
-            $this->gateway::capture_txn_status_for_events(new MeprTransaction((array) $txn_row));
-        }
-
+        // Each line's offline-payment event was recorded when completion stored it (mepr_txn_store).
         return ['redirect' => MeprCartPaymentService::build_thankyou_url($order, $options)];
     }
 

@@ -178,18 +178,52 @@ abstract class AbstractPluginConnection
     }
 
     /**
-     * Resolves the activation domain from storage.
+     * Resolves the domain the license was activated on from storage.
      *
      * IMPORTANT: Called by {@see Credentials}. Consumer code should use
      * {@see Credentials::getDomain()} to read the activation domain.
      *
      * @internal
      *
-     * @return string The activation domain.
+     * @return string The activated domain, or an empty string when none is stored.
+     */
+    public function resolveActivatedDomain(): string
+    {
+        return (string) get_option($this->pluginId . '_activated_domain', '');
+    }
+
+    /**
+     * Stores the domain the license was activated on.
+     *
+     * IMPORTANT: Called by {@see Credentials}. Consumer code should use
+     * {@see Credentials::setActivatedDomain()} to store the activation domain.
+     *
+     * @internal
+     *
+     * @param  string $domain The activated domain, or an empty string to clear it.
+     * @return boolean Whether the option was updated.
+     */
+    public function storeActivatedDomain(string $domain): bool
+    {
+        return update_option($this->pluginId . '_activated_domain', $domain);
+    }
+
+    /**
+     * Resolves the site's domain.
+     *
+     * Used for activation, and for API requests when no activated domain is stored
+     * (see {@see self::resolveActivatedDomain()}).
+     *
+     * IMPORTANT: Called by {@see Credentials}. Consumer code should use
+     * {@see Credentials::getDomain()} to read the activation domain.
+     *
+     * @internal
+     *
+     * @return string The site's domain.
      */
     public function resolveDomain(): string
     {
-        return parse_url(get_home_url(), PHP_URL_HOST);
+        return (string) parse_url(get_home_url(), PHP_URL_HOST);
     }
 
     /**

@@ -36,6 +36,11 @@ class MeprCartCheckoutService
      */
     public const COMPLETED_LINES_META = '_mepr_cart_completed_lines';
 
+    /**
+     * Transaction meta holding a coupon line's proration before the coupon, in the order's currency.
+     */
+    public const PRORATED_FULL_META = '_mepr_cart_prorated_full';
+
     // -------------------------------------------------------------------------
     // Order creation
     // -------------------------------------------------------------------------
@@ -127,6 +132,12 @@ class MeprCartCheckoutService
             ? $checkout_data['billing']
             : [];
         $order_user    = $user_id > 0 ? new MeprUser($user_id) : null;
+
+        // Use checkout billing as the source for subscription-line pricing,
+        // rather than a missing or stale address in the buyer's saved profile.
+        if ($user_id > 0 && !empty($billing)) {
+            self::sync_billing_to_user_meta((int) $user_id, $billing, true);
+        }
 
         // One basket for the whole order so freeze matches sidebar apportionment.
         if (
@@ -298,6 +309,9 @@ class MeprCartCheckoutService
                 // Units this coupon discounts on this line (#3647) — completion honors it and
                 // usage counting sums it.
                 $txn->update_meta('_mepr_coupon_units', $coupon_units);
+            }
+            if ($is_prorated_line) {
+                self::save_prorated_full($txn, $product, $order_user, $active_currency);
             }
 
             // Prices + tax freeze at order creation: pending displays and completion recompute
@@ -578,7 +592,6 @@ class MeprCartCheckoutService
         $active_currency = !empty($order->currency)
             ? strtoupper((string) $order->currency)
             : MeprCurrencyService::get_active_currency();
-        $primary_code    = strtoupper(MeprOptions::fetch()->currency_code ?: 'USD');
         // Lines that finished in an earlier attempt that threw, keyed by txn id, with their share of the totals.
         $done_lines = $order->get_meta(self::COMPLETED_LINES_META, true);
         $done_lines = is_array($done_lines) ? $done_lines : [];
@@ -635,32 +648,28 @@ class MeprCartCheckoutService
             $prorated_full       = 0.0;
 
             if ($is_prorated) {
-                // Note: maybe_prorate() computes trial_amount in the primary currency; convert to the
-                // active charge currency so a prorated upgrade isn't mischarged on multi-currency stores.
+                // Already in the order's currency: maybe_prorate() priced it at line prep, in the cart request.
                 $prorated_amount = (float) $prorated_sub->trial_amount;
-                if ($active_currency !== $primary_code && $prorated_amount > 0) {
-                    $prorated_amount = round(MeprExchangeRateService::convert($prorated_amount, $primary_code, $active_currency), 2);
-                }
                 $txn->amount = $prorated_amount;
                 // Snapshot keeps catalog unit_price (renewals / reporting). Coupon delta is the
                 // difference between full-price proration and the coupon-adjusted charge — same
                 // Model A figures calculate_totals() shows at checkout (line base + discount row).
                 $snapshot_unit_price = (float) MeprCurrencyService::get_product_price($product_id_for_price, $active_currency);
                 $prorated_full       = $prorated_amount;
-                if ($order_user instanceof MeprUser) {
-                    $full_primary = self::maybe_line_proration(
+                // Without a coupon the full proration is the charge; recomputing could price it in another currency.
+                $saved_full = (int) $txn->coupon_id > 0 ? $txn->get_meta(self::PRORATED_FULL_META, true) : '';
+                if ($saved_full !== '' && $saved_full !== false) {
+                    $prorated_full = (float) $saved_full;
+                } elseif ($order_user instanceof MeprUser && (int) $txn->coupon_id > 0) {
+                    // Orders created without the saved figure: recompute (needs the buyer logged in).
+                    $full_proration = self::maybe_line_proration(
                         new MeprProduct($product_id_for_price),
                         $order_user,
-                        null
+                        null,
+                        $active_currency
                     );
-                    if ($full_primary !== null) {
-                        $prorated_full = (float) $full_primary;
-                        if ($active_currency !== $primary_code && $prorated_full > 0) {
-                            $prorated_full = round(
-                                MeprExchangeRateService::convert($prorated_full, $primary_code, $active_currency),
-                                2
-                            );
-                        }
+                    if ($full_proration !== null) {
+                        $prorated_full = round($full_proration, 2);
                     }
                 }
                 $snapshot_discount = max(0.0, $prorated_full - $prorated_amount);
@@ -1278,14 +1287,7 @@ class MeprCartCheckoutService
         $unit_price        = self::line_unit_price($prd, $currency, $coupon);
         $sub->trial_amount = $unit_price - self::compute_line_discount($prd, $unit_price, 1, $coupon, $currency);
 
-        // Same trial tax split apply_tax() gives a catalog trial.
-        if (get_option('mepr_calculate_taxes') && !$prd->tax_exempt) {
-            $sub->set_trial_taxes();
-        } else {
-            $sub->trial_total               = $sub->trial_amount;
-            $sub->trial_tax_amount          = 0.00;
-            $sub->trial_tax_reversal_amount = 0.00;
-        }
+        $sub->set_trial_taxes();
     }
 
     /**
@@ -1646,13 +1648,18 @@ class MeprCartCheckoutService
      * Prorated first-payment amount for a group upgrade/downgrade line, or null when proration
      * does not apply. Mirrors the display-price proration in MeprProductsHelper (temp, unstored sub).
      *
-     * @param  MeprProduct     $product The line product.
-     * @param  MeprUser        $user    The purchasing user.
-     * @param  MeprCoupon|null $coupon  Applied coupon, if any.
+     * @param  MeprProduct     $product  The line product.
+     * @param  MeprUser        $user     The purchasing user.
+     * @param  MeprCoupon|null $coupon   Applied coupon, if any.
+     * @param  string          $currency Currency to return the amount in.
      * @return float|null
      */
-    private static function maybe_line_proration(MeprProduct $product, MeprUser $user, ?MeprCoupon $coupon): ?float
-    {
+    private static function maybe_line_proration(
+        MeprProduct $product,
+        MeprUser $user,
+        ?MeprCoupon $coupon,
+        string $currency
+    ): ?float {
         if ($product->is_one_time_payment()) {
             return null;
         }
@@ -1663,7 +1670,62 @@ class MeprCartCheckoutService
         $tmp_sub->load_product_vars($product, $coupon instanceof MeprCoupon ? $coupon->post_title : null, true);
         $tmp_sub->maybe_prorate();
 
-        return $tmp_sub->prorated_trial ? (float) $tmp_sub->trial_amount : null;
+        if (!$tmp_sub->prorated_trial) {
+            return null;
+        }
+
+        return self::from_display_currency((float) $tmp_sub->trial_amount, $currency);
+    }
+
+    /**
+     * Saves a prorated coupon line's proration before the coupon, or clears it without a coupon.
+     *
+     * Call in the buyer's request: completion reads it for the discount figures, and a webhook
+     * completion has no current user or cart currency to price it.
+     *
+     * @param  MeprTransaction $txn      The prorated line transaction (stored).
+     * @param  MeprProduct     $product  The line product.
+     * @param  MeprUser|null   $user     The purchasing user.
+     * @param  string          $currency The order's currency.
+     * @return void
+     */
+    public static function save_prorated_full(
+        MeprTransaction $txn,
+        MeprProduct $product,
+        ?MeprUser $user,
+        string $currency
+    ): void {
+        $full = $user instanceof MeprUser && (int) $txn->coupon_id > 0
+            ? self::maybe_line_proration($product, $user, null, $currency)
+            : null;
+
+        if ($full === null) {
+            $txn->delete_meta(self::PRORATED_FULL_META);
+            return;
+        }
+        $txn->update_meta(self::PRORATED_FULL_META, round($full, 2));
+    }
+
+    /**
+     * Converts an amount priced by MeprProduct::adjusted_price() into the given currency.
+     *
+     * MeprProduct::adjusted_price(), and so maybe_prorate(), prices in the request's display
+     * currency. On cart requests that is the buyer's; elsewhere it need not match the target.
+     *
+     * @param  float  $amount   Amount in the display currency.
+     * @param  string $currency Target currency code ('' = primary, as in the callers).
+     * @return float
+     */
+    private static function from_display_currency(float $amount, string $currency): float
+    {
+        $from = strtoupper(MeprCurrencyService::get_display_currency());
+        $to   = strtoupper($currency ?: MeprCurrencyService::get_primary_currency());
+
+        if ($amount <= 0 || $from === $to) {
+            return $amount;
+        }
+
+        return MeprExchangeRateService::convert($amount, $from, $to);
     }
 
     /**
@@ -2562,21 +2624,10 @@ class MeprCartCheckoutService
             $prorated_coupon = null;
             $is_prorated     = false;
             if ($user instanceof MeprUser && (int) $user->ID > 0) {
-                $prorated_full = self::maybe_line_proration($product, $user, null);
+                $prorated_full = self::maybe_line_proration($product, $user, null, $currency);
                 if ($prorated_full !== null) {
                     $is_prorated     = true;
-                    $prorated_coupon = self::maybe_line_proration($product, $user, $coupon);
-
-                    // Note: maybe_prorate() computes in the primary currency; convert so the preview
-                    // (and its tax base) matches the converted charge (#3598 fixed the charge side).
-                    $primary_code = strtoupper(MeprOptions::fetch()->currency_code ?: 'USD');
-                    $active_code  = strtoupper($currency ?: $primary_code);
-                    if ($active_code !== $primary_code) {
-                        $prorated_full = MeprExchangeRateService::convert($prorated_full, $primary_code, $active_code);
-                        if ($prorated_coupon !== null) {
-                            $prorated_coupon = MeprExchangeRateService::convert($prorated_coupon, $primary_code, $active_code);
-                        }
-                    }
+                    $prorated_coupon = self::maybe_line_proration($product, $user, $coupon, $currency);
 
                     $unit_price = $prorated_full;
                 }
@@ -3504,21 +3555,12 @@ class MeprCartCheckoutService
         $tmp->maybe_prorate();
 
         if ($tmp->prorated_trial) {
-            // The maybe_prorate() amounts are primary-denominated; convert for buyer-currency display.
-            $trial_amount = (float) $tmp->trial_amount;
-            $trial_total  = (float) $tmp->trial_total;
-            $trial_tax    = (float) $tmp->trial_tax_amount;
-            $recurring    = (float) $tmp->price;
-            $tax_amount   = (float) $tmp->tax_amount;
-            $total        = (float) $tmp->total;
-            if ($currency !== $primary) {
-                $trial_amount = MeprExchangeRateService::convert($trial_amount, $primary, $currency);
-                $trial_total  = MeprExchangeRateService::convert($trial_total, $primary, $currency);
-                $trial_tax    = MeprExchangeRateService::convert($trial_tax, $primary, $currency);
-                $recurring    = MeprExchangeRateService::convert($recurring, $primary, $currency);
-                $tax_amount   = MeprExchangeRateService::convert($tax_amount, $primary, $currency);
-                $total        = MeprExchangeRateService::convert($total, $primary, $currency);
-            }
+            $trial_amount = self::from_display_currency((float) $tmp->trial_amount, $currency);
+            $trial_total  = self::from_display_currency((float) $tmp->trial_total, $currency);
+            $trial_tax    = self::from_display_currency((float) $tmp->trial_tax_amount, $currency);
+            $recurring    = self::from_display_currency((float) $tmp->price, $currency);
+            $tax_amount   = self::from_display_currency((float) $tmp->tax_amount, $currency);
+            $total        = self::from_display_currency((float) $tmp->total, $currency);
 
             $tmp->trial_amount     = $trial_amount;
             $tmp->trial_total      = $trial_total;
@@ -3541,25 +3583,29 @@ class MeprCartCheckoutService
             );
         }
 
-        $mode = $coupon->get_discount_mode($product);
+        $mode     = $coupon->get_discount_mode($product);
+        $override = $mode === 'trial-override' ? self::coupon_overridden_trial_charge($product, $coupon) : null;
 
         if ($mode === 'first-payment') {
             $today             = self::first_payment_today_amount($product, $coupon, $unit, $currency, $primary);
             $tmp->trial        = true;
             $tmp->trial_amount = $today;
+            $tmp->set_trial_taxes();
             // A 100% standard discount kills trial_days in maybe_apply_trial_override;
             // first-payment still needs one billing period so the terms show "1 Month for $X then".
             if ((int) $tmp->trial_days <= 0) {
                 $tmp->trial_days = (int) $tmp->days_in_this_period(true);
             }
-        } elseif ($mode === 'trial-override') {
-            $override = self::coupon_overridden_trial_charge($product, $coupon);
-            if ($override !== null) {
-                if ($currency !== $primary) {
-                    $override = MeprExchangeRateService::convert($override, $primary, $currency);
-                }
-                $tmp->trial_amount = (float) $override;
+        } elseif ($override !== null) {
+            if ($currency !== $primary) {
+                $override = MeprExchangeRateService::convert($override, $primary, $currency);
             }
+            $tmp->trial_amount = (float) $override;
+            $tmp->set_trial_taxes();
+        } elseif ($tmp->trial && (int) $tmp->trial_days > 0) {
+            // The coupon keeps the product's own trial, which is stored in the primary currency.
+            $tmp->trial_amount = MeprCurrencyService::get_product_trial_amount((int) $product->ID, $currency);
+            $tmp->set_trial_taxes();
         }
 
         // Buyer-currency coupon math may replace list amounts; recompute tax so the byline
@@ -3734,6 +3780,18 @@ class MeprCartCheckoutService
     }
 
     /**
+     * Whether a cart line settles without a Stripe refund request.
+     *
+     * @param  MeprTransaction $txn The payment line.
+     * @return boolean
+     */
+    public static function refund_skips_gateway(MeprTransaction $txn): bool
+    {
+        return (bool) MeprHooks::apply_filters('mepr_cart_refund_skip_gateway', false)
+            || self::trans_num_skips_stripe_refund((string) $txn->trans_num);
+    }
+
+    /**
      * The PaymentIntent that charged a cart line: its own, else the checkout one; '' with no Stripe money.
      *
      * @param  string $trans_num   The line's transaction number.
@@ -3868,16 +3926,15 @@ class MeprCartCheckoutService
             }
         }
 
-        $skip_gateway = (bool) MeprHooks::apply_filters('mepr_cart_refund_skip_gateway', false);
+        $skip_gateway = isset($line_txn)
+            ? self::refund_skips_gateway($line_txn)
+            : (bool) MeprHooks::apply_filters('mepr_cart_refund_skip_gateway', false);
 
         $pi_id = (string) $order->get_meta('_mepr_cart_payment_intent_id', true);
         if (!$skip_gateway && $transaction_id !== null && isset($line_txn)) {
             $line_pi = self::payment_intent_id_from_trans_num((string) $line_txn->trans_num);
             if ($line_pi !== '') {
                 $pi_id = $line_pi;
-            } elseif (self::trans_num_skips_stripe_refund((string) $line_txn->trans_num)) {
-                // Rows with no Stripe money (legacy ci_/sub_, free_ trials) settle locally only.
-                $skip_gateway = true;
             }
         }
 
@@ -3940,17 +3997,30 @@ class MeprCartCheckoutService
                 }
 
                 $refund_args = ['payment_intent' => $pi_id];
+                $marker_key  = MeprGatewayActionService::idempotency_key();
+                if (null !== $marker_key) {
+                    $refund_args['metadata'] = ['mepr_marker' => $marker_key];
+                }
                 if ($amount !== null) {
                     // Zero-decimal currencies (JPY, …) must not be multiplied by 100.
                     $refund_args['amount'] = (int) $gateway->to_zero_decimal_amount($amount, $order->currency);
                 }
 
                 try {
-                    $gateway->send_stripe_request('refunds', $refund_args);
+                    $gateway->send_stripe_request(
+                        'refunds',
+                        $refund_args,
+                        'post',
+                        'https://api.stripe.com/v1/',
+                        true,
+                        MeprGatewayActionService::idempotency_key() ?? false
+                    );
+                    MeprGatewayActionService::note_write_sent();
                 } catch (\Exception $e) {
                     return [
-                        'success' => false,
-                        'error'   => $e->getMessage(),
+                        'success'   => false,
+                        'error'     => $e->getMessage(),
+                        'exception' => $e,
                     ];
                 }
             }
@@ -3979,7 +4049,12 @@ class MeprCartCheckoutService
                 $refund_mode   = 'partial';
                 $is_partial    = true;
                 $refund_amount = $amount;
-                $line_txn->update_meta('_mepr_amount_refunded', MeprCurrencyService::round_amount($prev_refunded + $amount, (string) $order->currency));
+                if (false === $line_txn->update_meta('_mepr_amount_refunded', MeprCurrencyService::round_amount($prev_refunded + $amount, (string) $order->currency))) {
+                    return [
+                        'success' => false,
+                        'error'   => __('The refund was sent, but the line could not be updated.', 'memberpress'),
+                    ];
+                }
                 if (!empty($reason)) {
                     $line_txn->update_meta('_mepr_refund_reason', $reason);
                 }

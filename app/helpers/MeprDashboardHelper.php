@@ -95,7 +95,7 @@ class MeprDashboardHelper
      *
      * @param float   $amount      The subscription amount.
      * @param integer $period      The billing period (e.g., 1, 3, 6, 12).
-     * @param string  $period_type The period type (weeks, months, years, lifetime).
+     * @param string  $period_type The period type (days, weeks, months, years, lifetime).
      *
      * @return float The monthly equivalent amount.
      */
@@ -109,6 +109,9 @@ class MeprDashboardHelper
         }
 
         switch ($period_type) {
+            case 'days':
+                // Subscriptions imported from other plugins can bill every N days (365 / 12 days per month).
+                return ($amount / $period) * (365 / 12);
             case 'weeks':
                 // Convert weeks to monthly (approximately 4.33 weeks per month).
                 return ($amount / $period) * 4.33;
@@ -162,8 +165,8 @@ class MeprDashboardHelper
      * Churn is calculated as:
      * (Members who lost access during period / Active members at start of period) * 100
      *
-     * A user is counted as churned when their transaction(s) expired during the period
-     * AND they have no other active transactions remaining.
+     * A user is counted as churned when their membership transaction(s) expired during the period
+     * AND they have no other active membership transactions remaining.
      *
      * @return float|null The churn rate percentage, or null if insufficient data.
      */
@@ -182,24 +185,27 @@ class MeprDashboardHelper
         $start_date = gmdate('Y-m-d H:i:s', strtotime('-30 days'));
         $now        = MeprUtils::db_now();
 
-        // Count unique users whose transactions expired during the period
-        // AND who have no other active transactions remaining.
+        // Count unique users whose membership transactions expired during the period
+        // AND who have no other active membership transactions remaining.
         // This covers both one-time and recurring membership transactions.
-        $total_churned = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
-            $wpdb->prepare(
-                'SELECT COUNT(DISTINCT t.user_id)
+        $sql = 'SELECT COUNT(DISTINCT t.user_id)
                 FROM %i AS t
                 WHERE t.status IN (%s, %s)
                 AND t.expires_at >= %s
                 AND t.expires_at < %s
-                AND t.expires_at <> %s
+                AND t.expires_at <> %s' . MeprReports::membership_txn_sql('t') . '
                 AND NOT EXISTS (
                     SELECT 1
                     FROM %i AS t2
                     WHERE t2.user_id = t.user_id
                     AND t2.status IN (%s, %s)
-                    AND (t2.expires_at >= %s OR t2.expires_at IS NULL OR t2.expires_at = %s)
-                )',
+                    AND (t2.expires_at >= %s OR t2.expires_at IS NULL OR t2.expires_at = %s)' .
+                    MeprReports::membership_txn_sql('t2') . '
+                )';
+
+        $total_churned = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+            $wpdb->prepare(
+                $sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- membership_txn_sql() returns prepared SQL.
                 $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
@@ -388,21 +394,23 @@ class MeprDashboardHelper
             $end_date   = gmdate('Y-m-d H:i:s', strtotime('-30 days'));
         }
 
-        // Count new members (first completed transaction in period).
-        $new_members = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
-            $wpdb->prepare(
-                'SELECT COUNT(DISTINCT t.user_id)
+        // Count new members (first completed membership transaction in period).
+        $sql = 'SELECT COUNT(DISTINCT t.user_id)
                 FROM %i AS t
                 WHERE t.status IN (%s, %s)
                 AND t.created_at >= %s
-                AND t.created_at < %s
+                AND t.created_at < %s' . MeprReports::membership_txn_sql('t') . '
                 AND NOT EXISTS (
                     SELECT 1
                     FROM %i AS t2
                     WHERE t2.user_id = t.user_id
                     AND t2.status IN (%s, %s)
-                    AND t2.created_at < %s
-                )',
+                    AND t2.created_at < %s' . MeprReports::membership_txn_sql('t2') . '
+                )';
+
+        $new_members = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+            $wpdb->prepare(
+                $sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- membership_txn_sql() returns prepared SQL.
                 $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
@@ -415,23 +423,26 @@ class MeprDashboardHelper
             )
         );
 
-        // Count churned members during the period (users whose transactions expired
-        // and who have no other active transactions remaining).
-        $total_churned = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
-            $wpdb->prepare(
-                'SELECT COUNT(DISTINCT t.user_id)
+        // Count churned members during the period (users whose membership transactions expired
+        // and who have no other active membership transactions remaining).
+        $sql = 'SELECT COUNT(DISTINCT t.user_id)
                 FROM %i AS t
                 WHERE t.status IN (%s, %s)
                 AND t.expires_at >= %s
                 AND t.expires_at < %s
-                AND t.expires_at <> %s
+                AND t.expires_at <> %s' . MeprReports::membership_txn_sql('t') . '
                 AND NOT EXISTS (
                     SELECT 1
                     FROM %i AS t2
                     WHERE t2.user_id = t.user_id
                     AND t2.status IN (%s, %s)
-                    AND (t2.expires_at >= %s OR t2.expires_at IS NULL OR t2.expires_at = %s)
-                )',
+                    AND (t2.expires_at >= %s OR t2.expires_at IS NULL OR t2.expires_at = %s)' .
+                    MeprReports::membership_txn_sql('t2') . '
+                )';
+
+        $total_churned = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+            $wpdb->prepare(
+                $sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- membership_txn_sql() returns prepared SQL.
                 $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
@@ -472,23 +483,26 @@ class MeprDashboardHelper
             $end_date   = gmdate('Y-m-d H:i:s', strtotime('-30 days'));
         }
 
-        // Count unique users whose transactions expired during the period
-        // AND who have no other active transactions remaining.
-        $total_churned = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
-            $wpdb->prepare(
-                'SELECT COUNT(DISTINCT t.user_id)
+        // Count unique users whose membership transactions expired during the period
+        // AND who have no other active membership transactions remaining.
+        $sql = 'SELECT COUNT(DISTINCT t.user_id)
                 FROM %i AS t
                 WHERE t.status IN (%s, %s)
                 AND t.expires_at >= %s
                 AND t.expires_at < %s
-                AND t.expires_at <> %s
+                AND t.expires_at <> %s' . MeprReports::membership_txn_sql('t') . '
                 AND NOT EXISTS (
                     SELECT 1
                     FROM %i AS t2
                     WHERE t2.user_id = t.user_id
                     AND t2.status IN (%s, %s)
-                    AND (t2.expires_at >= %s OR t2.expires_at IS NULL OR t2.expires_at = %s)
-                )',
+                    AND (t2.expires_at >= %s OR t2.expires_at IS NULL OR t2.expires_at = %s)' .
+                    MeprReports::membership_txn_sql('t2') . '
+                )';
+
+        $total_churned = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+            $wpdb->prepare(
+                $sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- membership_txn_sql() returns prepared SQL.
                 $mepr_db->transactions,
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str,
@@ -585,7 +599,7 @@ class MeprDashboardHelper
      * Get total member count (all time, including inactive).
      *
      * Uses MeprReports::get_total_members_count() which counts users
-     * who have at least one transaction (supporting both recurring
+     * who have at least one membership transaction (supporting both recurring
      * and one-time memberships).
      *
      * @return integer The total member count.

@@ -5,30 +5,16 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * WP-CLI commands for the files uploaded through file custom fields.
+ * Manages the files uploaded through file custom fields.
  */
-class MeprUserFilesCliCtrl extends MeprBaseCtrl
+class MeprCliUserFilesCommand extends MeprCliCommand
 {
     /**
      * File names that are never treated as uploads.
      *
      * @var array
      */
-    const IGNORED_FILES = ['index.php', 'index.html', 'index.htm', '.htaccess', 'web.config'];
-
-    /**
-     * Registers the WP-CLI commands.
-     *
-     * @return void
-     */
-    public function load_hooks()
-    {
-        if (!defined('WP_CLI') || !WP_CLI) {
-            return;
-        }
-
-        WP_CLI::add_command('memberpress user-files cleanup', [$this, 'cleanup']);
-    }
+    public const IGNORED_FILES = ['index.php', 'index.html', 'index.htm', '.htaccess', 'web.config'];
 
     /**
      * Finds files in the user files directory that no user meta points at.
@@ -59,29 +45,31 @@ class MeprUserFilesCliCtrl extends MeprBaseCtrl
      */
     public function cleanup($args, $assoc_args)
     {
-        $delete  = !empty($assoc_args['delete']);
+        $delete  = $this->bool_flag($assoc_args, 'delete');
         $min_age = 1;
         $dir     = MeprUsersHelper::get_user_files_dir();
 
         if (isset($assoc_args['min-age'])) {
             if (!is_numeric($assoc_args['min-age']) || (float) $assoc_args['min-age'] < 0) {
-                // Left to cast, a typo would silently become 0 and disable the guard that
-                // keeps an upload still in flight from being swept.
-                WP_CLI::error(sprintf('--min-age must be a number of hours, got "%s".', $assoc_args['min-age']));
+                /*
+                 * Left to cast, a typo would silently become 0 and disable the guard that
+                 * keeps an upload still in flight from being swept.
+                 */
+                $this->error(sprintf('--min-age must be a number of hours, got "%s".', $assoc_args['min-age']));
             }
 
             $min_age = (float) $assoc_args['min-age'];
         }
 
         if (!is_dir($dir)) {
-            WP_CLI::success(sprintf('Nothing to do, %s does not exist.', $dir));
+            $this->success(sprintf('Nothing to do, %s does not exist.', $dir));
             return;
         }
 
         $found = $this->find_orphans($min_age);
 
         if ($found['checked'] === 0) {
-            WP_CLI::success(sprintf('Nothing to do, %s holds no uploads.', $dir));
+            $this->success(sprintf('Nothing to do, %s holds no uploads.', $dir));
             return;
         }
 
@@ -92,7 +80,7 @@ class MeprUserFilesCliCtrl extends MeprBaseCtrl
             $bytes += (int) filesize($file);
         }
 
-        WP_CLI::log(sprintf(
+        $this->log(sprintf(
             '%d file(s) in %s, %d referenced by user meta.',
             $found['checked'],
             $dir,
@@ -100,7 +88,7 @@ class MeprUserFilesCliCtrl extends MeprBaseCtrl
         ));
 
         if ($found['too_recent'] > 0) {
-            WP_CLI::log(sprintf(
+            $this->log(sprintf(
                 '%d unreferenced file(s) skipped as newer than %s hour(s).',
                 $found['too_recent'],
                 $min_age
@@ -108,18 +96,18 @@ class MeprUserFilesCliCtrl extends MeprBaseCtrl
         }
 
         if (empty($orphans)) {
-            WP_CLI::success('No orphaned files found.');
+            $this->success('No orphaned files found.');
             return;
         }
 
-        WP_CLI::log(sprintf('Found %d orphaned file(s), %s in total:', count($orphans), size_format($bytes)));
+        $this->log(sprintf('Found %d orphaned file(s), %s in total:', count($orphans), size_format($bytes)));
 
         foreach ($orphans as $file) {
-            WP_CLI::log(sprintf(' - %s (%s)', wp_basename($file), size_format((int) filesize($file))));
+            $this->log(sprintf(' - %s (%s)', wp_basename($file), size_format((int) filesize($file))));
         }
 
         if (!$delete) {
-            WP_CLI::success('Nothing was deleted. Back the directory up, then re-run with --delete.');
+            $this->success('Nothing was deleted. Back the directory up, then re-run with --delete.');
             return;
         }
 
@@ -129,8 +117,10 @@ class MeprUserFilesCliCtrl extends MeprBaseCtrl
         foreach ($orphans as $file) {
             $url = MeprUsersHelper::get_user_files_url() . '/' . wp_basename($file);
 
-            // The same switch that governs deletion everywhere else, so a site that filters
-            // it to retain files is not overruled here.
+            /*
+             * The same switch that governs deletion everywhere else, so a site that filters
+             * it to retain files is not overruled here.
+             */
             if (!MeprHooks::apply_filters('mepr_delete_user_file', true, $url, 0, '')) {
                 ++$kept;
                 continue;
@@ -139,7 +129,7 @@ class MeprUserFilesCliCtrl extends MeprBaseCtrl
             wp_delete_file($file);
 
             if (file_exists($file)) {
-                WP_CLI::warning(sprintf('Could not delete %s.', $file));
+                $this->warn(sprintf('Could not delete %s.', $file));
                 continue;
             }
 
@@ -149,10 +139,10 @@ class MeprUserFilesCliCtrl extends MeprBaseCtrl
         MeprUsersHelper::forget_user_file_names_on_disk();
 
         if ($kept > 0) {
-            WP_CLI::log(sprintf('%d file(s) kept by the mepr_delete_user_file filter.', $kept));
+            $this->log(sprintf('%d file(s) kept by the mepr_delete_user_file filter.', $kept));
         }
 
-        WP_CLI::success(sprintf('Deleted %d of %d orphaned file(s).', $deleted, count($orphans)));
+        $this->success(sprintf('Deleted %d of %d orphaned file(s).', $deleted, count($orphans)));
     }
 
     /**
@@ -191,8 +181,10 @@ class MeprUserFilesCliCtrl extends MeprBaseCtrl
             ++$checked;
 
             if (isset($referenced[$name])) {
-                // Counted here rather than from the reference set, which spans the whole site
-                // and would otherwise report more files as referenced than the directory holds.
+                /*
+                 * Counted here rather than from the reference set, which spans the whole site
+                 * and would otherwise report more files as referenced than the directory holds.
+                 */
                 ++$in_use;
                 continue;
             }
@@ -218,7 +210,8 @@ class MeprUserFilesCliCtrl extends MeprBaseCtrl
      *
      * Searches every meta row, not just the configured fields, so a file left by a removed field
      * still counts. Names come from MeprUsersHelper::extract_user_file_names(), so this and the
-     * replace path cannot disagree. Costs rows x files: tens of seconds on a 20k/20k site.
+     * replace path cannot disagree. Costs rows x files: tens of seconds on a 20k/20k site. Stops with an
+     * error when the user meta cannot be read.
      *
      * @return array File names as keys.
      */
@@ -235,6 +228,13 @@ class MeprUserFilesCliCtrl extends MeprBaseCtrl
                 '%' . $wpdb->esc_like(MeprUsersHelper::get_user_files_path_fragment()) . '%'
             )
         );
+
+        if ('' !== $wpdb->last_error) {
+            /*
+             * A failed read would look like "nothing is referenced" and mark every file as an orphan.
+             */
+            $this->error('The user meta could not be read, so no file was checked.');
+        }
 
         foreach ((array) $values as $value) {
             foreach (MeprUsersHelper::extract_user_file_names($value) as $name) {

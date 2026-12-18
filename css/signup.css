@@ -133,9 +133,14 @@
   display: inline !important;
 }
 
-.mp_wrapper .mepr-signup-form fieldset {
+.mp_wrapper .mepr-signup-form fieldset,
+.mp_wrapper .mepr-stripe-update-address fieldset {
   padding: 0;
   border: none;
+}
+
+.mp_wrapper .mepr-stripe-update-address > .mp-form-label {
+  margin-bottom: 0.5em;
 }
 
 .mp_wrapper .mepr_payment_method {

@@ -337,6 +337,7 @@ class LicenseManager
         // Clean up.
         $this->addonsManager->clearCache();
         $this->activationTransient->delete();
+        $this->credentials->setActivatedDomain('');
     }
 
     /**
@@ -374,6 +375,7 @@ class LicenseManager
         $this->plugin->setLicenseActivationStatus(false);
         $this->addonsManager->clearCache();
         $this->activationTransient->delete();
+        $this->credentials->setActivatedDomain('');
 
         $this->adminNotices->flash(
             'license_key_overwritten',
@@ -819,8 +821,11 @@ class LicenseManager
 
         $this->credentials->setLicenseKey($licenseKey);
         $this->plugin->setLicenseActivationStatus(true);
+        $this->credentials->setActivatedDomain($domain);
         $this->syncActivationTransient();
         wp_clean_update_cache();
+
+        $this->adminNotices->remove('license_revoked');
 
         /**
          * Fires after a license is successfully activated.
@@ -844,7 +849,7 @@ class LicenseManager
     /**
      * Deactivates the license.
      *
-     * The request authenticates with the stored license key, so it is sent before that key is cleared.
+     * The request authenticates with the stored license key and activated domain, so it is sent before they are cleared.
      * Deactivating the license on the server may fail for various reasons, however we still want to clear
      * the local activation data so the user is not blocked from activating a different license on the site.
      *
@@ -863,6 +868,7 @@ class LicenseManager
             $response = $this->licenseActivations->deactivate($licenseKey, $domain);
         } finally {
             $this->credentials->setLicenseKey('');
+            $this->credentials->setActivatedDomain('');
             $this->addonsManager->clearCache();
             $this->activationTransient->delete();
             wp_clean_update_cache();

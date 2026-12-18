@@ -319,7 +319,7 @@ class MeprProductsCtrl extends MeprCptCtrl
                 ? sanitize_text_field($_POST['_mepr_product_period_type'])
                 : $product->attrs['period_type'];
             $product->signup_button_text         = (isset($_POST['_mepr_product_signup_button_text']))
-                ? wp_kses_post(trim($_POST['_mepr_product_signup_button_text']))
+                ? wp_slash(wp_kses_post(trim(wp_unslash($_POST['_mepr_product_signup_button_text']))))
                 : $product->attrs['signup_button_text'];
             $product->limit_cycles               = isset($_POST['_mepr_product_limit_cycles']);
             $product->limit_cycles_num           = (isset($_POST['_mepr_product_limit_cycles_num']))
@@ -348,10 +348,9 @@ class MeprProductsCtrl extends MeprCptCtrl
                 ? MeprUtils::format_currency_us_float(sanitize_text_field($_POST['_mepr_product_trial_amount']))
                 : $product->attrs['trial_amount'];
             $product->trial_once         = isset($_POST['_mepr_product_trial_once']);
-            $product->who_can_purchase   = self::get_who_can_purchase_array($_POST);
             $product->is_highlighted     = isset($_POST['_mepr_product_is_highlighted']);
             $product->pricing_title      = (isset($_POST['_mepr_product_pricing_title']))
-                ? wp_kses_post(trim($_POST['_mepr_product_pricing_title']))
+                ? wp_slash(wp_kses_post(trim(wp_unslash($_POST['_mepr_product_pricing_title']))))
                 : $product->attrs['pricing_title'];
             $product->pricing_show_price = isset($_POST['_mepr_product_pricing_show_price']);
             $product->plan_code          = isset($_POST['_mepr_plan_code'])
@@ -369,14 +368,15 @@ class MeprProductsCtrl extends MeprCptCtrl
                 ? sanitize_text_field($_POST['_mepr_product_custom_price_term'])
                 : $product->attrs['custom_price_term'];
 
+            // Unslash before kses (here and above) or it misreads escaped attribute quotes; storing unslashes again.
             $product->pricing_heading_txt     = (isset($_POST['_mepr_product_pricing_heading_text']))
-                ? wp_kses_post($_POST['_mepr_product_pricing_heading_text'])
+                ? wp_slash(wp_kses_post(wp_unslash($_POST['_mepr_product_pricing_heading_text'])))
                 : $product->attrs['pricing_heading_txt'];
             $product->pricing_footer_txt      = (isset($_POST['_mepr_product_pricing_footer_text']))
-                ? wp_kses_post($_POST['_mepr_product_pricing_footer_text'])
+                ? wp_slash(wp_kses_post(wp_unslash($_POST['_mepr_product_pricing_footer_text'])))
                 : $product->attrs['pricing_footer_txt'];
             $product->pricing_button_txt      = (isset($_POST['_mepr_product_pricing_button_text']))
-                ? wp_kses_post(trim($_POST['_mepr_product_pricing_button_text']))
+                ? wp_slash(wp_kses_post(trim(wp_unslash($_POST['_mepr_product_pricing_button_text']))))
                 : $product->attrs['pricing_button_txt'];
             $product->pricing_badge_txt       = (isset($_POST['_mepr_product_pricing_badge_text']))
                 ? sanitize_text_field(trim($_POST['_mepr_product_pricing_badge_text']))
@@ -437,13 +437,8 @@ class MeprProductsCtrl extends MeprCptCtrl
             $product->custom_template            = isset($_POST['_mepr_custom_template'])
                 ? sanitize_text_field($_POST['_mepr_custom_template'])
                 : $product->attrs['custom_template'];
-            $product->customize_payment_methods  = isset($_POST['_mepr_customize_payment_methods']);
             $product->customize_profile_fields   = isset($_POST['_mepr_customize_profile_fields']);
             $product->custom_profile_fields      = []; // We'll populate it below if we need to.
-            $custom_payment_methods              = json_decode(
-                sanitize_text_field(wp_unslash($_POST['mepr-product-payment-methods-json'] ?? ''))
-            );
-            $product->custom_payment_methods     = is_array($custom_payment_methods) ? $custom_payment_methods : [];
             $product->custom_login_urls_enabled  = isset($_POST['_mepr_custom_login_urls_enabled']);
             $product->expire_type                = isset($_POST[MeprProduct::$expire_type_str])
                 ? sanitize_text_field(wp_unslash($_POST[MeprProduct::$expire_type_str]))
@@ -668,42 +663,6 @@ class MeprProductsCtrl extends MeprCptCtrl
     }
 
     /**
-     * Get the array of users who can purchase the product.
-     *
-     * @param  array $posted The submitted product form data.
-     * @return array
-     */
-    public static function get_who_can_purchase_array($posted)
-    {
-        $rows = [];
-
-        if (empty($posted[MeprProduct::$who_can_purchase_str . '-user_type'])) {
-            return $rows;
-        }
-
-        $count = count($posted[MeprProduct::$who_can_purchase_str . '-user_type']) - 1;
-
-        for ($i = 0; $i < $count; $i++) {
-            $user_type     = sanitize_text_field(
-                wp_unslash($posted[MeprProduct::$who_can_purchase_str . '-user_type'][$i] ?? '')
-            );
-            $product_id    = sanitize_text_field(
-                wp_unslash($posted[MeprProduct::$who_can_purchase_str . '-product_id'][$i] ?? '')
-            );
-            $purchase_type = sanitize_text_field(
-                wp_unslash($posted[MeprProduct::$have_or_had_str . '-type'][$i] ?? '')
-            );
-            $rows[]        = (object)[
-                'user_type'     => $user_type,
-                'product_id'    => $product_id,
-                'purchase_type' => $purchase_type,
-            ];
-        }
-
-        return $rows;
-    }
-
-    /**
      * Validate the product's properties.
      *
      * @param  MeprProduct $product The product object.
@@ -784,14 +743,6 @@ class MeprProductsCtrl extends MeprCptCtrl
             } else {
                 $product->expire_type = 'none'; // An invalid date was set, so let's just make this a lifetime.
             }
-        }
-
-        // Make sure there's at least one payment method selected when customizing payment methods.
-        if (
-            $product->customize_payment_methods
-            && (empty($product->custom_payment_methods) || !is_array($product->custom_payment_methods))
-        ) {
-            $product->customize_payment_methods = false;
         }
 
         return $product;

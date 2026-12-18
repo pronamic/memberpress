@@ -2,8 +2,8 @@
     "packages": [
         {
             "name": "caseproof/ground-level-container",
-            "version": "9.2.0",
-            "version_normalized": "9.2.0.0",
+            "version": "9.4.2",
+            "version_normalized": "9.4.2.0",
             "source": {
                 "type": "git",
                 "url": "git@github.com:caseproof/ground-level-container.git",
@@ -41,32 +41,32 @@
             ],
             "description": "The GroundLevel Container package.",
             "support": {
-                "source": "https://github.com/caseproof/ground-level-container/tree/9.4.1"
+                "source": "https://github.com/caseproof/ground-level-container/tree/9.4.2"
             },
             "install-path": "../caseproof/ground-level-container"
         },
         {
             "name": "caseproof/ground-level-in-product-notifications",
-            "version": "9.2.0",
-            "version_normalized": "9.2.0.0",
+            "version": "9.4.2",
+            "version_normalized": "9.4.2.0",
             "source": {
                 "type": "git",
                 "url": "git@github.com:caseproof/ground-level-in-product-notifications.git",
-                "reference": "52f3cf9eca037c46d1d48890e0a4aa847089199d"
+                "reference": "d767bcdee00ed1e0f3442cfb793faed9dbe94098"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/caseproof/ground-level-in-product-notifications/zipball/52f3cf9eca037c46d1d48890e0a4aa847089199d",
-                "reference": "52f3cf9eca037c46d1d48890e0a4aa847089199d",
+                "url": "https://api.github.com/repos/caseproof/ground-level-in-product-notifications/zipball/d767bcdee00ed1e0f3442cfb793faed9dbe94098",
+                "reference": "d767bcdee00ed1e0f3442cfb793faed9dbe94098",
                 "shasum": ""
             },
             "require": {
-                "caseproof/ground-level-container": "^9.2.0",
-                "caseproof/ground-level-mothership": "^9.2.0",
-                "caseproof/ground-level-support": "^9.2.0",
+                "caseproof/ground-level-container": "^9.4.2",
+                "caseproof/ground-level-mothership": "^9.4.2",
+                "caseproof/ground-level-support": "^9.4.2",
                 "php": ">=7.4"
             },
-            "time": "2026-10-06T21:11:51+00:00",
+            "time": "2026-11-30T06:38:25+00:00",
             "type": "library",
             "installation-source": "dist",
             "autoload": {
@@ -85,33 +85,33 @@
             ],
             "description": "The GroundLevel In-Product Notifications package.",
             "support": {
-                "source": "https://github.com/caseproof/ground-level-in-product-notifications/tree/9.2.0"
+                "source": "https://github.com/caseproof/ground-level-in-product-notifications/tree/9.4.2"
             },
             "install-path": "../caseproof/ground-level-in-product-notifications"
         },
         {
             "name": "caseproof/ground-level-insights",
-            "version": "9.2.0",
-            "version_normalized": "9.2.0.0",
+            "version": "9.4.2",
+            "version_normalized": "9.4.2.0",
             "source": {
                 "type": "git",
                 "url": "git@github.com:caseproof/ground-level-insights.git",
-                "reference": "4f44d33d47d48ee9396a940f8f81f0d0523641df"
+                "reference": "b820d4fd05bc6f6bf55f7f3fee298275de41c460"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/caseproof/ground-level-insights/zipball/4f44d33d47d48ee9396a940f8f81f0d0523641df",
-                "reference": "4f44d33d47d48ee9396a940f8f81f0d0523641df",
+                "url": "https://api.github.com/repos/caseproof/ground-level-insights/zipball/b820d4fd05bc6f6bf55f7f3fee298275de41c460",
+                "reference": "b820d4fd05bc6f6bf55f7f3fee298275de41c460",
                 "shasum": ""
             },
             "require": {
-                "caseproof/ground-level-container": "^9.2.0",
-                "caseproof/ground-level-in-product-notifications": "^9.2.0",
-                "caseproof/ground-level-mothership": "^9.2.0",
-                "caseproof/ground-level-support": "^9.2.0",
+                "caseproof/ground-level-container": "^9.4.2",
+                "caseproof/ground-level-in-product-notifications": "^9.4.2",
+                "caseproof/ground-level-mothership": "^9.4.2",
+                "caseproof/ground-level-support": "^9.4.2",
                 "php": ">=7.4"
             },
-            "time": "2026-10-06T21:11:51+00:00",
+            "time": "2026-11-30T06:38:25+00:00",
             "type": "library",
             "installation-source": "dist",
             "autoload": {
@@ -130,31 +130,31 @@
             ],
             "description": "The GroundLevel Insights package.",
             "support": {
-                "source": "https://github.com/caseproof/ground-level-insights/tree/9.2.0"
+                "source": "https://github.com/caseproof/ground-level-insights/tree/9.4.2"
             },
             "install-path": "../caseproof/ground-level-insights"
         },
         {
             "name": "caseproof/ground-level-mothership",
-            "version": "9.2.0",
-            "version_normalized": "9.2.0.0",
+            "version": "9.4.2",
+            "version_normalized": "9.4.2.0",
             "source": {
                 "type": "git",
                 "url": "git@github.com:caseproof/ground-level-mothership.git",
-                "reference": "1b5fd63ea983aafc5270620fc1b03e663f8b0983"
+                "reference": "e2619cf8654d5f97b7ff31cd44d9ac5fd6f157b1"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/caseproof/ground-level-mothership/zipball/1b5fd63ea983aafc5270620fc1b03e663f8b0983",
-                "reference": "1b5fd63ea983aafc5270620fc1b03e663f8b0983",
+                "url": "https://api.github.com/repos/caseproof/ground-level-mothership/zipball/e2619cf8654d5f97b7ff31cd44d9ac5fd6f157b1",
+                "reference": "e2619cf8654d5f97b7ff31cd44d9ac5fd6f157b1",
                 "shasum": ""
             },
             "require": {
-                "caseproof/ground-level-container": "^9.2.0",
-                "caseproof/ground-level-support": "^9.2.0",
+                "caseproof/ground-level-container": "^9.4.2",
+                "caseproof/ground-level-support": "^9.4.2",
                 "php": ">=7.4"
             },
-            "time": "2026-10-06T21:11:51+00:00",
+            "time": "2026-11-30T06:38:25+00:00",
             "type": "library",
             "installation-source": "dist",
             "autoload": {
@@ -173,31 +173,31 @@
             ],
             "description": "The GroundLevel Mothership package.",
             "support": {
-                "source": "https://github.com/caseproof/ground-level-mothership/tree/9.2.0"
+                "source": "https://github.com/caseproof/ground-level-mothership/tree/9.4.2"
             },
             "install-path": "../caseproof/ground-level-mothership"
         },
         {
             "name": "caseproof/ground-level-package",
-            "version": "9.2.0",
-            "version_normalized": "9.2.0.0",
+            "version": "9.4.2",
+            "version_normalized": "9.4.2.0",
             "source": {
                 "type": "git",
                 "url": "git@github.com:caseproof/ground-level-package.git",
-                "reference": "686d0d4a4730332450e9c61cff1405988c071628"
+                "reference": "57bbf8801e7aff9264ce963d7cd70c59f680f5cb"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/caseproof/ground-level-package/zipball/686d0d4a4730332450e9c61cff1405988c071628",
-                "reference": "686d0d4a4730332450e9c61cff1405988c071628",
+                "url": "https://api.github.com/repos/caseproof/ground-level-package/zipball/57bbf8801e7aff9264ce963d7cd70c59f680f5cb",
+                "reference": "57bbf8801e7aff9264ce963d7cd70c59f680f5cb",
                 "shasum": ""
             },
             "require": {
-                "caseproof/ground-level-container": "^9.2.0",
-                "caseproof/ground-level-support": "^9.2.0",
+                "caseproof/ground-level-container": "^9.4.2",
+                "caseproof/ground-level-support": "^9.4.2",
                 "php": ">=7.4"
             },
-            "time": "2026-10-06T21:11:51+00:00",
+            "time": "2026-11-30T06:38:25+00:00",
             "type": "library",
             "installation-source": "dist",
             "autoload": {
@@ -216,14 +216,14 @@
             ],
             "description": "The GroundLevel Package package.",
             "support": {
-                "source": "https://github.com/caseproof/ground-level-package/tree/9.2.0"
+                "source": "https://github.com/caseproof/ground-level-package/tree/9.4.2"
             },
             "install-path": "../caseproof/ground-level-package"
         },
         {
             "name": "caseproof/ground-level-support",
-            "version": "9.2.0",
-            "version_normalized": "9.2.0.0",
+            "version": "9.4.2",
+            "version_normalized": "9.4.2.0",
             "source": {
                 "type": "git",
                 "url": "git@github.com:caseproof/ground-level-support.git",
@@ -257,7 +257,7 @@
             ],
             "description": "The GroundLevel Support package.",
             "support": {
-                "source": "https://github.com/caseproof/ground-level-support/tree/9.4.1"
+                "source": "https://github.com/caseproof/ground-level-support/tree/9.4.2"
             },
             "install-path": "../caseproof/ground-level-support"
         },
@@ -517,6 +517,7 @@
                 "php": ">=7.4.0"
             },
             "time": "2021-11-05T16:47:00+00:00",
+            "published-time": "2021-11-05T16:53:27+00:00",
             "type": "library",
             "extra": {
                 "branch-alias": {

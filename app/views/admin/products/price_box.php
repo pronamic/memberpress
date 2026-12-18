@@ -18,6 +18,25 @@ if (!empty($product->group_id)) {
         $preview_modern_style = MeprGroupsHelper::build_modern_style_string($preview_group);
     }
 }
+
+// Kses stores & as &amp;. Keep it when it starts a real reference: the preview inserts these values as HTML,
+// so a decoded &amp;#58; or &amp;colon; would turn a saved inert link into a working javascript: link.
+$decode_bare_amp     = static function ($text) {
+    return preg_replace_callback(
+        '/&amp;(#|[a-zA-Z][a-zA-Z0-9]*;)?/',
+        static function ($m) {
+            $ref = '&' . ($m[1] ?? '');
+            if ($ref === '&#' || html_entity_decode($ref, ENT_QUOTES | ENT_HTML5, 'UTF-8') !== $ref) {
+                return $m[0];
+            }
+
+            return $ref;
+        },
+        (string) $text
+    );
+};
+$pricing_heading_txt = $decode_bare_amp($product->pricing_heading_txt);
+$pricing_footer_txt  = $decode_bare_amp($product->pricing_footer_txt);
 ?>
 <div id="mepr-price-box-configuration" data-value="<?php echo esc_attr($product->ID); ?>">
   <div id="preview-pane">
@@ -117,7 +136,7 @@ if (!empty($product->group_id)) {
       <textarea
         name="<?php echo esc_attr(MeprProduct::$pricing_heading_txt_str); ?>"
         id="<?php echo esc_attr(MeprProduct::$pricing_heading_txt_str); ?>"
-      ><?php echo esc_textarea($product->pricing_heading_txt); ?></textarea>
+      ><?php echo esc_textarea($pricing_heading_txt); ?></textarea>
     </div>
     <br/>
     <div>
@@ -133,7 +152,7 @@ if (!empty($product->group_id)) {
       <textarea
         name="<?php echo esc_attr(MeprProduct::$pricing_footer_txt_str); ?>"
         id="<?php echo esc_attr(MeprProduct::$pricing_footer_txt_str); ?>"
-      ><?php echo esc_textarea($product->pricing_footer_txt); ?></textarea>
+      ><?php echo esc_textarea($pricing_footer_txt); ?></textarea>
     </div>
     <br/>
     <div>

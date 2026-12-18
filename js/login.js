@@ -4,10 +4,10 @@
   function resetToggle( $button, show ) {
     $button
       .attr({
-        'aria-label': show ? __( 'Show password' ) : __( 'Hide password' )
+        'aria-label': show ? __('Show password', 'memberpress') : __('Hide password', 'memberpress')
       })
       .find( '.text' )
-        .text( show ? __( 'Show' ) : __( 'Hide' ) )
+        .text( show ? __('Show', 'memberpress') : __('Hide', 'memberpress') )
       .end()
       .find( '.dashicons' )
         .removeClass( show ? 'dashicons-hidden' : 'dashicons-visibility' )

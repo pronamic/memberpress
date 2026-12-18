@@ -7,6 +7,24 @@ if (!defined('ABSPATH')) {
 class MeprUsersCtrl extends MeprBaseCtrl
 {
     /**
+     * The custom field types for which a submitted "0" is a value to store.
+     *
+     * Date, email, URL and file fields are validated as non-empty values, so
+     * a "0" for them takes the same path as an empty submission.
+     *
+     * @var string[]
+     */
+    public const ZERO_VALUE_FIELD_TYPES = [
+        'text',
+        'tel',
+        'textarea',
+        'dropdown',
+        'radios',
+        'checkboxes',
+        'multiselect',
+    ];
+
+    /**
      * User IDs whose billing details were saved this request and need a gateway sync,
      * flushed once on shutdown via mepr_user_billing_details_changed.
      *
@@ -504,7 +522,7 @@ class MeprUsersCtrl extends MeprBaseCtrl
     /**
      * Persist one custom field's value from $_POST/$_FILES to user meta, type-aware.
      *
-     * Single source of truth for custom-field persistence — handles array fields (checkboxes,
+     * Single source of truth for custom-field persistence. Handles array fields (checkboxes,
      * multiselect), textarea, file uploads (via wp_upload_bits) and scalars, plus empty-value
      * defaults. Field selection (which fields, signup vs account vs cart) is the caller's job.
      *
@@ -517,15 +535,14 @@ class MeprUsersCtrl extends MeprBaseCtrl
         $posted = self::submitted_fields();
         $files  = self::submitted_files();
 
-        if (isset($posted[$line->field_key]) && !empty($posted[$line->field_key])) {
-            if (in_array($line->field_type, ['checkboxes', 'multiselect'], true)) {
-                $choices = array_filter(array_map('sanitize_text_field', (array) wp_unslash($posted[$line->field_key])));
-                update_user_meta($user_id, $line->field_key, wp_slash($choices));
-            } elseif ($line->field_type === 'textarea') {
-                update_user_meta($user_id, $line->field_key, wp_slash(wp_kses_post(wp_unslash($posted[$line->field_key]))));
-            } else {
-                update_user_meta($user_id, $line->field_key, wp_slash(sanitize_text_field(wp_unslash($posted[$line->field_key]))));
-            }
+        $submitted = isset($posted[$line->field_key]) && (
+            !empty($posted[$line->field_key])
+            || ('0' === $posted[$line->field_key] && in_array($line->field_type, self::ZERO_VALUE_FIELD_TYPES, true))
+        );
+
+        if ($submitted) {
+            $value = self::normalize_custom_field_value(wp_unslash($posted[$line->field_key]), $line->field_type);
+            update_user_meta($user_id, $line->field_key, wp_slash($value));
         } else {
             if ($line->field_type === 'file') {
                 if (isset($files[$line->field_key]['error']) && (int) $files[$line->field_key]['error'] !== UPLOAD_ERR_NO_FILE) {
@@ -561,14 +578,55 @@ class MeprUsersCtrl extends MeprBaseCtrl
                         remove_filter('upload_dir', 'MeprUsersHelper::get_upload_dir');
                     }
                 }
-            } elseif ($line->field_type === 'checkbox') {
-                update_user_meta($user_id, $line->field_key, false);
-            } elseif (in_array($line->field_type, ['checkboxes', 'multiselect'], true)) {
-                update_user_meta($user_id, $line->field_key, []);
             } else {
-                update_user_meta($user_id, $line->field_key, '');
+                update_user_meta($user_id, $line->field_key, self::normalize_custom_field_value('', $line->field_type));
             }
         }
+    }
+
+    /**
+     * Normalizes an unslashed custom field value for profile persistence.
+     *
+     * Keeps a "0" for every type except the single checkbox, which is on or
+     * off. Callers decide which types may store a "0" at all (see
+     * ZERO_VALUE_FIELD_TYPES). A scalar list value becomes a one item list,
+     * and list items that are not scalars or sanitize to empty are dropped.
+     *
+     * @param string|array $value      The submitted value.
+     * @param string       $field_type The registered field type.
+     *
+     * @return string|array|boolean The normalized value.
+     */
+    public static function normalize_custom_field_value($value, string $field_type)
+    {
+        if (in_array($field_type, ['checkboxes', 'multiselect'], true)) {
+            $items = array_map('sanitize_text_field', array_filter((array) $value, 'is_scalar'));
+
+            return array_filter($items, static fn($item) => '' !== $item);
+        }
+
+        $blank = null === $value || false === $value || '' === $value || [] === $value;
+
+        if ($blank || ('checkbox' === $field_type && empty($value))) {
+            return 'checkbox' === $field_type ? false : '';
+        }
+
+        return 'textarea' === $field_type ? wp_kses_post($value) : sanitize_text_field($value);
+    }
+
+    /**
+     * Tells whether a value is a valid URL for a custom field of the url type.
+     *
+     * @param mixed $value The unslashed value.
+     *
+     * @return boolean
+     */
+    public static function is_valid_custom_field_url($value): bool
+    {
+        return is_string($value) && (bool) preg_match(
+            '/(https?:\/\/)?(www\.)?[-a-zA-Z0-9@:%._\+~#=]{2,256}\.[a-z]{2,6}\b([-a-zA-Z0-9@:%_\+.~#()?&\/\/=]*)/',
+            sanitize_url($value)
+        );
     }
 
     /**
@@ -580,7 +638,7 @@ class MeprUsersCtrl extends MeprBaseCtrl
      * @param  MeprOptions $mepr_options The options instance.
      * @return string[]
      */
-    private static function billing_detail_meta_keys($mepr_options): array
+    public static function billing_detail_meta_keys($mepr_options): array
     {
         $address_keys = array_map(
             fn($field) => $field->field_key,
@@ -643,6 +701,56 @@ class MeprUsersCtrl extends MeprBaseCtrl
         }
 
         self::$users_needing_billing_sync = [];
+    }
+
+    /**
+     * Validate a file custom field against the submitted files.
+     *
+     * Shared by the signup, account and cart checkout validators.
+     *
+     * @param  object     $line       The custom field definition.
+     * @param  string     $field_name The field name shown in messages.
+     * @param  array|null $files      The submitted files, or null to use the current request's.
+     * @return string The error message, or an empty string when the field is valid.
+     */
+    public static function validate_file_custom_field($line, $field_name, $files = null)
+    {
+        $files         = $files ?? self::submitted_files();
+        $upload_error  = $files[$line->field_key]['error'] ?? UPLOAD_ERR_NO_FILE;
+        $file_provided = (int) $upload_error !== UPLOAD_ERR_NO_FILE;
+
+        if (!$file_provided) {
+            // No new upload: a required field is met by a file already stored for the user.
+            if ($line->required && empty(get_user_meta(get_current_user_id(), $line->field_key, true))) {
+                // Translators: %s: field name.
+                return sprintf(__('%s is required.', 'memberpress'), $field_name);
+            }
+
+            return '';
+        }
+
+        $file = map_deep($files[$line->field_key], 'sanitize_text_field');
+
+        if (empty($file['tmp_name']) || empty($file['name']) || empty($file['size'])) {
+            // Translators: %s: field name.
+            return $line->required ? sprintf(__('%s is required.', 'memberpress'), $field_name) : '';
+        }
+
+        if ((int) $file['error'] !== UPLOAD_ERR_OK) {
+            // Translators: %s: field name.
+            return sprintf(__('%s could not be uploaded.', 'memberpress'), $field_name);
+        }
+
+        add_filter('upload_mimes', 'MeprUsersHelper::get_allowed_mime_types');
+        $wp_filetype = wp_check_filetype($file['name']);
+        remove_filter('upload_mimes', 'MeprUsersHelper::get_allowed_mime_types');
+
+        if (!$wp_filetype['ext'] && !current_user_can('unfiltered_upload')) {
+            // Translators: %s: field name.
+            return sprintf(__('%s file type not allowed.', 'memberpress'), $field_name);
+        }
+
+        return '';
     }
 
     /**
@@ -722,7 +830,16 @@ class MeprUsersCtrl extends MeprBaseCtrl
                 }
             }
 
-            if ((!isset($posted[$line->field_key]) || (empty($posted[$line->field_key]) && $posted[$line->field_key] !== '0')) && $line->required && 'file' !== $line->field_type) {
+            if (
+                $line->required && 'file' !== $line->field_type && (
+                    !isset($posted[$line->field_key]) || (
+                        empty($posted[$line->field_key]) && (
+                            '0' !== $posted[$line->field_key]
+                            || !in_array($line->field_type, self::ZERO_VALUE_FIELD_TYPES, true)
+                        )
+                    )
+                )
+            ) {
                 $errs[$line->field_key] = sprintf(
                     // Translators: %s: field name.
                     __('%s is required.', 'memberpress'),
@@ -740,52 +857,10 @@ class MeprUsersCtrl extends MeprBaseCtrl
             }
 
             if ('file' === $line->field_type) {
-                $file_provided = isset($files[$line->field_key]['error']) && (int) $files[$line->field_key]['error'] !== UPLOAD_ERR_NO_FILE;
+                $file_error = self::validate_file_custom_field($line, $field_name, $files);
 
-                if ($file_provided) {
-                    // Validate new file upload.
-                    $file = map_deep($files[$line->field_key], 'sanitize_text_field');
-
-                    if (empty($file['tmp_name']) || empty($file['name']) || empty($file['size'])) {
-                        if ($line->required) {
-                            $errs[$line->field_key] = sprintf(
-                                // Translators: %s: field name.
-                                __('%s is required.', 'memberpress'),
-                                $field_name
-                            );
-                        }
-                    } elseif ((int) $file['error'] === UPLOAD_ERR_OK) {
-                        add_filter('upload_mimes', 'MeprUsersHelper::get_allowed_mime_types');
-                        $wp_filetype = wp_check_filetype($file['name']);
-                        remove_filter('upload_mimes', 'MeprUsersHelper::get_allowed_mime_types');
-
-                        if (!$wp_filetype['ext'] && !current_user_can('unfiltered_upload')) {
-                            $errs[$line->field_key] = sprintf(
-                                // Translators: %s: field name.
-                                __('%s file type not allowed.', 'memberpress'),
-                                $field_name
-                            );
-                        }
-                    } else {
-                        $errs[$line->field_key] = sprintf(
-                            // Translators: %s: field name.
-                            __('%s could not be uploaded.', 'memberpress'),
-                            $field_name
-                        );
-                    }
-                } else {
-                    // Validate existing file.
-                    if ($line->required) {
-                        $file = get_user_meta(get_current_user_id(), $line->field_key, true);
-
-                        if (empty($file)) {
-                              $errs[$line->field_key] = sprintf(
-                                // Translators: %s: field name.
-                                  __('%s is required.', 'memberpress'),
-                                  $field_name
-                              );
-                        }
-                    }
+                if ('' !== $file_error) {
+                    $errs[$line->field_key] = $file_error;
                 }
             }
 
@@ -800,7 +875,7 @@ class MeprUsersCtrl extends MeprBaseCtrl
             }
 
             if ($line->required && 'url' === $line->field_type && !empty($posted[$line->field_key])) {
-                if (!preg_match('/(https?:\/\/)?(www\.)?[-a-zA-Z0-9@:%._\+~#=]{2,256}\.[a-z]{2,6}\b([-a-zA-Z0-9@:%_\+.~#()?&\/\/=]*)/', sanitize_url(wp_unslash($posted[$line->field_key])))) {
+                if (!self::is_valid_custom_field_url(wp_unslash($posted[$line->field_key]))) {
                     $errs[$line->field_key] = sprintf(
                         // Translators: %s: field name.
                         __('%s is not a valid URL.', 'memberpress'),

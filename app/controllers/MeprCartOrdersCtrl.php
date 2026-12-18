@@ -591,7 +591,7 @@ class MeprCartOrdersCtrl extends MeprBaseCartCtrl
      * AJAX: Mark a pending offline cart order as complete.
      *
      * Guards: nonce, MemberPress admin capability, pending status, offline gateway.
-     * Calls complete_cart_order() then fires offline webhook events.
+     * MeprCartCheckoutService::complete_cart_order() stores each line, which records its offline-payment-complete event.
      */
     public function complete_cart_order()
     {
@@ -629,11 +629,6 @@ class MeprCartOrdersCtrl extends MeprBaseCartCtrl
             if (!$order->is_complete()) {
                 wp_send_json_error(['message' => __('Order could not be completed. It may still be processing.', 'memberpress')]);
             }
-        }
-
-        // Fire offline-payment-complete events per transaction.
-        foreach (MeprTransaction::get_all_by_order_id($order->id) as $txn_row) {
-            MeprArtificialGateway::capture_txn_status_for_events(new MeprTransaction((array) $txn_row));
         }
 
         wp_send_json_success([

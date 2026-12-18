@@ -181,10 +181,11 @@
 /*--------------------------------------------------------------
 # Standalone registration page gating
 # When Standalone registration page is unchecked, hide registration-only
-# product options. !important wins over cart-product-type.js .show().
+# product options, including any marked data-standalone-registration-only.
+# !important wins over cart-product-type.js .show().
 --------------------------------------------------------------*/
 
-body.mepr-standalone-reg-off #mepr-product-payment-methods-wrap,
+body.mepr-standalone-reg-off [data-standalone-registration-only],
 body.mepr-standalone-reg-off #mepr-product-profile-fields-wrap,
 body.mepr-standalone-reg-off #mepr-product-thank-you-page-option,
 body.mepr-standalone-reg-off #mepr-product-manually-place-form,

@@ -22,7 +22,16 @@ class MeprRulesCtrl extends MeprCptCtrl
         add_filter('the_content', 'MeprRulesCtrl::rule_content', 999999, 1);
         add_action('admin_init', 'MeprRulesCtrl::admin_rule_redirection', 3);
         add_filter('comments_template', 'MeprRulesCtrl::rule_comments');
-        add_action('mod_rewrite_rules', 'MeprRulesCtrl::mod_rewrite_rules');
+        add_action('pre_get_comments', 'MeprRulesCtrl::exclude_locked_posts_from_comment_query');
+        add_filter('the_comments', 'MeprRulesCtrl::filter_locked_comments');
+        add_filter('get_comment_text', 'MeprRulesCtrl::hide_locked_comment_text', 999999, 2);
+        add_filter('comment_text', 'MeprRulesCtrl::hide_locked_comment_text', 999999, 2);
+        add_filter('get_comment_excerpt', 'MeprRulesCtrl::hide_locked_comment_text', 999999, 2);
+        add_action('wp', 'MeprRulesCtrl::filter_locked_feed_comments');
+        add_filter('rest_request_before_callbacks', 'MeprRulesCtrl::block_locked_rest_comment', 10, 3);
+        add_filter('comments_open', 'MeprRulesCtrl::close_locked_post_comments', 10, 2);
+        add_filter('pings_open', 'MeprRulesCtrl::close_locked_post_comments', 10, 2);
+        add_filter('get_comments_number', 'MeprRulesCtrl::hide_locked_comment_count', 10, 2);
 
         // All other stuff.
         add_filter('bulk_actions-edit-memberpressrule', 'MeprRulesCtrl::disable_bulk');
@@ -31,7 +40,7 @@ class MeprRulesCtrl extends MeprCptCtrl
         add_action('admin_init', 'MeprRule::cleanup_db'); // Clear out all unused auto-save's.
         add_action('manage_posts_custom_column', 'MeprRulesCtrl::custom_columns', 10, 2);
         add_filter('manage_edit-memberpressrule_columns', 'MeprRulesCtrl::columns');
-        add_action('save_post', 'MeprRulesCtrl::save_postdata');
+        add_action('save_post_' . MeprRule::$cpt, 'MeprRulesCtrl::save_postdata');
         add_action('delete_post', 'MeprRulesCtrl::delete_access_rules', 10);
         add_action('wp_ajax_mepr_show_content_dropdown', 'MeprRulesCtrl::display_content_dropdown');
         add_action('wp_ajax_mepr_remove_access_condition', 'MeprRulesCtrl::remove_access_condition');
@@ -167,14 +176,12 @@ class MeprRulesCtrl extends MeprCptCtrl
     public static function columns($columns)
     {
         $columns = [
-            'cb'              => '<input type="checkbox" />',
-            'ID'              => __('ID', 'memberpress'),
-            'title'           => __('Title', 'memberpress'),
-            'rule-type'       => __('Type', 'memberpress'),
-            'rule-content'    => __('Content', 'memberpress'),
-            'rule-products'   => __('Access', 'memberpress'),
-            'rule-drip'       => __('Drip time', 'memberpress'),
-            'rule-expiration' => __('Expiration time', 'memberpress'),
+            'cb'            => '<input type="checkbox" />',
+            'ID'            => __('ID', 'memberpress'),
+            'title'         => __('Title', 'memberpress'),
+            'rule-type'     => __('Type', 'memberpress'),
+            'rule-content'  => __('Content', 'memberpress'),
+            'rule-products' => __('Access', 'memberpress'),
         ];
 
         return $columns;
@@ -194,22 +201,13 @@ class MeprRulesCtrl extends MeprCptCtrl
 
         if ($rule->ID !== null) {
             $rule_contents = MeprRule::get_contents_array($rule->mepr_type);
-            $types         = MeprRule::get_types();
 
             if ('ID' === $column) {
                 echo esc_html($rule->ID);
-            } elseif ('rule-type' === $column and isset($types[$rule->mepr_type])) {
-                echo esc_html($types[$rule->mepr_type]);
-            } elseif (
-                'rule-content' === $column and $rule->mepr_type !== 'custom' and
-                isset($rule_contents[$rule->mepr_content])
-            ) {
+            } elseif ($column === 'rule-type' && !empty($rule->mepr_type)) {
+                echo esc_html(MeprRulesHelper::type_label($rule->mepr_type));
+            } elseif ($column === 'rule-content' && is_string($rule_contents[$rule->mepr_content] ?? null)) {
                 echo esc_html($rule_contents[$rule->mepr_content]);
-            } elseif (
-                'rule-content' === $column and $rule->mepr_type === 'custom' and
-                isset($rule->mepr_content)
-            ) {
-                echo esc_html($rule->mepr_content);
             } elseif (
                 'rule-content' === $column and
                 strstr($rule->mepr_type, 'all_') !== false and
@@ -224,36 +222,6 @@ class MeprRulesCtrl extends MeprCptCtrl
                 );
             } elseif ('rule-products' === $column) {
                 echo esc_html(implode(', ', $rule->get_formatted_accesses()));
-            } elseif ('rule-drip' === $column) {
-                if ($rule->drip_enabled) {
-                    $time = array_keys(MeprRule::get_time_units(), $rule->drip_unit, true);
-                    echo esc_html(
-                        sprintf(
-                            // Translators: %1$s: time period, %2$s: time unit, %3$s: trigger.
-                            __('%1$s %2$s after %3$s', 'memberpress'),
-                            $rule->drip_amount,
-                            $time[0],
-                            MeprRule::get_expires_after($rule->drip_after, $rule->drip_after_fixed)
-                        )
-                    );
-                } else {
-                    echo '--';
-                }
-            } elseif ('rule-expiration' === $column) {
-                if ($rule->expires_enabled) {
-                    $time = array_keys(MeprRule::get_time_units(), $rule->expires_unit, true);
-                    echo esc_html(
-                        sprintf(
-                            // Translators: %1$s: time period, %2$s: time unit, %3$s: trigger.
-                            __('%1$s %2$s after %3$s', 'memberpress'),
-                            $rule->expires_amount,
-                            $time[0],
-                            MeprRule::get_expires_after($rule->expires_after, $rule->expires_after_fixed)
-                        )
-                    );
-                } else {
-                    echo '--';
-                }
             }
         }
     }
@@ -268,17 +236,263 @@ class MeprRulesCtrl extends MeprCptCtrl
     public static function rule_comments($template = '')
     {
         $current_post = MeprUtils::get_current_post();
-        $mepr_options = MeprOptions::fetch();
 
-        if (isset($current_post)) {
-            if (MeprRule::is_locked($current_post)) {
-                if (MeprHooks::apply_filters('mepr_rule_comments', true)) {
-                    return MeprView::file('/shared/unauthorized_comments');
-                }
-            }
+        if ($current_post && self::is_comment_access_blocked($current_post)) {
+            return MeprView::file('/shared/unauthorized_comments');
         }
 
         return $template;
+    }
+
+    /**
+     * Whether a post's comments are hidden from the current visitor by a rule.
+     *
+     * @param \WP_Post|integer|null $post The post or post ID.
+     *
+     * @return boolean
+     */
+    public static function are_comments_locked($post)
+    {
+        $post = get_post($post);
+
+        if (!$post instanceof \WP_Post || !MeprRule::is_locked($post)) {
+            return false;
+        }
+
+        // The pre-content check never hides a WooCommerce product's content. Checked directly so it holds before
+        // the_content runs and in requests where it never runs (REST, ajax, feeds, comment submission).
+        if (
+            'product' === $post->post_type &&
+            has_filter('mepr_pre_run_rule_content', 'MeprRulesCtrl::dont_hide_wc_product_content')
+        ) {
+            return false;
+        }
+
+        // A site can open a post's comments with this filter, and so does the paywall feature, when it is in the
+        // build, for visitors it lets through.
+        return (bool) MeprHooks::apply_filters('mepr_rule_comments', true, $post);
+    }
+
+    /**
+     * Whether comment access should be checked for this request.
+     *
+     * Cron and WP-CLI requests, and users who can moderate comments, are not checked.
+     *
+     * @return boolean
+     */
+    public static function should_protect_comments()
+    {
+        if (wp_doing_cron() || (defined('WP_CLI') && WP_CLI)) {
+            return false;
+        }
+
+        return !current_user_can('moderate_comments');
+    }
+
+    /**
+     * Whether the current visitor must not read or add comments on a post.
+     *
+     * Users who can edit the post, such as its author, are never blocked.
+     *
+     * @param \WP_Post|integer|null $post The post or post ID.
+     *
+     * @return boolean
+     */
+    public static function is_comment_access_blocked($post)
+    {
+        // An empty ID would make get_post() fall back to the global post.
+        if (empty($post)) {
+            return false;
+        }
+
+        $post = get_post($post);
+
+        return $post instanceof \WP_Post &&
+            self::should_protect_comments() &&
+            self::are_comments_locked($post) &&
+            !current_user_can('edit_post', $post->ID);
+    }
+
+    /**
+     * Closes comments and pings on a locked post, so a visitor without access cannot add any.
+     *
+     * Core comment submission, the REST API and comment forms all check comments_open().
+     *
+     * @param boolean $open    Whether the post is open for comments or pings.
+     * @param integer $post_id The post ID.
+     *
+     * @return boolean
+     */
+    public static function close_locked_post_comments($open, $post_id = 0)
+    {
+        return $open && !self::is_comment_access_blocked($post_id);
+    }
+
+    /**
+     * Reports no comments on a locked post.
+     *
+     * @param string|integer $count   The number of comments.
+     * @param integer        $post_id The post ID.
+     *
+     * @return string|integer
+     */
+    public static function hide_locked_comment_count($count, $post_id = 0)
+    {
+        return self::is_comment_access_blocked($post_id) ? 0 : $count;
+    }
+
+    /**
+     * Removes locked posts from comment queries scoped to specific posts.
+     *
+     * Runs before the query is cached and covers count and ids queries, which skip the_comments.
+     *
+     * @param \WP_Comment_Query $query The comment query.
+     *
+     * @return void
+     */
+    public static function exclude_locked_posts_from_comment_query($query)
+    {
+        $post_id  = absint($query->query_vars['post_id'] ?? 0);
+        $post_ids = !empty($query->query_vars['post__in']) ? wp_parse_id_list($query->query_vars['post__in']) : [];
+
+        if ($post_id === 0 && empty($post_ids)) {
+            return;
+        }
+
+        if (!self::should_protect_comments()) {
+            return;
+        }
+
+        // WP_Comment_Query skips a post_id of 0 (no filter), but a non-empty post__in becomes
+        // "comment_post_ID IN (0)", which no comment matches. Any original post__in is replaced along with it.
+        if ($post_id > 0 && self::is_comment_access_blocked($post_id)) {
+            $query->query_vars['post_id']  = 0;
+            $query->query_vars['post__in'] = [0];
+            return;
+        }
+
+        if (!empty($post_ids)) {
+            $allowed = array_values(
+                array_filter(
+                    $post_ids,
+                    static function ($id) {
+                        return !self::is_comment_access_blocked($id);
+                    }
+                )
+            );
+
+            $query->query_vars['post__in'] = empty($allowed) ? [0] : $allowed;
+        }
+    }
+
+    /**
+     * Removes comments on locked posts from comment query results.
+     *
+     * Covers queries that are not scoped to a post, such as the recent comments widget.
+     *
+     * @param \WP_Comment[] $comments The comments.
+     *
+     * @return \WP_Comment[]
+     */
+    public static function filter_locked_comments($comments)
+    {
+        if (!is_array($comments) || empty($comments) || !self::should_protect_comments()) {
+            return $comments;
+        }
+
+        return array_values(
+            array_filter(
+                $comments,
+                static function ($comment) {
+                    return !$comment instanceof \WP_Comment ||
+                        !self::is_comment_access_blocked((int) $comment->comment_post_ID);
+                }
+            )
+        );
+    }
+
+    /**
+     * Blanks the text of a comment on a locked post wherever it is rendered.
+     *
+     * Used for get_comment_text, comment_text and get_comment_excerpt, as a backstop for reads that skip comment
+     * queries, such as single-comment lookups.
+     *
+     * @param string                          $text    The comment text or excerpt.
+     * @param \WP_Comment|string|integer|null $comment The comment or comment ID. Null means no comment.
+     *
+     * @return string
+     */
+    public static function hide_locked_comment_text($text, $comment = null)
+    {
+        if (!$comment) {
+            return $text;
+        }
+
+        $comment = get_comment($comment);
+
+        if ($comment instanceof \WP_Comment && self::is_comment_access_blocked((int) $comment->comment_post_ID)) {
+            return '';
+        }
+
+        return $text;
+    }
+
+    /**
+     * Removes comments on locked posts from comment feeds, both a post's own feed and the sitewide feed.
+     *
+     * Comment feeds load their comments with their own SQL in WP_Query, not WP_Comment_Query.
+     *
+     * @return void
+     */
+    public static function filter_locked_feed_comments()
+    {
+        global $wp_query;
+
+        if (!$wp_query instanceof \WP_Query || !$wp_query->is_comment_feed() || empty($wp_query->comments)) {
+            return;
+        }
+
+        $wp_query->comments      = self::filter_locked_comments($wp_query->comments);
+        $wp_query->comment_count = count($wp_query->comments);
+    }
+
+    /**
+     * Refuses REST reads of a single comment on a locked post.
+     *
+     * Matched by its handler, since WordPress matches REST routes without regard to case.
+     *
+     * @param mixed            $response The response so far, or null.
+     * @param array            $handler  The route handler.
+     * @param \WP_REST_Request $request  The request.
+     *
+     * @return mixed
+     */
+    public static function block_locked_rest_comment($response, $handler, $request)
+    {
+        $callback = $handler['callback'] ?? null;
+
+        if (
+            is_wp_error($response) ||
+            !$request instanceof \WP_REST_Request ||
+            !is_array($callback) ||
+            !$callback[0] instanceof \WP_REST_Comments_Controller ||
+            'get_item' !== $callback[1]
+        ) {
+            return $response;
+        }
+
+        $comment_id = (int) $request['id'];
+        $comment    = $comment_id > 0 ? get_comment($comment_id) : null;
+
+        if ($comment instanceof \WP_Comment && self::is_comment_access_blocked((int) $comment->comment_post_ID)) {
+            return new WP_Error(
+                'rest_cannot_read',
+                __('Sorry, you are not allowed to read this comment.', 'memberpress'),
+                ['status' => rest_authorization_required_code()]
+            );
+        }
+
+        return $response;
     }
 
     /**
@@ -571,8 +785,45 @@ class MeprRulesCtrl extends MeprCptCtrl
     public static function add_meta_boxes()
     {
         add_meta_box('memberpress-rule-meta', __('Content & Access', 'memberpress'), 'MeprRulesCtrl::rule_meta_box', MeprRule::$cpt, 'normal', 'high');
-        add_meta_box('memberpress-rule-drip', __('Drip / Expiration', 'memberpress'), 'MeprRulesCtrl::rule_drip_meta_box', MeprRule::$cpt, 'normal', 'high');
-        add_meta_box('memberpress-rule-unauth', __('Unauthorized Access', 'memberpress'), 'MeprRulesCtrl::rule_unauth_meta_box', MeprRule::$cpt, 'normal', 'high');
+        add_meta_box(
+            'memberpress-rule-unauth',
+            __('Unauthorized Access', 'memberpress'),
+            'MeprRulesCtrl::rule_unauth_meta_box',
+            MeprRule::$cpt,
+            'normal'
+        );
+    }
+
+    /**
+     * Check whether a rule is being saved from the rule editor's form for that
+     * rule.
+     *
+     * An autosave, an AJAX request, another screen such as moving the rule to
+     * the trash, and code saving another rule during the same request are not.
+     *
+     * @param  integer $post_id The rule being saved.
+     * @return boolean
+     */
+    public static function is_editor_save(int $post_id): bool
+    {
+        if (
+            !wp_verify_nonce(
+                sanitize_text_field(wp_unslash($_POST[MeprRule::$mepr_nonce_str] ?? '')),
+                MeprRule::$mepr_nonce_str . wp_salt()
+            )
+        ) {
+            return false;
+        }
+
+        if ((int) ($_POST['post_ID'] ?? 0) !== $post_id) {
+            return false;
+        }
+
+        if (defined('DOING_AUTOSAVE') && DOING_AUTOSAVE) {
+            return false;
+        }
+
+        return !wp_doing_ajax();
     }
 
     /**
@@ -580,38 +831,20 @@ class MeprRulesCtrl extends MeprCptCtrl
      *
      * @param integer $post_id The ID of the post.
      *
-     * @return integer|void
+     * @return void
      */
-    public static function save_postdata($post_id)
+    public static function save_postdata(int $post_id): void
     {
-        $post = get_post($post_id);
-
-        if (!wp_verify_nonce((isset($_POST[MeprRule::$mepr_nonce_str])) ? sanitize_text_field(wp_unslash($_POST[MeprRule::$mepr_nonce_str])) : '', MeprRule::$mepr_nonce_str . wp_salt())) {
-            return $post_id; // Nonce prevents meta data from being wiped on move to trash.
-        }
-
-        if (defined('DOING_AUTOSAVE') && DOING_AUTOSAVE) {
-            return $post_id;
-        }
-
-        if (defined('DOING_AJAX')) {
+        if (!self::is_editor_save($post_id)) {
             return;
         }
+
+        $post = get_post($post_id);
 
         if (!empty($post) && $post->post_type === MeprRule::$cpt) {
             $rule                        = new MeprRule($post_id);
             $rule->mepr_type             = sanitize_text_field(wp_unslash($_POST[MeprRule::$mepr_type_str] ?? ''));
             $rule->mepr_content          = (('partial' !== $rule->mepr_type && isset($_POST[MeprRule::$mepr_content_str])) ? sanitize_text_field(wp_unslash($_POST[MeprRule::$mepr_content_str] ?? '')) : '');
-            $rule->drip_enabled          = isset($_POST[MeprRule::$drip_enabled_str]);
-            $rule->drip_amount           = sanitize_text_field(wp_unslash($_POST[MeprRule::$drip_amount_str] ?? ''));
-            $rule->drip_unit             = sanitize_text_field(wp_unslash($_POST[MeprRule::$drip_unit_str] ?? ''));
-            $rule->drip_after            = sanitize_text_field(wp_unslash($_POST[MeprRule::$drip_after_str] ?? ''));
-            $rule->drip_after_fixed      = sanitize_text_field(wp_unslash($_POST[MeprRule::$drip_after_fixed_str] ?? ''));
-            $rule->expires_enabled       = isset($_POST[MeprRule::$expires_enabled_str]);
-            $rule->expires_amount        = sanitize_text_field(wp_unslash($_POST[MeprRule::$expires_amount_str] ?? ''));
-            $rule->expires_unit          = sanitize_text_field(wp_unslash($_POST[MeprRule::$expires_unit_str] ?? ''));
-            $rule->expires_after         = sanitize_text_field(wp_unslash($_POST[MeprRule::$expires_after_str] ?? ''));
-            $rule->expires_after_fixed   = sanitize_text_field(wp_unslash($_POST[MeprRule::$expires_after_fixed_str] ?? ''));
             $rule->unauth_excerpt_type   = sanitize_text_field(wp_unslash($_POST[MeprRule::$unauth_excerpt_type_str] ?? ''));
             $rule->unauth_excerpt_size   = sanitize_text_field(wp_unslash($_POST[MeprRule::$unauth_excerpt_size_str] ?? ''));
             $rule->unauth_message_type   = sanitize_text_field(wp_unslash($_POST[MeprRule::$unauth_message_type_str] ?? ''));
@@ -619,8 +852,6 @@ class MeprRulesCtrl extends MeprCptCtrl
             $rule->unauth_login          = sanitize_text_field(wp_unslash($_POST[MeprRule::$unauth_login_str] ?? ''));
             $rule->auto_gen_title        = isset($_POST[MeprRule::$auto_gen_title_str]) && $_POST[MeprRule::$auto_gen_title_str] === 'true';
             $rule->unauth_modern_paywall = isset($_POST[MeprRule::$unauth_modern_paywall_str]);
-
-            $rule->is_mepr_content_regexp = isset($_POST[MeprRule::$is_mepr_content_regexp_str]);
 
             $rule->store_meta();
 
@@ -669,20 +900,6 @@ class MeprRulesCtrl extends MeprCptCtrl
         $rule = new MeprRule($post_id);
 
         MeprView::render('/admin/rules/form', get_defined_vars());
-    }
-
-    /**
-     * Displays the rule drip meta box.
-     *
-     * @return void
-     */
-    public static function rule_drip_meta_box()
-    {
-        global $post_id;
-
-        $rule = new MeprRule($post_id);
-
-        MeprView::render('/admin/rules/drip_form', get_defined_vars());
     }
 
     /**
@@ -831,37 +1048,27 @@ class MeprRulesCtrl extends MeprCptCtrl
                 ]),
             ];
 
-            wp_register_style('mepr-jquery-ui-smoothness', MEPR_CSS_URL . '/vendor/jquery-ui/smoothness.min.css', [], '1.13.3');
-            wp_enqueue_style('jquery-ui-timepicker-addon', MEPR_CSS_URL . '/vendor/jquery-ui-timepicker-addon.css', ['mepr-jquery-ui-smoothness'], MEPR_VERSION);
-            wp_register_script('mepr-timepicker-js', MEPR_JS_URL . '/vendor/jquery-ui-timepicker-addon.js', ['jquery-ui-datepicker'], MEPR_VERSION);
-            wp_register_script('mepr-date-picker-js', MEPR_JS_URL . '/date_picker.js', ['mepr-timepicker-js'], MEPR_VERSION);
+            wp_enqueue_style(
+                'mepr-jquery-ui-smoothness',
+                MEPR_CSS_URL . '/vendor/jquery-ui/smoothness.min.css',
+                [],
+                '1.13.3'
+            );
             wp_register_script('rule-form-validator', MEPR_JS_URL . '/vendor/jquery.form-validator.min.js', ['jquery'], '2.3.26');
             wp_dequeue_script('autosave'); // Disable auto-saving
             // Need mepr-rules-js to load in the footer since this script doesn't fully use document.ready().
-            wp_enqueue_script('mepr-rules-js', MEPR_JS_URL . '/admin_rules.js', ['jquery','jquery-ui-autocomplete','mepr-date-picker-js','rule-form-validator'], MEPR_VERSION, true);
+            wp_enqueue_script(
+                'mepr-rules-js',
+                MEPR_JS_URL . '/admin_rules.js',
+                ['jquery', 'jquery-ui-autocomplete', 'rule-form-validator'],
+                MEPR_VERSION,
+                true
+            );
             wp_register_style('mepr-simplegrid', MEPR_CSS_URL . '/vendor/simplegrid.css', [], MEPR_VERSION);
             wp_enqueue_style('mepr-rules-css', MEPR_CSS_URL . '/admin-rules.css', ['mepr-simplegrid'], MEPR_VERSION);
             wp_localize_script('mepr-rules-js', 'MeprRule', $rules_json);
             wp_enqueue_script('mepr-helpers', MEPR_JS_URL . '/mphelpers.js', ['suggest'], MEPR_VERSION);
         }
-    }
-
-    /**
-     * Modifies the rewrite rules.
-     *
-     * @param string $rules The existing rewrite rules.
-     *
-     * @return string The modified rewrite rules
-     */
-    public static function mod_rewrite_rules($rules)
-    {
-        // Disable Rewrite Rules is ticked, so leave .htaccess alone.
-        if (MeprOptions::fetch()->disable_mod_rewrite) {
-            return $rules;
-        }
-
-        // Our block goes *after* WordPress's, which only handles URLs that aren't real files.
-        return $rules . MeprFileGuard::rewrite_rules($rules);
     }
 
     /**
@@ -1107,9 +1314,9 @@ class MeprRulesCtrl extends MeprCptCtrl
      * Deprecated
      * Handles rule authorized capabilities (deprecated).
      *
-     * @param array  $caps The capabilities for the user.
-     * @param string $cap  The capability being checked.
-     * @param array  $args Additional arguments.
+     * @param array    $caps The capabilities for the user.
+     * @param string[] $cap  The capabilities being checked.
+     * @param array    $args Additional arguments.
      *
      * @return array Modified capabilities
      */
@@ -1131,7 +1338,7 @@ class MeprRulesCtrl extends MeprCptCtrl
         $user = new MeprUser($args[1]);
         $rule = new MeprRule($rule_id);
 
-        if ($rule->ID <= 0 || !$rule->has_dripped() || $rule->has_expired()) {
+        if ($rule->ID <= 0 || !$rule->has_dripped($user->ID) || $rule->has_expired($user->ID)) {
             return $caps;
         }
         if ($user->has_access_from_rule($rule_id)) {
@@ -1144,9 +1351,9 @@ class MeprRulesCtrl extends MeprCptCtrl
     /**
      * Is the user active on any membership, one specific rule or one specific membership?
      *
-     * @param array  $caps The capabilities for the user.
-     * @param string $cap  The capability being checked.
-     * @param array  $args Additional arguments.
+     * @param array    $caps The capabilities for the user.
+     * @param string[] $cap  The capabilities being checked.
+     * @param array    $args Additional arguments.
      *
      * @return array Modified capabilities
      */
@@ -1162,11 +1369,12 @@ class MeprRulesCtrl extends MeprCptCtrl
         // This allows "Logged Out (Guest)" and "Logged In" rules to work with current_user_can.
         if (isset($args[2]) && preg_match('/^rules?\s*[=:_-]?\s*((\d+\s*,\s*)*\d+)$/i', $args[2], $m)) {
             $rule_ids = array_map('trim', explode(',', $m[1]));
+            $user_id  = (int) ($args[1] ?? 0);
 
             foreach ($rule_ids as $rule_id) {
                 $rule = new MeprRule($rule_id);
 
-                if ($rule->ID <= 0 || !$rule->has_dripped() || $rule->has_expired()) {
+                if ($rule->ID <= 0 || !$rule->has_dripped($user_id) || $rule->has_expired($user_id)) {
                     continue;
                 }
 
@@ -1223,8 +1431,8 @@ class MeprRulesCtrl extends MeprCptCtrl
 
                     if (is_array($rule_ids) && !empty($rule_ids)) {
                         foreach ($rule_ids as $rule_id) {
-                              $rule = new MeprRule($rule_id);
-                            if ($rule->ID <= 0 || !$rule->has_dripped() || $rule->has_expired()) {
+                            $rule = new MeprRule($rule_id);
+                            if ($rule->ID <= 0 || !$rule->has_dripped($user->ID) || $rule->has_expired($user->ID)) {
                                 continue;
                             }
                             if ($user->has_access_from_rule($rule_id)) {
@@ -1368,7 +1576,7 @@ class MeprRulesCtrl extends MeprCptCtrl
         // If no content is added, force the status to draft.
         if (empty($mepr_rules_content)) {
             // Unhook so it doesn't loop infinitely.
-            remove_action('save_post', 'MeprRulesCtrl::save_postdata');
+            remove_action('save_post_' . MeprRule::$cpt, 'MeprRulesCtrl::save_postdata');
 
             // Update the post status to draft.
             $rule_post = [
@@ -1378,7 +1586,7 @@ class MeprRulesCtrl extends MeprCptCtrl
             wp_update_post($rule_post);
 
             // Hook it again.
-            add_action('save_post', 'MeprRulesCtrl::save_postdata');
+            add_action('save_post_' . MeprRule::$cpt, 'MeprRulesCtrl::save_postdata');
             MeprUtils::debug_log("Rule (#{$post_id}) content can't be empty. Post status forced to 'draft'");
         }
     }

@@ -4,7 +4,7 @@
 Plugin Name: MemberPress Pro 30 (Legacy)
 Plugin URI: https://memberpress.com/
 Description: The membership plugin that makes it easy to accept payments for access to your content and digital products.
-Version: 1.14.4
+Version: 1.14.5
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 7.4

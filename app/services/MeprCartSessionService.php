@@ -756,7 +756,7 @@ class MeprCartSessionService
     /**
      * Whether the current user may purchase this product for themselves (non-gift).
      *
-     * Combines already_subscribed_block_message() with core who-can-purchase rules.
+     * Combines already_subscribed_block_message() with core_can_you_buy_me().
      * Ignores gifting's mepr_can_you_buy_me_override. Pass gift_intent in $item_meta only
      * when evaluating an explicit gift line.
      *

@@ -69,6 +69,7 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
             delete_option('mepr_authenticator_account_email');
             delete_option('mepr_authenticator_secret_token');
             delete_option('mepr_authenticator_user_uuid');
+            MeprStripeFeeService::clear_all_caches();
             wp_safe_redirect(admin_url());
             exit;
         }
@@ -142,6 +143,7 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
         }
 
         update_option('mepr_authenticator_site_uuid', $site_uuid);
+        MeprStripeFeeService::clear_all_caches();
 
         if (isset($_GET['stripe_connect']) && 'true' === $_GET['stripe_connect'] && isset($_GET['method_id']) && ! empty($_GET['method_id'])) {
             wp_redirect(MeprStripeGateway::get_stripe_connect_url(sanitize_text_field(wp_unslash($_GET['method_id'])))); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect
@@ -306,6 +308,16 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
             delete_option('mepr_authenticator_account_email');
             delete_option('mepr_authenticator_secret_token');
             delete_option('mepr_authenticator_user_uuid');
+        } else {
+            $reason = is_wp_error($response)
+                ? $response->get_error_message()
+                : 'HTTP ' . wp_remote_retrieve_response_code($response);
+
+            if (isset($body['error']) && is_string($body['error'])) {
+                $reason .= ' ' . $body['error'];
+            }
+
+            MeprUtils::debug_log('Authenticator disconnect failed: ' . $reason);
         }
 
         wp_safe_redirect(remove_query_arg(['mepr-disconnect', 'nonce']));
@@ -450,9 +462,9 @@ class MeprAuthenticatorCtrl extends MeprBaseCtrl
      * Resolves the product slug used on Authentication service routes
      *
      * The product segment identifies the brand the site registers as with the
-     * auth service. Generated brand builds that register under their own
-     * product slug filter this; the default keeps the existing MemberPress
-     * connect and disconnect routes unchanged.
+     * auth service, and so the brand whose accounts the connect page signs in
+     * with. The default is MemberPress; generated brand builds that register
+     * under their own product slug filter this.
      *
      * @return string
      */

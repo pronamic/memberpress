@@ -233,6 +233,9 @@ class MeprDrmHelper
     /**
      * Get DRM information based on status, event, and purpose.
      *
+     * A warning with a message asks the site's gateways for the license fee,
+     * which can make one cached request to the payment service.
+     *
      * @param string $drm_status The DRM status.
      * @param string $event_name The event name.
      * @param string $purpose    The purpose of the information.
@@ -382,63 +385,106 @@ class MeprDrmHelper
     }
 
     /**
-     * Get the unlicensed-fee disclosure sentence shown on every DRM surface.
+     * Asks each of the site's gateways whether an active license would lower
+     * the fee the site will be charged through it, and combines the answers.
      *
-     * The sentence states the rate charged on each transaction while the
-     * license is inactive. Returns an empty string when the brand does not
-     * define a disclosure percentage (or it rounds to zero).
+     * The first unknown answer ends the lookup, since it leaves the warnings
+     * nothing to say whatever the other gateways answer. Each gateway's lookup
+     * is cached, so every warning built in a request shares one lookup.
      *
-     * @param float|null $percent Optional percentage; null resolves it from the brand config.
-     *
-     * @return string The fee disclosure sentence, or an empty string when the brand opted out.
+     * @return MeprLicenseFee
      */
-    public static function get_fee_disclosure(?float $percent = null): string
+    public static function site_license_fee(): MeprLicenseFee
     {
-        $display = self::format_fee_disclosure_percent($percent);
+        $fees = [];
 
-        if ('' === $display) {
+        foreach (MeprOptions::fetch()->payment_methods(false) as $gateway) {
+            $fee = $gateway->license_fee();
+
+            if ($fee->is_unknown()) {
+                return $fee;
+            }
+
+            $fees[] = $fee;
+        }
+
+        return MeprLicenseFee::combine(...$fees);
+    }
+
+    /**
+     * Get the license-fee sentence for a DRM surface.
+     *
+     * A fee is mentioned only when an active license would lower one the site
+     * will be charged; no fee and an unknown answer say nothing. The sentence
+     * quotes the fee without an active license and never the licensed rate.
+     *
+     * @param MeprLicenseFee $fee   The combined answer of the site's gateways.
+     * @param boolean        $modal Whether the sentence follows the locked modal's own text.
+     *
+     * @return string The sentence, or an empty string when there is nothing to say.
+     */
+    public static function fee_disclosure(MeprLicenseFee $fee, bool $modal = false): string
+    {
+        $percent = $fee->percent();
+
+        if ($percent === null) {
             return '';
         }
 
+        $display = number_format_i18n($percent, self::percent_decimals($percent));
+
+        if ($modal) {
+            return sprintf(
+                // Translators: %s: fee percentage, may include decimals. "rates": the fee rates charged.
+                __('Also note: at current rates, a %s%% transaction fee will apply to all Stripe payments on your site without an active license.', 'memberpress'),
+                $display
+            );
+        }
+
         return sprintf(
-            // Translators: %s: fee percentage, a number that may include decimals.
-            __('Note: without an active license, a %s%% fee applies to each transaction.', 'memberpress'),
+            // Translators: %s: fee percentage, may include decimals. "rates": the fee rates charged.
+            __('Note: at current rates, a %s%% transaction fee will apply to all Stripe payments on your site without an active license.', 'memberpress'),
             $display
         );
     }
 
     /**
-     * Format the fee-disclosure percentage for user-facing copy.
+     * Count the decimals a percent rounded to two places needs: none for 5,
+     * one for 4.9 and two for 4.95.
      *
-     * The single formatter for every DRM surface that prints the percentage,
-     * so the number cannot drift between the notices, emails, and the locked
-     * modal. Bounds the value to two decimal places (the service-side
-     * precision) and trims trailing zeros, so a config value like 3.3333
-     * reads as "3.33" and 3.0 as "3". A percentage that is not positive after
-     * rounding formats as an empty string — callers must render no disclosure
-     * rather than copy with a blank number in it.
+     * @param float $percent The percent, rounded to two places.
      *
-     * The default resolves from the `drm_fee_disclosure_percent` brand-config
-     * key. It is display-only (the fee actually charged is decided
-     * server-side) and a brand-level opt-in: brands that participate in the
-     * unlicensed application-fee program define the key in
-     * brand/data/config.php in sync with the server-side rate; brands without
-     * the key (or with 0) show no fee disclosure.
-     *
-     * @param float|null $percent Optional percentage; null resolves it from the brand config.
-     *
-     * @return string The display percentage, or an empty string when there is nothing to disclose.
+     * @return integer The number of decimals to print.
      */
-    public static function format_fee_disclosure_percent(?float $percent = null): string
+    private static function percent_decimals(float $percent): int
     {
-        $percent ??= (float) MeprUtils::get_brand_config_value('drm_fee_disclosure_percent', 0.0);
-        $percent   = round($percent, 2);
+        return strlen(rtrim(substr(sprintf('%.2F', $percent), -2), '0'));
+    }
 
-        if ($percent <= 0) {
-            return '';
+    /**
+     * Adds the license-fee sentence to a warning's information.
+     *
+     * The sentence is stored under `fee_disclosure` as plain text and
+     * appended, escaped, to the HTML message. A warning without a message
+     * asks no gateway and gets no sentence.
+     *
+     * @param array $info The warning's information, with its message.
+     *
+     * @return array The information with the sentence added.
+     */
+    private static function with_fee_disclosure(array $info): array
+    {
+        $info['fee_disclosure'] = '';
+
+        if ($info['message'] !== '') {
+            $info['fee_disclosure'] = self::fee_disclosure(self::site_license_fee());
         }
 
-        return rtrim(rtrim(number_format($percent, 2, '.', ''), '0'), '.');
+        if ($info['fee_disclosure'] !== '') {
+            $info['message'] .= '<p>' . esc_html($info['fee_disclosure']) . '</p>';
+        }
+
+        return $info;
     }
 
     /**
@@ -551,12 +597,9 @@ class MeprDrmHelper
                 $additional_instructions = '';
         }
 
-        $fee_disclosure = self::get_fee_disclosure();
-        if ('' !== $message && '' !== $fee_disclosure) {
-            $message .= '<p>' . $fee_disclosure . '</p>';
-        }
-
-        return compact('heading', 'color', 'message', 'simple_message', 'help_message', 'label', 'activation_link', 'account_link', 'support_link', 'pricing_link', 'admin_notice_view', 'additional_instructions', 'fee_disclosure');
+        return self::with_fee_disclosure(
+            compact('heading', 'color', 'message', 'simple_message', 'help_message', 'label', 'activation_link', 'account_link', 'support_link', 'pricing_link', 'admin_notice_view', 'additional_instructions')
+        );
     }
 
     /**
@@ -645,12 +688,9 @@ class MeprDrmHelper
                 $additional_instructions = '';
         }
 
-        $fee_disclosure = self::get_fee_disclosure();
-        if ('' !== $message && '' !== $fee_disclosure) {
-            $message .= '<p>' . $fee_disclosure . '</p>';
-        }
-
-        return compact('heading', 'color', 'message', 'simple_message', 'help_message', 'label', 'activation_link', 'account_link', 'support_link', 'admin_notice_view', 'pricing_link', 'additional_instructions', 'fee_disclosure');
+        return self::with_fee_disclosure(
+            compact('heading', 'color', 'message', 'simple_message', 'help_message', 'label', 'activation_link', 'account_link', 'support_link', 'admin_notice_view', 'pricing_link', 'additional_instructions')
+        );
     }
 
     /**

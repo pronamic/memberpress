@@ -124,6 +124,34 @@ class MeprTaxRate extends MeprBaseModel
     }
 
     /**
+     * Compute the tax an amount carries at a single blended rate, settling
+     * a tie at the last decimal with the given mode: half up for the tax on
+     * a net price, as Stripe rounds an exclusive price, and half down for
+     * the tax carved out of a gross, which rounds the net half up, as Stripe
+     * splits an inclusive price. The single owner of every rate-based tax
+     * figure.
+     *
+     * @param  float   $amount       The net amount the rate applies to.
+     * @param  float   $rate         The tax rate percentage.
+     * @param  integer $num_decimals The number of decimals.
+     * @param  integer $rounding     PHP_ROUND_HALF_UP or PHP_ROUND_HALF_DOWN.
+     * @return float The rounded tax.
+     */
+    public static function blended_tax(float $amount, float $rate, int $num_decimals, int $rounding): float
+    {
+        $tax_raw = $amount * ($rate / 100.00);
+
+        // PHP 8.4+ rounds the float as stored, so a tie stored a hair off
+        // rounds the wrong way in either mode; settling the product to 6
+        // decimals first keeps the tie exact.
+        if (PHP_VERSION_ID >= 80400) {
+            $tax_raw = round($tax_raw, 6);
+        }
+
+        return round($tax_raw, $num_decimals, $rounding);
+    }
+
+    /**
      * Magic handler for the deprecated 'reversal' attribute.
      *
      * The VAT-removal flag was historically named 'reversal'; reads and

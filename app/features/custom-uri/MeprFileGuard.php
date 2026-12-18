@@ -9,10 +9,11 @@ defined('ABSPATH') || exit;
  *
  * 1. The .htaccess block from rewrite_rules() sends the request to lock.php,
  *    unless it carries a pass for that exact file.
- * 2. lock.php calls handle_request(). If a rule locks the file for this
- *    visitor, they're sent to the login or unauthorized page.
+ * 2. lock.php hands the request to handle_request(). If a rule locks the
+ *    file for this visitor, they're sent to the login or unauthorized page.
  * 3. Otherwise they get a short-lived pass and are redirected back to the
- *    file, which the web server now serves directly.
+ *    file, which the web server now serves directly. When no pass can be
+ *    written, the file is served from PHP instead.
  *
  * A pass is an empty marker file at "{pass dir}/{token}/{request path}", and
  * the cookie holds {token}. The web server checks that the marker exists for
@@ -49,15 +50,15 @@ class MeprFileGuard
         $pass_dir  = self::htaccess_escape(self::pass_dir_path());
         $site_root = str_replace(' ', '\\ ', preg_quote(wp_normalize_path(ABSPATH))); // A regex: preg_quote() already escapes parentheses.
 
-        $lock_path       = self::url_path(MEPR_URL . '/lock.php');
+        $lock_path       = MeprRoutedFile::entry_url_path();
         $no_protect_dirs = MeprHooks::apply_filters(
             'mepr_rewrite_rules_no_protect_dirs',
             ['wp-admin', 'wp-includes', 'wp-content/plugins', 'wp-content/themes'],
             $rules
         );
-        $protect_types   = self::protect_types($rules);
+        $protect_types   = MeprRoutedFile::file_types($rules);
 
-        $block  = "\n# BEGIN MemberPress Rules\n";
+        $block  = "\n# BEGIN " . MeprHtaccess::MARKER . "\n";
         $block .= "<IfModule mod_rewrite.c>\n\n";
 
         // Serve the file if the cookie's token has a pass for this exact path.
@@ -75,47 +76,23 @@ class MeprFileGuard
         $block .= "RewriteRule . {$lock_path} [L]\n\n";
 
         $block .= "</IfModule>\n";
-        $block .= "# END MemberPress Rules\n";
+        $block .= '# END ' . MeprHtaccess::MARKER . "\n";
 
         return MeprHooks::apply_filters('mepr_rewrite_rules', $block, $rules);
     }
 
     /**
-     * Gets the file types the .htaccess block routes to lock.php.
+     * Handles a request that the .htaccess block sent to lock.php, then exits.
      *
-     * @param string $rules The rules WordPress is writing, passed to the filter.
-     *
-     * @return string[] Lowercase extensions.
-     */
-    public static function protect_types(string $rules = ''): array
-    {
-        $types = MeprHooks::apply_filters(
-            'mepr_rewrite_rules_protect_types',
-            ['zip', 'gz', 'tar', 'rar', 'doc', 'docx', 'xls', 'xlsx', 'xlsm', 'pdf', 'mp4', 'm4v', 'mp3', 'ts', 'key', 'm3u8'],
-            $rules
-        );
-
-        return array_map('strtolower', (array) $types);
-    }
-
-    /**
-     * Handles a request that the .htaccess block sent to lock.php.
+     * @param string $path        The clean path the web server would serve.
+     * @param string $query       The query string, without "?".
+     * @param string $request_uri The raw REQUEST_URI.
      *
      * @return void
      */
-    public static function handle_request(): void
+    public static function handle_request(string $path, string $query, string $request_uri): void
     {
-        $request_uri = wp_unslash($_SERVER['REQUEST_URI'] ?? ''); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- normalize_path() validates it.
-        $path        = self::normalize_path((string) $request_uri);
-
-        // Unusable paths, and lock.php itself, which would redirect to itself forever.
-        if ($path === null || strcasecmp(rtrim($path, '/'), self::url_path(MEPR_URL . '/lock.php')) === 0) {
-            status_header(404);
-            exit;
-        }
-
-        $query = (string) wp_parse_url((string) $request_uri, PHP_URL_QUERY);
-        $url   = self::home_origin() . self::encode_path($path) . ($query === '' ? '' : '?' . $query);
+        $url = self::home_origin() . self::encode_path($path) . ($query === '' ? '' : '?' . $query);
 
         // Passes are host-bound cookies, so first move the visitor onto the site's own host.
         if (!self::is_home_host()) {
@@ -124,11 +101,11 @@ class MeprFileGuard
 
         self::clean_expired_passes();
 
-        if (self::is_locked($path, $query, (string) $request_uri)) {
+        if (self::is_locked($path, $query, $request_uri)) {
             MeprUtils::wp_redirect(self::unauthorized_url($url));
         }
 
-        $file = self::resolve_file($path);
+        $file = MeprRoutedFile::resolve_file($path);
 
         /*
          * A pass for this file came back here, so the server didn't honor it: its
@@ -136,67 +113,23 @@ class MeprFileGuard
          * the visitor isn't caught in a redirect loop, and rewrite the block.
          */
         if (self::has_pass($path)) {
-            self::refresh_rewrite_rules();
-            self::serve_file($file);
+            MeprHtaccess::rewrite();
+            MeprRoutedFile::serve($file);
         }
 
         if ($file !== null && is_dir($file)) {
             self::serve_directory($path, $file);
         }
 
-        // Without a pass the redirect would come straight back here, forever.
+        /*
+         * Without a pass the redirect would come straight back here, forever.
+         * The visitor has passed the rule check, so serve the file from PHP.
+         */
         if (self::grant_pass($path) === '') {
-            status_header(500);
-            exit;
+            MeprRoutedFile::serve($file);
         }
 
         MeprUtils::wp_redirect($url);
-    }
-
-    /**
-     * Turns a raw request URI into the path the web server will serve.
-     *
-     * Drops the query string, decodes percent-escapes once, merges repeated
-     * slashes and resolves "." and ".." segments, the way Apache does before
-     * it maps a URL onto the disk.
-     *
-     * @param string $request_uri The raw REQUEST_URI.
-     *
-     * @return string|null The clean path starting with "/", or null if it climbs above the root or holds bad bytes.
-     */
-    public static function normalize_path(string $request_uri): ?string
-    {
-        $path = (string) preg_replace('#^https?://[^/]*#i', '', $request_uri);
-        $path = rawurldecode((string) strtok($path, '?#'));
-
-        if ($path === '' || $path[0] !== '/' || preg_match('/[\x00-\x1f\x7f\\\\]/', $path)) {
-            return null;
-        }
-
-        $segments = [];
-        foreach (explode('/', $path) as $segment) {
-            if ($segment === '' || $segment === '.') {
-                continue;
-            }
-
-            if ($segment === '..') {
-                if (array_pop($segments) === null) {
-                    return null;
-                }
-                continue;
-            }
-
-            $segments[] = $segment;
-        }
-
-        $clean = '/' . implode('/', $segments);
-
-        // Keep a trailing slash so directory requests stay directory requests.
-        if ($segments && substr($path, -1) === '/') {
-            $clean .= '/';
-        }
-
-        return $clean;
     }
 
     /**
@@ -408,7 +341,14 @@ class MeprFileGuard
      */
     public static function pass_dir(): string
     {
-        return MeprRule::rewrite_rule_file_dir();
+        $pass_dir = self::pass_dir_path();
+
+        if (!is_dir($pass_dir) && !wp_mkdir_p($pass_dir)) {
+            MeprUtils::debug_log("Could not create the file pass folder: $pass_dir");
+            return '';
+        }
+
+        return $pass_dir;
     }
 
     /**
@@ -493,85 +433,6 @@ class MeprFileGuard
     }
 
     /**
-     * Streams a file the visitor has access to, then exits.
-     *
-     * @param string|null $file The file on disk.
-     *
-     * @return void
-     */
-    private static function serve_file(?string $file): void
-    {
-        // Only file types the rewrite block protects, never scripts or config files.
-        $extension = strtolower(pathinfo((string) $file, PATHINFO_EXTENSION));
-        if ($file === null || !is_file($file) || !in_array($extension, self::protect_types(), true)) {
-            status_header(404);
-            exit;
-        }
-
-        $type = wp_check_filetype($file)['type'];
-
-        // Stream straight out instead of holding the whole file in an output buffer.
-        while (ob_get_level() > 0) {
-            ob_end_clean();
-        }
-
-        nocache_headers();
-        header('Content-Type: ' . ($type ? $type : 'application/octet-stream'));
-        header('Content-Length: ' . filesize($file));
-        readfile($file); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_readfile
-        exit;
-    }
-
-    /**
-     * Rewrites .htaccess at most once an hour, so a stale MemberPress block gets replaced.
-     *
-     * @return void
-     */
-    private static function refresh_rewrite_rules(): void
-    {
-        if (get_transient('mepr_file_guard_rules_refreshed')) {
-            return;
-        }
-
-        set_transient('mepr_file_guard_rules_refreshed', 1, HOUR_IN_SECONDS);
-
-        // WordPress's flush_rewrite_rules() only writes .htaccess when these admin helpers are loaded.
-        if (!function_exists('get_home_path')) {
-            require_once ABSPATH . 'wp-admin/includes/file.php';
-        }
-        if (!function_exists('save_mod_rewrite_rules')) {
-            require_once ABSPATH . 'wp-admin/includes/misc.php';
-        }
-        MeprUtils::flush_rewrite_rules();
-    }
-
-    /**
-     * Maps a clean URL path onto the disk.
-     *
-     * @param string $path The clean path.
-     *
-     * @return string|null The file or directory, or null if it doesn't exist.
-     */
-    private static function resolve_file(string $path): ?string
-    {
-        // The clean path has no ".." segments, so joining it to a root can't climb out of it.
-        $doc_root = untrailingslashit((string) ($_SERVER['DOCUMENT_ROOT'] ?? '')); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- set by the web server, not the visitor.
-        if ($doc_root !== '' && file_exists($doc_root . $path)) {
-            return $doc_root . $path;
-        }
-
-        // Fall back to the WordPress root: URLs under site_url() map onto ABSPATH.
-        $site_path = rtrim(self::url_path(site_url()), '/');
-        if ($site_path !== '' && strpos($path, $site_path . '/') !== 0) {
-            return null;
-        }
-
-        $file = ABSPATH . ltrim(substr($path, strlen($site_path)), '/');
-
-        return file_exists($file) ? $file : null;
-    }
-
-    /**
      * Builds the login or unauthorized URL for a locked file.
      *
      * @param string $url The file's URL.
@@ -602,18 +463,6 @@ class MeprFileGuard
     private static function encode_path(string $path): string
     {
         return implode('/', array_map('rawurlencode', explode('/', $path)));
-    }
-
-    /**
-     * Gets the path part of a URL.
-     *
-     * @param string $url The URL.
-     *
-     * @return string
-     */
-    private static function url_path(string $url): string
-    {
-        return (string) wp_parse_url($url, PHP_URL_PATH);
     }
 
     /**

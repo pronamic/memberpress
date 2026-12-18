@@ -117,14 +117,18 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
     }
 
     /**
-     * Log data for debugging purposes.
+     * Log data for debugging purposes, without Class N or Class P values or the text PayPal sent back.
      *
      * @param  mixed $data The data to log.
      * @return void
      */
     public function log($data)
     {
-        MeprUtils::debug_log('', [$data], WP_CONTENT_DIR . '/paypal-connect.log');
+        MeprUtils::debug_log(
+            '',
+            [MeprGatewayLogRedactor::redact($data)],
+            MeprUtils::protected_log_path('paypal-connect.log')
+        );
     }
 
     /**
@@ -318,56 +322,120 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
     /**
      * Processes a refund for a given transaction.
      *
+     * The refund is recorded only after PayPal answers with a success status and reports it as completed.
+     * A failed request throws a MeprHttpException, and an error answer a MeprRemoteException.
+     *
+     * A sale or capture PayPal reports as already refunded is recorded as refunded, except during a gateway action,
+     * which gets a MeprGatewayStateException. A refund PayPal reports as pending is left unrecorded and returns false
+     * during a gateway action, so the action reports an unknown outcome and keeps its marker. A pending sale refund
+     * also returns false outside a gateway action, and its webhook records it.
+     *
      * @param MeprTransaction $txn The transaction object.
      *
      * @return false|MeprTransaction
-     * @throws MeprGatewayException When refund request fails.
+     * @throws MeprRemoteException       When PayPal answers with an error other than an already refunded sale or capture.
+     * @throws MeprGatewayException      When PayPal accepts the request but does not complete the refund.
+     * @throws MeprGatewayStateException When PayPal reports a sale or capture as already refunded during a gateway action.
      */
     public function process_refund(MeprTransaction $txn)
     {
-        $product = $txn->product();
+        $one_time = $txn->product()->is_one_time_payment();
+        $endpoint = $one_time
+            ? '/v2/payments/captures/' . $txn->trans_num . '/refund'
+            : '/v1/payments/sale/' . $txn->trans_num . '/refund';
 
-        if ($product->is_one_time_payment()) {
-            $txn_number = $txn->trans_num;
-            $options    = [
-                'headers' => [
-                    'Content-Type'                  => 'application/json',
-                    'PayPal-Partner-Attribution-Id' => MeprPayPalConnectCtrl::PAYPAL_BN_CODE,
-                    'Authorization'                 => 'Basic ' . $this->get_pp_basic_auth_token(),
-                ],
-            ];
-            $response   = wp_remote_post($this->settings->rest_api_url . '/v2/payments/captures/' . $txn_number . '/refund', $options);
-            $this->log($response);
-            $response = json_decode(wp_remote_retrieve_body($response), true);
-            $this->log($options);
-        } else {
-            $endpoint = '/v1/payments/sale/' . $txn->trans_num . '/refund';
-            $options  = [
-                'headers' => [
-                    'Content-Type'                  => 'application/json',
-                    'PayPal-Partner-Attribution-Id' => MeprPayPalConnectCtrl::PAYPAL_BN_CODE,
-                    'Authorization'                 => 'Basic ' . $this->get_pp_basic_auth_token(),
-                ],
-            ];
-            $response = wp_remote_post($this->settings->rest_api_url . $endpoint, $options);
-            $this->log($response);
-            $response = json_decode(wp_remote_retrieve_body($response), true);
-            $this->log($options);
-
-            if (isset($response['name']) && $response['name'] === 'TRANSACTION_ALREADY_REFUNDED') {
-                $_POST['parent_txn_id'] = $txn->id;
-
-                return $this->record_refund();
+        try {
+            $response = $this->send_refund_request(
+                $endpoint,
+                $one_time ? MeprGatewayActionService::idempotency_key() : null
+            );
+        } catch (MeprRemoteException $e) {
+            if (($one_time ? 'CAPTURE_FULLY_REFUNDED' : 'TRANSACTION_ALREADY_REFUNDED') !== $e->get_error_code()) {
+                throw $e;
             }
+
+            if (MeprGatewayActionService::is_active()) {
+                throw new MeprGatewayStateException(
+                    esc_html__('This transaction has already been refunded.', 'memberpress')
+                );
+            }
+
+            $_POST['parent_txn_id'] = $txn->id;
+
+            return $this->record_refund();
         }
 
-        if (isset($response['status']) && $response['status'] !== 'COMPLETED') {
+        // A capture refund reports `status`, a sale refund reports `state`.
+        $outcome = strtoupper((string) ($response['status'] ?? $response['state'] ?? ''));
+
+        if ('PENDING' === $outcome && (! $one_time || MeprGatewayActionService::is_active())) {
+            return false;
+        }
+
+        if ('COMPLETED' !== $outcome) {
             throw new MeprGatewayException(esc_html__('Refund request has been done unsuccessfully', 'memberpress'));
         }
 
         $_POST['parent_txn_id'] = $txn->id;
 
         return $this->record_refund();
+    }
+
+    /**
+     * Sends a refund request to PayPal.
+     *
+     * @param  string      $endpoint   The refund path, relative to the REST API URL.
+     * @param  string|null $request_id The idempotency key to send as the PayPal-Request-Id header, or null to omit it.
+     * @return array The decoded response.
+     * @throws MeprHttpException When the request fails before PayPal answers.
+     * @throws MeprRemoteException When PayPal answers with an error. The PayPal issue or error name is the code.
+     */
+    private function send_refund_request(string $endpoint, ?string $request_id = null): array
+    {
+        $this->before_gateway_request();
+
+        $options = [
+            'headers' => [
+                'Content-Type'                  => 'application/json',
+                'PayPal-Partner-Attribution-Id' => MeprPayPalConnectCtrl::PAYPAL_BN_CODE,
+                'Authorization'                 => 'Basic ' . $this->get_pp_basic_auth_token(),
+            ],
+        ];
+
+        if (null !== $request_id) {
+            $options['headers']['PayPal-Request-Id'] = $request_id;
+        }
+
+        $response = wp_remote_post($this->settings->rest_api_url . $endpoint, $options);
+        $this->log($response);
+
+        if (is_wp_error($response)) {
+            throw new MeprHttpException(
+                sprintf(
+                    // Translators: %s: gateway name.
+                    esc_html__('You had an HTTP error connecting to %s', 'memberpress'),
+                    'PayPal'
+                )
+            );
+        }
+
+        $status = (int) wp_remote_retrieve_response_code($response);
+        $body   = json_decode(wp_remote_retrieve_body($response), true);
+        $body   = is_array($body) ? $body : [];
+
+        if ($status < 200 || $status >= 300) {
+            $code = (string) ($body['details'][0]['issue'] ?? $body['name'] ?? '');
+
+            throw new MeprRemoteException(
+                esc_html__('There was an issue with PayPal. Try again later.', 'memberpress'),
+                $code, // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                $status // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            );
+        }
+
+        MeprGatewayActionService::note_write_sent();
+
+        return $body;
     }
 
     /**
@@ -1242,6 +1310,83 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
     }
 
     /**
+     * Records a subscription webhook event while holding the subscription's lock.
+     *
+     * @param  string   $subscr_id The PayPal subscription id from the event.
+     * @param  callable $record    The method that records the event.
+     * @return void
+     */
+    private function record_under_subscription_lock(string $subscr_id, callable $record): void
+    {
+        if ('' === $subscr_id) {
+            return;
+        }
+
+        $_REQUEST['subscr_id'] = $subscr_id;
+
+        $sub = MeprSubscription::get_one_by_subscr_id($subscr_id);
+
+        if (empty($sub->id)) {
+            $record();
+
+            return;
+        }
+
+        $this->run_webhook_locked(MeprGatewayActionService::subscription_locks((int) $sub->id), $record);
+    }
+
+    /**
+     * Records a refund webhook event for a transaction number, while holding the refund locks.
+     *
+     * @param  string $trans_num The PayPal transaction number of the refunded sale or capture.
+     * @return void
+     */
+    private function record_refund_from_webhook(string $trans_num): void
+    {
+        if ('' === $trans_num) {
+            return;
+        }
+
+        $row = MeprTransaction::get_one_by_trans_num($trans_num);
+
+        if (empty($row->id) || $row->gateway !== $this->id) {
+            return;
+        }
+
+        $txn = new MeprTransaction((int) $row->id);
+
+        $this->run_webhook_locked(
+            MeprGatewayActionService::refund_locks($txn),
+            function () use ($txn) {
+                $_POST['parent_txn_id'] = $txn->id;
+                $this->record_refund();
+            }
+        );
+    }
+
+    /**
+     * Runs a webhook change under locks, and answers with an HTTP error while another request holds one.
+     *
+     * PayPal sends the event again after a non-success answer.
+     *
+     * @param  array<int, array{0: string, 1: int}> $locks    The lock names and TTLs.
+     * @param  callable                             $callback The change to run.
+     * @return void
+     */
+    private function run_webhook_locked(array $locks, callable $callback): void
+    {
+        try {
+            MeprGatewayActionService::synchronized($locks, $callback, MeprGatewayActionService::WEBHOOK_LOCK_WAIT);
+        } catch (MeprGatewayLockedException $e) {
+            wp_die(
+                esc_html__('This record is being updated. Please try again.', 'memberpress'),
+                '',
+                ['response' => 503]
+            );
+        }
+    }
+
+    /**
      * Validates the payment form before a payment is processed
      *
      * @param  array $errors The errors array.
@@ -1742,19 +1887,20 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
                 }
             }
         } elseif ($request['event_type'] === 'BILLING.SUBSCRIPTION.CANCELLED' || $request['event_type'] === 'BILLING.SUBSCRIPTION.EXPIRED') {
-            $_REQUEST['subscr_id'] = $request['resource']['id'];
-            $this->record_cancel_subscription();
+            $this->record_under_subscription_lock(
+                (string) ($request['resource']['id'] ?? ''),
+                [$this, 'record_cancel_subscription']
+            );
         } elseif ($request['event_type'] === 'BILLING.SUBSCRIPTION.SUSPENDED') {
-            $_REQUEST['subscr_id'] = $request['resource']['id'];
-            $this->record_suspend_subscription();
+            $this->record_under_subscription_lock(
+                (string) ($request['resource']['id'] ?? ''),
+                [$this, 'record_suspend_subscription']
+            );
         } elseif ($request['event_type'] === 'PAYMENT.CAPTURE.DENIED') {
             $_POST['txn_id'] = $request['resource']['id'];
             $this->record_payment_failure();
         } elseif ($request['event_type'] === 'PAYMENT.SALE.REFUNDED') {
-            $txn_num                = $request['resource']['sale_id'];
-            $existing_txn           = MeprTransaction::get_one_by_trans_num($txn_num);
-            $_POST['parent_txn_id'] = $existing_txn->id;
-            $this->record_refund();
+            $this->record_refund_from_webhook((string) ($request['resource']['sale_id'] ?? ''));
         } elseif (in_array($request['event_type'], ['PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.CAPTURE.REFUNDED'], true)) {
             $links   = $request['resource']['links'];
             $txn_num = '';
@@ -1766,9 +1912,7 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
                 }
             }
 
-            $existing_txn           = MeprTransaction::get_one_by_trans_num($txn_num);
-            $_POST['parent_txn_id'] = $existing_txn->id;
-            $this->record_refund();
+            $this->record_refund_from_webhook($txn_num);
         } elseif ($request['event_type'] === 'PAYMENT.SALE.COMPLETED') {
             $pp_payment = $this->get_paypal_sale_payment_object($request['resource']['id']);
             $resource   = $request['resource'];
@@ -1966,7 +2110,8 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
      * @param  integer $sub_id The subscription ID.
      * @param  string  $action The action to take.
      * @return void
-     * @throws MeprGatewayException When the PayPal API request fails.
+     * @throws MeprHttpException When the request fails before PayPal answers.
+     * @throws MeprRemoteException When PayPal answers with an error.
      */
     private function update_paypal_payment_profile($sub_id, $action = 'cancel')
     {
@@ -1992,14 +2137,42 @@ class MeprPayPalCommerceGateway extends MeprBasePayPalGateway
         $endpoint = $this->settings->rest_api_url . '/v1/billing/subscriptions/' . $sub->subscr_id . '/' . $action;
         $this->log($endpoint);
 
-        $response      = wp_remote_post($endpoint, $options);
-        $response_code = wp_remote_retrieve_response_code($response);
+        $this->before_gateway_request();
+
+        $response = wp_remote_post($endpoint, $options);
+
+        if (is_wp_error($response)) {
+            $this->log($response);
+
+            throw new MeprHttpException(
+                sprintf(
+                    // Translators: %s: gateway name.
+                    esc_html__('You had an HTTP error connecting to %s', 'memberpress'),
+                    'PayPal'
+                )
+            );
+        }
+
+        $response_code = (int) wp_remote_retrieve_response_code($response);
 
         $this->log($response_code);
 
         if ($response_code < 200 || $response_code >= 300) {
-            throw new MeprGatewayException(esc_html__('There was a problem, try logging in directly at PayPal to update the status of your recurring profile.', 'memberpress'));
+            $body = json_decode(wp_remote_retrieve_body($response), true);
+            $body = is_array($body) ? $body : [];
+            $code = (string) ($body['details'][0]['issue'] ?? $body['name'] ?? '');
+
+            throw new MeprRemoteException(
+                esc_html__(
+                    'There was a problem, try logging in directly at PayPal to update the status of your recurring profile.', // phpcs:ignore Generic.Files.LineLength.TooLong -- One translatable string.
+                    'memberpress'
+                ),
+                $code, // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                $response_code // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+            );
         }
+
+        MeprGatewayActionService::note_write_sent();
 
         $_REQUEST['recurring_payment_id'] = $sub->subscr_id;
     }

@@ -44,6 +44,31 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
     public const HTTP_TIMEOUT = 25;
 
     /**
+     * The transaction meta keys that keep the PayPal order or setup token a
+     * checkout created, by transaction type. Recording replaces `trans_num`, so
+     * a repeated completion finds its transaction through this meta.
+     */
+    private const PAYPAL_ID_META_KEYS = [
+        'payment' => '_mepr_paypal_order_id',
+        'setup'   => '_mepr_paypal_setup_token_id',
+    ];
+
+    /**
+     * Seconds a transaction's completion lock lasts when its request dies
+     * without releasing it: well above the service call and the recording.
+     */
+    private const COMPLETION_LOCK_TTL = 300;
+
+    /**
+     * The statuses with which the service refuses a completion, so nothing was
+     * taken or set up: a bad request, a decline, an unknown order or setup
+     * token, a refunded order and an unprocessable request. Any other 4xx is
+     * about the request itself (its credentials, its method, a timeout or a
+     * rate limit) and says nothing about the order.
+     */
+    private const REFUSAL_STATUSES = [400, 402, 404, 409, 422];
+
+    /**
      * Constructor - Initialize gateway properties.
      */
     public function __construct()
@@ -655,6 +680,8 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         string $endpoint,
         array $data = []
     ): ?array {
+        $this->before_gateway_request();
+
         $method      = strtoupper($method);
         $environment = $this->settings->sandbox ? 'sandbox' : 'production';
         $public_id   = $this->settings->{$environment . '_public_id'};
@@ -681,7 +708,11 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             $args
         );
 
+        $operation = "PayPal Vaulting $method $endpoint";
+
         if (is_wp_error($response)) {
+            MeprUtils::debug_log("$operation failed: " . $response->get_error_message());
+
             throw new MeprHttpException(
                 sprintf(
                     // Translators: %s: gateway name.
@@ -710,14 +741,7 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             }
 
             // Success status but invalid JSON - log and throw.
-            MeprUtils::debug_log(
-                sprintf(
-                    'PayPal Vaulting API returned invalid JSON [%d %s]: Response: %s',
-                    $code,
-                    $method . ' ' . $endpoint,
-                    $body
-                )
-            );
+            MeprUtils::debug_log("$operation returned an unreadable answer: HTTP $code");
 
             throw new MeprRemoteException(
                 wp_kses(__('Payment processor returned invalid response.', 'memberpress'), []),
@@ -726,16 +750,7 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             );
         }
 
-        // Log error responses for debugging.
-        MeprUtils::debug_log(
-            sprintf(
-                'PayPal Vaulting API Error [%d %s]: Request: %s, Response: %s',
-                $code,
-                $method . ' ' . $endpoint,
-                wp_json_encode($data),
-                $body
-            )
-        );
+        MeprUtils::debug_log("$operation failed: " . self::api_failure($code, $body));
 
         // Throw an exception for flow control (message not shown to the user).
         throw new MeprRemoteException(
@@ -743,6 +758,39 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             '',
             (int) $code
         );
+    }
+
+    /**
+     * Why a request to the PayPal Vaulting service failed, for the debug log:
+     * the status, followed by whichever of these the answer gives: PayPal's
+     * error name, the service's error code, decline reason and processor
+     * code, PayPal's first issue, and PayPal's debug id. Only those named
+     * fields are read, each only when it is identifier-shaped, so the
+     * answer's messages and any request data it echoes stay out of the log.
+     *
+     * @param  integer $code The HTTP status of the answer.
+     * @param  string  $body The answer's body.
+     * @return string
+     */
+    private static function api_failure(int $code, string $body): string
+    {
+        $error = json_decode($body, true);
+        $error = is_array($error) ? $error : [];
+
+        return implode(' ', array_merge(
+            ["HTTP $code"],
+            array_filter(
+                [
+                    $error['name'] ?? null,
+                    $error['code'] ?? null,
+                    $error['reason'] ?? null,
+                    $error['processor_code'] ?? null,
+                    $error['details'][0]['issue'] ?? null,
+                    $error['debug_id'] ?? null,
+                ],
+                static fn ($cause): bool => is_string($cause) && preg_match('/^[\w.-]{1,64}\z/', $cause) === 1
+            )
+        ));
     }
 
     /**
@@ -781,40 +829,13 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
 
             $this->reject_stale_sdk_context($prd, $txn, $sub, $cpn instanceof MeprCoupon ? $cpn->post_title : '');
 
-            // Process order bumps and build order data for the PayPal API.
-            list($ob_transactions) = $this->process_order_bumps($prd, $usr, $txn, $sub);
-
-            // One fresh submit-stage quote prices the order, and its lines
-            // land on the very instances the order data reads below, so
-            // the per-item breakdown PayPal validates and the order total
-            // agree by construction. A pricing failure aborts the attempt
-            // (the catch below), never charging a number no surface
-            // displayed.
-            $quote = (new MeprOrderQuoteBuilder())->price_order($txn, $sub, $ob_transactions);
-
-            if ($quote instanceof MeprOrderQuote) {
-                $this->reject_stale_mounted_amount($quote);
-            }
-
-            $request_data = $this->build_order_data($prd, $usr, $txn, $sub, $cpn, $payment_method, $ob_transactions, $return_url);
-
-            // Choose the endpoint based on whether payment is required.
-            $endpoint = $request_data['total'] > 0.00
-                ? 'api/v1/memberpress/paypal/payments'
-                : 'api/v1/memberpress/paypal/setup-tokens';
-
-            // Make the API request to create an order or a setup token.
-            $data = $this->api_request('POST', $endpoint, $request_data);
-
-            // Store the order ID/setup token ID as trans_num on the transaction.
-            $txn->trans_num = $data['id'];
-            $txn->store();
+            $id = $this->create_order_or_setup_token($prd, $usr, $txn, $sub, $cpn, $payment_method, $return_url);
 
             // Return the order ID/setup token ID to the frontend, along with the
             // checkout token that authorizes the completion request for this
             // transaction (see MeprPayPalVaultingCtrl::complete_transaction()).
             wp_send_json_success([
-                'id'             => $data['id'],
+                'id'             => $id,
                 'checkout_token' => $txn->checkout_token(),
             ]);
         } catch (MeprGatewayException $e) {
@@ -825,6 +846,108 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             wp_send_json_error(__('There was an issue processing your payment. Please try again.', 'memberpress'));
         }
     }
+
+    // phpcs:disable Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
+    /**
+     * Create a PayPal order, or a setup token when nothing is due, for a pending transaction.
+     *
+     * Everything that writes the transaction (the order bumps, the pricing and
+     * the new ID) runs under its completion lock and only while it is pending,
+     * so a completion recorded meanwhile, from another tab, is never written
+     * over. The ID becomes the transaction's `trans_num`, and is kept as meta
+     * too, one row per ID, so it is still found once recording replaces
+     * `trans_num`, and a second order on the same transaction keeps the first
+     * one's.
+     *
+     * @param MeprProduct           $prd            The product.
+     * @param MeprUser              $usr            The buyer.
+     * @param MeprTransaction       $txn            The transaction.
+     * @param MeprSubscription|null $sub            The subscription, for a recurring product.
+     * @param MeprCoupon|null       $cpn            The coupon, if one applies.
+     * @param string                $payment_method The payment method type.
+     * @param string                $return_url     The URL PayPal returns the buyer to.
+     *
+     * @return string The PayPal order ID or setup token ID.
+     * @throws MeprGatewayException If the transaction is being completed or is no longer pending.
+     * @throws RuntimeException If the Payments Service answers without an ID.
+     * @throws Exception If pricing or the Payments Service request fails.
+     */
+    private function create_order_or_setup_token(
+        MeprProduct $prd,
+        MeprUser $usr,
+        MeprTransaction $txn,
+        ?MeprSubscription $sub,
+        ?MeprCoupon $cpn,
+        string $payment_method,
+        string $return_url
+    ): string {
+        $lock  = self::completion_lock_name($txn);
+        $token = MeprLock::acquire($lock, self::COMPLETION_LOCK_TTL);
+
+        if ($token === null) {
+            throw new MeprGatewayException(MeprCheckoutCtrl::checkout_already_processed_message()); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Plain translated text, which the checkout shows as text.
+        }
+
+        try {
+            // With the stored transaction still pending under the lock, nothing has recorded it,
+            // so this request's own copy, which carries the checkout's prices, is the one to store.
+            if ((new MeprTransaction($txn->id))->status !== MeprTransaction::$pending_str) {
+                throw new MeprGatewayException(MeprCheckoutCtrl::checkout_already_processed_message()); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Plain translated text, which the checkout shows as text.
+            }
+
+            // Process order bumps and build order data for the PayPal API.
+            list($ob_transactions) = $this->process_order_bumps($prd, $usr, $txn, $sub);
+
+            // One fresh submit-stage quote prices the order, and its lines
+            // land on the very instances the order data reads below, so
+            // the per-item breakdown PayPal validates and the order total
+            // agree by construction. A pricing failure aborts the attempt,
+            // never charging a number no surface displayed.
+            $quote = (new MeprOrderQuoteBuilder())->price_order($txn, $sub, $ob_transactions);
+
+            if ($quote instanceof MeprOrderQuote) {
+                $this->reject_stale_mounted_amount($quote);
+            }
+
+            $request_data = $this->build_order_data(
+                $prd,
+                $usr,
+                $txn,
+                $sub,
+                $cpn,
+                $payment_method,
+                $ob_transactions,
+                $return_url
+            );
+
+            $type = $request_data['total'] > 0.00 ? 'payment' : 'setup';
+            $data = $this->api_request(
+                'POST',
+                $type === 'payment' ? 'api/v1/memberpress/paypal/payments' : 'api/v1/memberpress/paypal/setup-tokens',
+                $request_data
+            );
+
+            $id = $data['id'] ?? null;
+
+            if (!is_string($id) || $id === '') {
+                MeprUtils::debug_log("PayPal Vaulting $type for transaction $txn->id was created without an ID.");
+                throw new RuntimeException('The Payments Service answered without an ID.');
+            }
+
+            if (!$txn->add_meta(self::PAYPAL_ID_META_KEYS[$type], $id)) {
+                MeprUtils::debug_log("PayPal Vaulting $type $id for transaction $txn->id could not be kept as meta.");
+                throw new RuntimeException('The PayPal ID could not be kept as transaction meta.');
+            }
+
+            $txn->trans_num = $id;
+            $txn->store();
+
+            return $id;
+        } finally {
+            MeprLock::release($lock, $token);
+        }
+    }
+    // phpcs:enable Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
 
     /**
      * Reject a submission whose reported SDK context no longer matches
@@ -1223,29 +1346,71 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
     /**
      * Complete a PayPal transaction (capture payment or confirm setup token).
      *
-     * When the capture or confirmation request goes unanswered, gets an answer
-     * the site cannot use other than a refusal (a 4xx), or fails while it is
-     * being recorded, the outcome is reported as unconfirmed. The payment may
-     * have been taken, or the payment method saved and its billing subscription
-     * created.
+     * The outcome is reported as unconfirmed when another request is completing
+     * the same transaction, or when the capture or confirmation request goes
+     * unanswered or gets an answer the site cannot use other than a refusal.
+     * The same goes for any unexpected failure once no other request is
+     * completing it. The payment may have been taken, or the payment method
+     * saved and its billing subscription created. A refusal is an answer with
+     * one of the statuses in REFUSAL_STATUSES.
      *
-     * @param string $id             The PayPal order ID or setup token ID.
-     * @param string $payment_method The payment method type.
-     * @param string $type           The transaction type: 'payment' or 'setup'.
+     * @param MeprTransaction $txn            The transaction the PayPal order or setup token was created for, as found before the lock.
+     * @param string          $id             The PayPal order ID or setup token ID.
+     * @param string          $payment_method The payment method type.
+     * @param string          $type           The transaction type: 'payment' or 'setup'.
      *
      * @return string The 'Thank You' page URL.
      * @throws MeprGatewayException If completion fails, required data is missing, or the result could not be confirmed.
      * @throws MeprRemoteException If the service refused the request.
      */
-    public function complete_transaction(string $id, string $payment_method, string $type): string
+    public function complete_transaction(MeprTransaction $txn, string $id, string $payment_method, string $type): string
     {
-        // Look up the transaction by ID (stored as trans_num).
-        $txn = MeprTransaction::get_instance_by_trans_num($id);
+        // One request at a time completes a transaction, so a repeated completion of the
+        // same order, or of a second order on the same transaction, never records twice.
+        $lock  = self::completion_lock_name($txn);
+        $token = MeprLock::acquire($lock, self::COMPLETION_LOCK_TTL);
 
-        if (!$txn instanceof MeprTransaction) {
-            throw new MeprGatewayException(wp_kses(__('Transaction not found', 'memberpress'), []));
+        if ($token === null) {
+            throw $this->unconfirmed_completion($type, $id, new RuntimeException('Another request is completing it.')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The message is plain translated text from unconfirmed_completion(), escaped where it is shown.
         }
 
+        try {
+            // Read the transaction again now that no other request is completing it.
+            return $this->complete_locked_transaction(new MeprTransaction($txn->id), $id, $payment_method, $type);
+        } catch (MeprGatewayException | MeprRemoteException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            // Anything else may have followed a payment taken or a subscription created.
+            throw $this->unconfirmed_completion($type, $id, $e); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The message is plain translated text from unconfirmed_completion(), escaped where it is shown.
+        } finally {
+            MeprLock::release($lock, $token);
+        }
+    }
+
+    /**
+     * Complete a PayPal transaction while holding its completion lock.
+     *
+     * A completion already recorded answers the 'Thank You' page URL without
+     * asking the service. A purchase whose recording stopped part way is
+     * resumed: the service answers the capture from its records, the
+     * transactions still pending are recorded, and a subscription confirmed
+     * without its first payment gets only that payment.
+     *
+     * @param MeprTransaction $txn            The transaction, read after the lock was acquired.
+     * @param string          $id             The PayPal order ID or setup token ID.
+     * @param string          $payment_method The payment method type.
+     * @param string          $type           The transaction type: 'payment' or 'setup'.
+     *
+     * @return string The 'Thank You' page URL.
+     * @throws MeprGatewayException If completion fails, required data is missing, or the result could not be confirmed.
+     * @throws MeprRemoteException If the service refused the request.
+     */
+    private function complete_locked_transaction(
+        MeprTransaction $txn,
+        string $id,
+        string $payment_method,
+        string $type
+    ): string {
         $prd = $txn->product();
 
         if (!$prd instanceof MeprProduct) {
@@ -1268,6 +1433,25 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         $order           = $txn->order();
         if ($order instanceof MeprOrder) {
             $ob_transactions = MeprTransaction::get_all_by_order_id($order->id, $txn->id);
+        }
+
+        if (!$this->owns_transaction($txn)) {
+            MeprUtils::debug_log("PayPal Vaulting completion rejected: transaction $txn->id gateway mismatch.");
+            throw new MeprGatewayException(__('Invalid checkout session', 'memberpress')); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Plain translated text, which the checkout shows as text.
+        }
+
+        if ($this->is_completion_recorded($txn, $order, $ob_transactions)) {
+            return $this->build_thank_you_url($prd, $txn, $sub);
+        }
+
+        // A single transaction that is neither waiting for its payment nor confirmed was refunded or
+        // failed, so its order is not completed or recorded again.
+        if (
+            !($order instanceof MeprOrder && count($ob_transactions)) &&
+            !in_array($txn->status, [MeprTransaction::$pending_str, MeprTransaction::$confirmed_str], true)
+        ) {
+            MeprUtils::debug_log("PayPal Vaulting completion rejected: transaction $txn->id is $txn->status.");
+            throw new MeprGatewayException(MeprCheckoutCtrl::checkout_already_processed_message()); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Plain translated text, which the checkout shows as text.
         }
 
         // Validate and format return URL.
@@ -1294,11 +1478,10 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         try {
             $response = $this->api_request('POST', $endpoint, $order_data);
         } catch (MeprRemoteException $e) {
-            // Only a refusal (a 4xx answer) shows nothing was taken or set up. A 5xx can come from a
-            // proxy in front of the service while the service carries on and completes the request.
-            $status = $e->get_http_status();
-
-            if ($status >= 400 && $status < 500) {
+            // Only a refusal shows nothing was taken or set up. A 5xx can come from a proxy in front of
+            // the service while the service carries on and completes the request, and an answer about the
+            // request itself is silent on an earlier completion of the same order.
+            if (in_array($e->get_http_status(), self::REFUSAL_STATUSES, true)) {
                 throw $e;
             }
 
@@ -1332,25 +1515,42 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
                 // Record the main transaction. A membership with nothing to pay (a
                 // coupon-zeroed recurring price) was requested as a one-time item,
                 // so the response carries no subscription for it: record it free.
-                if (!$txn->is_payment_required()) {
-                    MeprTransaction::create_free_transaction($txn, false, $trans_num);
-                } elseif ($prd->is_one_time_payment()) {
-                    $this->record_one_time_payment($txn, $trans_num);
+                // A transaction no longer pending was recorded by an earlier completion
+                // of this order that stopped part way, so only a subscription payment it
+                // is missing is recorded.
+                if ($txn->status === MeprTransaction::$pending_str) {
+                    if (!$txn->is_payment_required()) {
+                        MeprTransaction::create_free_transaction($txn, false, $trans_num);
+                    } elseif ($prd->is_one_time_payment()) {
+                        $this->record_one_time_payment($txn, $trans_num);
+                    } else {
+                        if (!$sub instanceof MeprSubscription) {
+                            throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
+                        }
+
+                        $subscr_id = $subscriptions[$sub->id] ?? null;
+                        if (empty($subscr_id)) {
+                            throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
+                        }
+
+                        $this->handle_subscription_capture($sub, $subscr_id, $card, $trans_num, (int) $order->id);
+                    }
                 } else {
-                    if (!$sub instanceof MeprSubscription) {
-                        throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
-                    }
-
-                    $subscr_id = $subscriptions[$sub->id] ?? null;
-                    if (empty($subscr_id)) {
-                        throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
-                    }
-
-                    $this->handle_subscription_capture($sub, $subscr_id, $card, $trans_num, (int) $order->id);
+                    $this->record_missing_first_sub_payment($txn, $card, $trans_num, (int) $order->id);
                 }
 
                 // Process order bump transactions.
                 foreach ($ob_transactions as $ob_txn) {
+                    if ($ob_txn->status !== MeprTransaction::$pending_str) {
+                        $this->record_missing_first_sub_payment(
+                            $ob_txn,
+                            $card,
+                            sprintf('mi_%d_%s', $order->id, uniqid()),
+                            (int) $order->id
+                        );
+                        continue;
+                    }
+
                     $ob_trans_num = sprintf('mi_%d_%s', $order->id, uniqid());
                     $ob_product   = $ob_txn->product();
 
@@ -1401,12 +1601,17 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
                         throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
                     }
 
-                    $subscr_id = $subscriptions[$sub->id] ?? null;
-                    if (empty($subscr_id)) {
-                        throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
-                    }
+                    // A subscription an earlier completion confirmed is missing only its payment.
+                    if ($txn->status === MeprTransaction::$confirmed_str) {
+                        $this->record_missing_first_sub_payment($txn, $card, $response_id);
+                    } else {
+                        $subscr_id = $subscriptions[$sub->id] ?? null;
+                        if (empty($subscr_id)) {
+                            throw new MeprGatewayException(wp_kses(__('Subscription not found', 'memberpress'), []));
+                        }
 
-                    $this->handle_subscription_capture($sub, $subscr_id, $card, $response_id);
+                        $this->handle_subscription_capture($sub, $subscr_id, $card, $response_id);
+                    }
                 }
             }
 
@@ -1418,19 +1623,164 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
     // phpcs:enable Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
 
     /**
+     * Find the transaction a PayPal order or setup token was created for.
+     *
+     * The ID is kept as transaction meta when the order or setup token is
+     * created, so the transaction is found after recording has replaced its
+     * `trans_num`. An order without that meta is found by `trans_num` while
+     * it is still unrecorded, and only on this gateway.
+     *
+     * @param string $id   The PayPal order ID or setup token ID.
+     * @param string $type The transaction type: 'payment' or 'setup'.
+     *
+     * @return MeprTransaction|null The transaction, or null when none was created for the ID.
+     */
+    public function get_transaction_by_paypal_id(string $id, string $type): ?MeprTransaction
+    {
+        $mepr_db = MeprDb::fetch();
+        $meta    = $mepr_db->get_one_record($mepr_db->transaction_meta, [
+            'meta_key'   => self::PAYPAL_ID_META_KEYS[$type],
+            'meta_value' => $id,
+        ]);
+
+        if (is_object($meta)) {
+            $txn = new MeprTransaction((int) $meta->transaction_id);
+
+            if ($txn->id > 0) {
+                return $txn;
+            }
+        }
+
+        $txn = MeprTransaction::get_instance_by_trans_num($id);
+
+        return $txn instanceof MeprTransaction && $txn->gateway === $this->id ? $txn : null;
+    }
+
+    /**
+     * The name of the lock held while a transaction is completed or given a new PayPal order.
+     *
+     * @param MeprTransaction $txn The transaction.
+     *
+     * @return string
+     */
+    private static function completion_lock_name(MeprTransaction $txn): string
+    {
+        return "paypal_vaulting_completion_$txn->id";
+    }
+
+    /**
+     * Whether a checkout's completion is fully recorded.
+     *
+     * A purchase with order bumps is recorded once its order is complete, which
+     * is marked last. A single transaction is recorded once it is complete (a
+     * one-time payment), or confirmed with its subscription's first payment
+     * recorded (a subscription; a free trial has no first payment).
+     *
+     * @param MeprTransaction   $txn             The main transaction.
+     * @param MeprOrder|false   $order           The transaction's order, if it has one.
+     * @param MeprTransaction[] $ob_transactions The order bump transactions.
+     *
+     * @return boolean
+     */
+    private function is_completion_recorded(MeprTransaction $txn, $order, array $ob_transactions): bool
+    {
+        if ($order instanceof MeprOrder && count($ob_transactions)) {
+            return $order->status === MeprOrder::$complete_str;
+        }
+
+        if ($txn->status === MeprTransaction::$complete_str) {
+            return true;
+        }
+
+        $sub = $txn->subscription();
+
+        return $txn->status === MeprTransaction::$confirmed_str &&
+            (!$sub instanceof MeprSubscription || $this->is_first_sub_payment_recorded($sub));
+    }
+
+    /**
+     * Whether a subscription's first payment is recorded, or none is due.
+     *
+     * @param MeprSubscription $sub The subscription.
+     *
+     * @return boolean
+     */
+    private function is_first_sub_payment_recorded(MeprSubscription $sub): bool
+    {
+        global $wpdb;
+
+        return $this->first_sub_payment_total($sub) <= 0 ||
+            count($sub->transactions(false, $wpdb->prepare('t.status = %s', MeprTransaction::$complete_str))) > 0;
+    }
+
+    /**
+     * Record the first payment of a confirmed subscription that is missing it.
+     *
+     * The subscription was confirmed by an earlier completion that stopped
+     * before the payment was recorded, so only the payment is recorded, and
+     * the subscription is not confirmed or announced again.
+     *
+     * @param MeprTransaction $txn       The transaction the subscription was bought with.
+     * @param array           $card      Card details (last4, exp_month, exp_year).
+     * @param string          $trans_num Transaction number for the payment record.
+     * @param integer         $order_id  The order ID for multi-item purchases.
+     *
+     * @return void
+     */
+    private function record_missing_first_sub_payment(
+        MeprTransaction $txn,
+        array $card,
+        string $trans_num,
+        int $order_id = 0
+    ): void {
+        $sub = $txn->subscription();
+
+        if (
+            $txn->status === MeprTransaction::$confirmed_str &&
+            $sub instanceof MeprSubscription &&
+            !$this->is_first_sub_payment_recorded($sub)
+        ) {
+            $this->record_first_sub_payment($sub, $card, $trans_num, $order_id);
+        }
+    }
+
+    /**
+     * Whether a transaction is this gateway's to complete.
+     *
+     * A main membership that costs nothing, bought with paid order bumps, is
+     * recorded free: it carries the free gateway, and its order keeps this one.
+     *
+     * @param MeprTransaction $txn The transaction.
+     *
+     * @return boolean
+     */
+    private function owns_transaction(MeprTransaction $txn): bool
+    {
+        if ($txn->gateway === $this->id) {
+            return true;
+        }
+
+        $order = $txn->order();
+
+        return $txn->gateway === MeprTransaction::$free_gateway_str &&
+            $order instanceof MeprOrder &&
+            $order->gateway === $this->id;
+    }
+
+    /**
      * Log a completion whose result could not be confirmed, and build the error the buyer sees.
      *
      * @param string    $type The transaction type: 'payment' or 'setup'.
      * @param string    $id   The PayPal order ID or setup token ID.
-     * @param Exception $e    The failure that left the result unknown.
+     * @param Throwable $e    The failure that left the result unknown.
      *
-     * @return MeprGatewayException The error reporting the payment or subscription as unconfirmed.
+     * @return MeprGatewayUnconfirmedException The error reporting the payment or subscription as unconfirmed.
      */
-    private function unconfirmed_completion(string $type, string $id, Exception $e): MeprGatewayException
+    private function unconfirmed_completion(string $type, string $id, Throwable $e): MeprGatewayUnconfirmedException
     {
         MeprUtils::debug_log("PayPal Vaulting $type $id could not be confirmed.", [$e]);
 
-        return new MeprGatewayException(
+        return new MeprGatewayUnconfirmedException(
             $type === 'payment' ? self::payment_unconfirmed_message() : self::subscription_unconfirmed_message(),
             0,
             $e
@@ -1484,27 +1834,62 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
         // Activate the subscription.
         $this->record_create_sub($sub);
 
-        // Record the initial payment if there was an amount charged.
-        if ($sub->trial && $sub->trial_days > 0) {
-            $total                   = (float) $sub->trial_total;
-            $txn_expires_at_override = MeprUtils::ts_to_mysql_date(
-                time() + MeprUtils::days($sub->trial_days),
-                'Y-m-d 23:59:59'
-            );
-        } else {
-            $total                   = (float) $sub->total;
-            $txn_expires_at_override = null;
+        $this->record_first_sub_payment($sub, $card, $trans_num, $order_id);
+    }
+
+    /**
+     * The amount due for a subscription's first period: the trial price during a trial.
+     *
+     * @param MeprSubscription $sub The subscription.
+     *
+     * @return float
+     */
+    private function first_sub_payment_total(MeprSubscription $sub): float
+    {
+        return $sub->trial && $sub->trial_days > 0 ? (float) $sub->trial_total : (float) $sub->total;
+    }
+
+    /**
+     * Record a subscription's first payment, when one was due.
+     *
+     * @param MeprSubscription $sub       The subscription.
+     * @param array            $card      Card details (last4, exp_month, exp_year).
+     * @param string           $trans_num Transaction number for the payment record.
+     * @param integer          $order_id  The order ID for multi-item purchases.
+     *
+     * @return void
+     */
+    private function record_first_sub_payment(
+        MeprSubscription $sub,
+        array $card,
+        string $trans_num,
+        int $order_id = 0
+    ): void {
+        $total = $this->first_sub_payment_total($sub);
+
+        if ($total <= 0) {
+            return;
         }
 
-        if ($total > 0) {
-            // The first-period payment records the allocation stamped on
-            // the confirmation row at submission, the figures every
-            // surface displayed, rather than re-deriving from the total.
-            $first_txn        = $sub->first_txn();
-            $amount_breakdown = $first_txn instanceof MeprTransaction ? $first_txn->amount_breakdown() : null;
+        $txn_expires_at_override = $sub->trial && $sub->trial_days > 0
+            ? MeprUtils::ts_to_mysql_date(time() + MeprUtils::days($sub->trial_days), 'Y-m-d 23:59:59')
+            : null;
 
-            $this->record_sub_payment($sub, $total, $trans_num, $card, $txn_expires_at_override, $order_id, $amount_breakdown);
-        }
+        // The first-period payment records the allocation stamped on
+        // the confirmation row at submission, the figures every
+        // surface displayed, rather than re-deriving from the total.
+        $first_txn        = $sub->first_txn();
+        $amount_breakdown = $first_txn instanceof MeprTransaction ? $first_txn->amount_breakdown() : null;
+
+        $this->record_sub_payment(
+            $sub,
+            $total,
+            $trans_num,
+            $card,
+            $txn_expires_at_override,
+            $order_id,
+            $amount_breakdown
+        );
     }
 
     /**
@@ -1532,20 +1917,40 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
     /**
      * Record the transaction as refunded and send refunded transaction email notifications.
      *
+     * A transaction without a refund date is dated now; one that already carries a
+     * date keeps it, so a refund recorded again after the status was set back keeps
+     * the date the money left.
+     *
      * @param MeprTransaction $txn The transaction being refunded.
      *
      * @return void
      */
-    protected function record_transaction_refund(MeprTransaction $txn)
+    protected function record_transaction_refund(MeprTransaction $txn): void
     {
-        if ($txn->status === MeprTransaction::$refunded_str) {
-            return;
-        }
+        // The status is checked again inside the lock, so a racing request records the refund once.
+        MeprGatewayActionService::synchronized(
+            MeprGatewayActionService::refund_locks($txn),
+            function () use ($txn) {
+                $fresh = new MeprTransaction($txn->id);
 
-        $txn->status = MeprTransaction::$refunded_str;
-        $txn->store();
+                if ($fresh->status !== MeprTransaction::$refunded_str) {
+                    $fresh->status = MeprTransaction::$refunded_str;
 
-        MeprUtils::send_refunded_txn_notices($txn);
+                    if (empty($fresh->refunded_at) || $fresh->refunded_at === '0000-00-00 00:00:00') {
+                        $fresh->refunded_at = MeprUtils::db_now();
+                    }
+
+                    $fresh->store();
+
+                    MeprUtils::send_refunded_txn_notices($fresh);
+                }
+
+                // The caller's transaction reflects the refund, as its listeners expect.
+                $txn->status      = $fresh->status;
+                $txn->refunded_at = $fresh->refunded_at;
+            },
+            MeprGatewayActionService::WEBHOOK_LOCK_WAIT
+        );
     }
 
     // phpcs:disable Squiz.Commenting.FunctionCommentThrowTag.WrongNumber
@@ -1743,21 +2148,33 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
      */
     protected function record_cancel_sub(MeprSubscription $sub): void
     {
-        if ($sub->status === MeprSubscription::$cancelled_str || $sub->status === MeprSubscription::$suspended_str) {
-            return;
-        }
+        // The status is checked again inside the lock, so a racing request records the cancellation once.
+        MeprGatewayActionService::synchronized(
+            MeprGatewayActionService::subscription_locks((int) $sub->id),
+            function () use ($sub) {
+                $sub = new MeprSubscription($sub->id);
 
-        $sub->status = MeprSubscription::$cancelled_str;
-        $sub->store();
+                if (
+                    $sub->status === MeprSubscription::$cancelled_str
+                    || $sub->status === MeprSubscription::$suspended_str
+                ) {
+                    return;
+                }
 
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- request callers verify a nonce; the flag is also set in-process.
-        if (isset($_REQUEST['expire'])) {
-            $sub->limit_reached_actions();
-        }
+                $sub->status = MeprSubscription::$cancelled_str;
+                $sub->store();
 
-        if (!isset($_REQUEST['silent']) || !sanitize_text_field(wp_unslash($_REQUEST['silent']))) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- request callers verify a nonce; the flag is also set in-process.
-            MeprUtils::send_cancelled_sub_notices($sub);
-        }
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- request callers verify a nonce; the flag is also set in-process.
+                if (isset($_REQUEST['expire'])) {
+                    $sub->limit_reached_actions();
+                }
+
+                if (!isset($_REQUEST['silent']) || !sanitize_text_field(wp_unslash($_REQUEST['silent']))) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- request callers verify a nonce; the flag is also set in-process.
+                    MeprUtils::send_cancelled_sub_notices($sub);
+                }
+            },
+            MeprGatewayActionService::WEBHOOK_LOCK_WAIT
+        );
     }
 
     /**
@@ -1833,13 +2250,22 @@ class MeprPayPalVaultingGateway extends MeprBaseRealAjaxGateway
             'card_fields_invalid'      => __('Please fill in all card fields correctly.', 'memberpress'),
             'card_payment_failed'      => __('Card payment failed. Please try again.', 'memberpress'),
             'payment_failed'           => self::payment_failed_message(),
+            // Read by cached copies of earlier versions of this script, which show it when a completion is unconfirmed.
             'payment_unconfirmed'      => self::payment_unconfirmed_message(),
+            'subscription_unconfirmed' => self::subscription_unconfirmed_message(),
+            'payment_held'             => __(
+                "We couldn't confirm your payment. Please try again, or contact us if the problem persists.",
+                'memberpress'
+            ),
             'verification_incomplete'  => __(
                 "Card verification wasn't completed, so you haven't been charged. Please try again.",
                 'memberpress'
             ),
             'subscription_failed'      => self::subscription_failed_message(),
-            'subscription_unconfirmed' => self::subscription_unconfirmed_message(),
+            'subscription_held'        => __(
+                "We couldn't confirm your subscription. Please try again, or contact us if the problem persists.",
+                'memberpress'
+            ),
             'update_failed'            => self::payment_method_update_failed_message(),
             'use_paypal_buttons'       => __('Please use one of the buttons above to pay via PayPal.', 'memberpress'),
             'payment_methods_failed'   => __(

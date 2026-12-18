@@ -2,8 +2,8 @@
 
 /**
  * File: lock.php
- * Description: Checks requests for protected static files. The .htaccess
- *              block from MeprFileGuard::rewrite_rules() routes them here.
+ * Description: Answers requests for static files that a web server rewrite
+ *              sends here, such as the plugin's .htaccess block.
  * Author: Caseproof, LLC
  * Copyright: 2004-2013, Caseproof, LLC
  */
@@ -19,4 +19,9 @@ if (file_exists($mepr_root . '/wp-load.php')) {
 
 defined('ABSPATH') || exit;
 
-MeprFileGuard::handle_request();
+// With the plugin inactive its autoloader is not registered.
+if (!class_exists('MeprRoutedFile')) {
+    require_once __DIR__ . '/app/lib/MeprRoutedFile.php';
+}
+
+MeprRoutedFile::handle_request();

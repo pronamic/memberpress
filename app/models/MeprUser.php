@@ -332,24 +332,24 @@ class MeprUser extends MeprBaseModel
     }
 
     /**
-     * Check if the user is active.
+     * Check if the user is active on any membership.
      *
      * @return boolean
      */
     public function is_active()
     {
-        $subscriptions = $this->active_product_subscriptions('ids', true);
+        $subscriptions = $this->active_membership_ids(true);
         return !empty($subscriptions);
     }
 
     /**
-     * Check if the user has expired.
+     * Check if the user has any membership, active or expired.
      *
      * @return boolean
      */
     public function has_expired()
     {
-        $subscriptions = $this->active_product_subscriptions('ids', true, false);
+        $subscriptions = $this->active_membership_ids(true, false);
         return !empty($subscriptions);
     }
 
@@ -597,6 +597,26 @@ class MeprUser extends MeprBaseModel
     }
 
     /**
+     * Active product IDs whose effective type is membership.
+     *
+     * @param  boolean $force           Whether to force the query.
+     * @param  boolean $exclude_expired Whether to exclude expired memberships.
+     * @return array
+     */
+    public function active_membership_ids($force = false, $exclude_expired = true)
+    {
+        $membership_ids = [];
+
+        foreach ((array) $this->active_product_subscriptions('ids', $force, $exclude_expired) as $product_id) {
+            if (MeprProduct::effective_type_for($product_id) === MeprProduct::TYPE_MEMBERSHIP) {
+                $membership_ids[] = $product_id;
+            }
+        }
+
+        return $membership_ids;
+    }
+
+    /**
      * Get active subscription titles.
      *
      * @param  string $sep The separator for titles.
@@ -659,68 +679,6 @@ class MeprUser extends MeprBaseModel
         }
 
         return array_unique(array_map('intval', $res));
-    }
-
-    /**
-     * Check if a user can purchase a product.
-     *
-     * @param  object  $who         Should be 1 (row) object in the $product->who_can_purchase array.
-     * @param  integer $curr_prd_id The current product ID.
-     * @return boolean
-     */
-    public function can_user_purchase($who, $curr_prd_id = 0)
-    {
-        // Convert array to object if necessary to handle both array and object inputs.
-        if (is_array($who)) {
-            $who = (object) $who;
-        }
-
-        // Ensure the object has product_id.
-        if (!isset($who->product_id)) {
-            $who->product_id = '';
-        }
-
-        $current_subscriptions = $this->active_product_subscriptions('ids');
-        $all_subscriptions     = $this->active_product_subscriptions('ids', true, false); // We need to force here, and we do not want to exclude expired.
-        $expired_subscriptions = array_diff($all_subscriptions, $current_subscriptions); // Return values from $all_subscriptions which are NOT also present in $current_subscriptions.
-
-        if (isset($who->purchase_type) && $who->purchase_type === 'had') {
-            // User is previously subscribed to anything.
-            if ($who->product_id === 'anything') {
-                return ! empty($expired_subscriptions);
-            }
-
-            // Now let's check if the actual membership ID is in the user's past subscriptions or not.
-            return in_array((int) $who->product_id, array_map('intval', $expired_subscriptions), true);
-        }
-
-        // User is not currently subscribed to something.
-        if ($who->product_id === 'nothing') {
-            return empty($current_subscriptions);
-        }
-
-        // User is currently subscribed to anything.
-        if ($who->product_id === 'anything') {
-            return !empty($current_subscriptions);
-        }
-
-        // User has previously purchased this membership level.
-        if ($who->product_id === 'subscribed-before') {
-            return in_array((int) $curr_prd_id, array_map('intval', $all_subscriptions), true);
-        }
-
-        // User has NOT previously purchased this membership level before.
-        if ($who->product_id === 'not-subscribed-before') {
-            return !in_array((int) $curr_prd_id, array_map('intval', $all_subscriptions), true);
-        }
-
-        // User has NOT subscribed to any membership before.
-        if ($who->product_id === 'not-subscribed-any-before') {
-            return empty($all_subscriptions);
-        }
-
-        // Now let's check if the actual membership ID is in the user's active subscriptions or not.
-        return in_array((int) $who->product_id, array_map('intval', $current_subscriptions), true);
     }
 
     /**
@@ -982,16 +940,18 @@ class MeprUser extends MeprBaseModel
     /**
      * Destroy the user.
      *
+     * @param integer|null $reassign The id of the user that takes over the posts and links, or null to delete them.
+     *
      * @return MeprUser
      * @throws MeprCreateException If the user cannot be deleted.
      */
-    public function destroy()
+    public function destroy($reassign = null)
     {
         if (!function_exists('wp_delete_user')) {
             require_once ABSPATH . 'wp-admin/includes/user.php';
         }
 
-        $res = wp_delete_user($this->ID);
+        $res = wp_delete_user($this->ID, $reassign);
 
         if (false === $res) {
             throw new MeprCreateException(esc_html__('This user was unable to be deleted.', 'memberpress'));
@@ -1323,7 +1283,6 @@ class MeprUser extends MeprBaseModel
 
         $product_coupon_code = isset($mepr_coupon_code) ? $mepr_coupon_code : null;
         $product_price       = $product->adjusted_price($product_coupon_code);
-        $pms                 = $mepr_options->payment_methods();
 
         if (!$product->can_you_buy_me()) {
             $user = MeprUtils::get_currentuserinfo();
@@ -1349,13 +1308,6 @@ class MeprUser extends MeprBaseModel
                 }
             }
         }
-
-        // Don't allow free payment method on non-free transactions
-        // Don't allow manual payment method on the signup form.
-        unset($pms['free']);
-        unset($pms['manual']);
-
-        $pms = array_keys($pms);
 
         // Validate the posted order bumps against the product once. Reused below for the
         // payment-method checks; an unrelated posted product ID therefore cannot force the
@@ -1384,23 +1336,18 @@ class MeprUser extends MeprBaseModel
             $errors[] = __('There are no active Payment Methods right now ... please contact the system administrator for help.', 'memberpress');
         }
 
-        // We only care what the payment_method is if the membership isn't free
-        // Don't allow payment methods not included in mepr option's pm's
-        // Don't allow payment methods not included in custom pm's if we're customizing pm's.
-        if (
-            !empty($mepr_payment_method) &&
-            ($product_price > 0.00 || $order_bump_payment_required) &&
-            (
-                !in_array($mepr_payment_method, $pms, true) ||
-                (
-                    $product->customize_payment_methods &&
-                    isset($product->custom_payment_methods) &&
-                    is_array($product->custom_payment_methods) &&
-                    !in_array($mepr_payment_method, $product->custom_payment_methods, true)
-                )
-            )
-        ) {
-            $errors[] = __('Invalid Payment Method', 'memberpress');
+        // When payment is due, the posted payment method must be among those the checkout offers for this membership.
+        if (!empty($mepr_payment_method) && ($product_price > 0.00 || $order_bump_payment_required)) {
+            $offered_ids = MeprHooks::apply_filters(
+                'mepr_options_helper_payment_methods',
+                $product->payment_methods(),
+                'mepr_payment_method',
+                $product
+            );
+
+            if (!in_array($mepr_payment_method, $offered_ids, true)) {
+                $errors[] = __('Invalid Payment Method', 'memberpress');
+            }
         }
 
         // Make sure this isn't the logged in purchases form.
@@ -2142,10 +2089,12 @@ class MeprUser extends MeprBaseModel
      * Calculate the tax for a subtotal.
      *
      * For a reverse-charged business rate, no tax is collected: tax_amount
-     * zeroes. Under net-price VAT removal the stripped VAT books as
-     * tax_reversal_amount, exactly the amount removed from the advertised
-     * inclusive price, recorded so the invoice can show it. Without
+     * zeroes. Under net-price VAT removal the VAT on the net books as
+     * tax_reversal_amount, recorded so the invoice can show it. Without
      * removal the customer pays the full price and no reversal books.
+     *
+     * The subtotal is a net price, so a half-cent tax rounds half up, as
+     * Stripe rounds the tax it computes on an exclusive price.
      *
      * @param  float   $subtotal     The subtotal amount.
      * @param  integer $num_decimals The number of decimals.
@@ -2154,6 +2103,25 @@ class MeprUser extends MeprBaseModel
      */
     public function calculate_tax($subtotal, $num_decimals = 2, $prd_id = null)
     {
+        return $this->calculate_tax_split((float) $subtotal, (int) $num_decimals, $prd_id, PHP_ROUND_HALF_UP);
+    }
+
+    /**
+     * Split a subtotal into its net, total and tax fields, settling a tie at
+     * the last decimal of the tax on a rate without components with the
+     * given mode.
+     *
+     * A rate with components rounds each component half away from zero
+     * whatever the mode, matching Stripe Tax.
+     *
+     * @param  float        $subtotal     The net amount.
+     * @param  integer      $num_decimals The number of decimals.
+     * @param  integer|null $prd_id       The product ID.
+     * @param  integer      $rounding     PHP_ROUND_HALF_UP for a net price, PHP_ROUND_HALF_DOWN for a net carved out of a gross.
+     * @return array{string, string, float, float, string, string, float} The amount, total, tax_rate, tax_amount, tax_desc, tax_class, and tax_reversal_amount.
+     */
+    private function calculate_tax_split(float $subtotal, int $num_decimals, $prd_id, int $rounding): array
+    {
         $rate = $this->tax_rate($prd_id);
 
         if (!empty($rate->components)) {
@@ -2161,19 +2129,11 @@ class MeprUser extends MeprBaseModel
             // (compound jurisdictions levy several on one sale). The
             // estimate replicates Stripe's per-component rounding to match
             // the charged amounts.
-            $tax_amount = MeprTaxRate::component_tax((float) $subtotal, $rate->components, $num_decimals);
+            $tax_amount = MeprTaxRate::component_tax($subtotal, $rate->components, $num_decimals);
         } else {
-            // A rate without components (any rate-based engine) keeps the
-            // blended math.
-            $tax_raw = $subtotal * ($rate->tax_rate / 100.00);
-
-            // PHP 8.4+ changed round() behavior with PHP_ROUND_HALF_DOWN mode.
-            // Normalize floating-point artifacts for PHP 8.4+ compatibility.
-            if (version_compare(phpversion(), '8.4.0', '>=')) {
-                $tax_raw = round($tax_raw, 6);
-            }
-
-            $tax_amount = round($tax_raw, $num_decimals, PHP_ROUND_HALF_DOWN);
+            // A rate without components (any rate-based engine) rounds the
+            // tax on the whole blended rate.
+            $tax_amount = MeprTaxRate::blended_tax($subtotal, (float) $rate->tax_rate, $num_decimals, $rounding);
         }
 
         $total               = MeprUtils::format_float(($subtotal + $tax_amount), $num_decimals);
@@ -2213,8 +2173,13 @@ class MeprUser extends MeprBaseModel
      * advertised inclusive price or a recorded charge. Recomposing a total
      * from a rounded net and a rounded tax can drift a cent off the real
      * amount. A VAT-removal result (a qualifying business charged the net
-     * price) keeps its net-total semantics from
-     * {@see self::calculate_tax()} untouched.
+     * price) keeps its net-total semantics untouched: the total is the net
+     * and the removed VAT books as tax_reversal_amount.
+     *
+     * A half-cent tax carved out of the gross rounds half down, so the net
+     * rounds half up and the tax is the rest of the gross, as Stripe splits
+     * an inclusive price. The same split recovers the tax Stripe added to an
+     * exclusive price from the charged gross.
      *
      * @param  float        $gross        The tax-inclusive gross amount.
      * @param  integer      $num_decimals The number of decimals.
@@ -2225,7 +2190,7 @@ class MeprUser extends MeprBaseModel
     {
         $prd      = empty($prd_id) ? null : new MeprProduct($prd_id);
         $subtotal = $this->calculate_subtotal($gross, null, $num_decimals, $prd);
-        $result   = $this->calculate_tax($subtotal, $num_decimals, $prd_id);
+        $result   = $this->calculate_tax_split($subtotal, $num_decimals, $prd_id, PHP_ROUND_HALF_DOWN);
 
         // A positive tax_reversal_amount means VAT removal applied (a
         // qualifying business charged the net price): the total IS the net
@@ -2332,7 +2297,7 @@ class MeprUser extends MeprBaseModel
      */
     public function formatted_email()
     {
-        return str_replace(',', '', $this->full_name()) . " <{$this->user_email}>";
+        return str_replace(',', '', (string) $this->full_name()) . " <{$this->user_email}>";
     }
 
     /**
@@ -2642,6 +2607,8 @@ class MeprUser extends MeprBaseModel
             $order    = 'DESC';
         }
 
+        $membership_ids = self::members_list_membership_ids();
+
         $cols = [
             'ID'                   => 'u.ID',
             'username'             => 'u.user_login',
@@ -2660,7 +2627,7 @@ class MeprUser extends MeprBaseModel
             'cancelled_sub_count'  => 'IFNULL(m.cancelled_sub_count,0)',
             'latest_txn_date'      => 'IFNULL(latest_txn.created_at,NULL)',
             'first_txn_date'       => 'IFNULL(first_txn.created_at,NULL)',
-            'status'               => "CASE WHEN active_txn_count>0 THEN 'active' WHEN trial_txn_count>0 THEN 'active' WHEN expired_txn_count>0 THEN 'expired' ELSE 'none' END",
+            'status'               => self::members_list_status_sql($membership_ids),
             'memberships'          => "IFNULL(m.memberships,'')",
             'inactive_memberships' => "IFNULL(m.inactive_memberships,'')",
             'last_login_date'      => 'IFNULL(last_login.created_at, NULL)',
@@ -2699,25 +2666,30 @@ class MeprUser extends MeprBaseModel
             $args[] = $wpdb->prepare('YEAR(u.user_registered) = %s', $params['year']);
         }
 
-        if (isset($params['status']) && $params['status'] !== 'all') {
+        if (isset($params['status']) && in_array($params['status'], ['active', 'inactive', 'expired', 'none'], true)) {
             if ($params['status'] === 'active') {
-                $args[] = '(m.active_txn_count > 0 OR m.trial_txn_count > 0)';
+                $args[] = '(' . self::members_list_active_sql($membership_ids) . ' OR ' .
+                    self::members_list_trial_sql($membership_ids) . ')';
             } elseif ($params['status'] === 'inactive') {
-                $args[] = 'm.active_txn_count <= 0';
-                $args[] = 'm.expired_txn_count > 0';
-                $args[] = 'm.trial_txn_count <= 0';
+                $args[] = 'NOT (' . self::members_list_active_sql($membership_ids) . ')';
+                $args[] = self::members_list_expired_sql($membership_ids);
+                $args[] = 'NOT (' . self::members_list_trial_sql($membership_ids) . ')';
             } elseif ($params['status'] === 'expired') {
-                $args[] = "m.inactive_memberships <> ''";  // $args[] = 'm.expired_txn_count > 0'; Does not work here, will pull all members because active subscriptions will have expired transactions.
+                if (null === $membership_ids) {
+                    $args[] = "m.inactive_memberships <> ''";  // $args[] = 'm.expired_txn_count > 0'; Does not work here, will pull all members because active subscriptions will have expired transactions.
+                } else {
+                    $args[] = self::members_list_ids_sql('m.inactive_memberships', $membership_ids);
+                }
             } elseif ($params['status'] === 'none') {
-                $args[] = 'm.active_txn_count <= 0';
-                $args[] = 'm.expired_txn_count <= 0';
-                $args[] = 'm.trial_txn_count <= 0';
+                $args[] = 'NOT (' . self::members_list_active_sql($membership_ids) . ')';
+                $args[] = 'NOT (' . self::members_list_expired_sql($membership_ids) . ')';
+                $args[] = 'NOT (' . self::members_list_trial_sql($membership_ids) . ')';
             }
         }
 
         if (isset($params['membership']) && !empty($params['membership']) && is_numeric($params['membership'])) {
             // $args[] = $wpdb->prepare("%s IN (m.memberships)",$params['membership']);
-            if (isset($params['status']) && $params['status'] !== 'all') {
+            if (isset($params['status']) && !in_array($params['status'], ['all', 'none'], true)) {
                 if ($params['status'] === 'active') {
                     // Search in active memberships only.
                     $args[] = $wpdb->prepare("m.memberships RLIKE '(^|,)%d(,|$)'", $params['membership']);
@@ -2733,7 +2705,7 @@ class MeprUser extends MeprBaseModel
 
         if (isset($params['prd_id']) && !empty($params['prd_id']) && is_numeric($params['prd_id'])) {
             // $args[] = $wpdb->prepare("%s IN (m.memberships)",$params['prd_id']);
-            if (isset($params['status']) && $params['status'] !== 'all') {
+            if (isset($params['status']) && !in_array($params['status'], ['all', 'none'], true)) {
                 if ($params['status'] === 'active') {
                     // Search in active memberships only.
                     $args[] = $wpdb->prepare("m.memberships RLIKE '(^|,)%d(,|$)'", $params['prd_id']);
@@ -2845,7 +2817,221 @@ class MeprUser extends MeprBaseModel
             }
         }
 
-        return MeprDb::list_table($cols, "{$wpdb->users} AS u", $joins, $args, $order_by, $order, $paged, $search, $search_field, $perpage); // , false, true);
+        $list = MeprDb::list_table($cols, "{$wpdb->users} AS u", $joins, $args, $order_by, $order, $paged, $search, $search_field, $perpage); // , false, true);
+
+        if (null !== $membership_ids) {
+            foreach ((array) $list['results'] as $row) {
+                self::members_list_keep_row($row, $membership_ids);
+            }
+        }
+
+        return $list;
+    }
+
+    /**
+     * Stored member row of one user with the status and product columns the Members list shows.
+     *
+     * @param  integer $user_id The user ID.
+     * @return object|null Null when the user has no stored member row.
+     */
+    public static function members_list_row(int $user_id)
+    {
+        global $wpdb;
+
+        $mepr_db        = MeprDb::fetch();
+        $membership_ids = self::members_list_membership_ids();
+        $status         = self::members_list_status_sql($membership_ids);
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table and status SQL are built internally.
+        $query = "SELECT m.*, {$status} AS status FROM {$mepr_db->members} AS m WHERE m.user_id = %d";
+        $row   = $wpdb->get_row($wpdb->prepare($query, $user_id)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+
+        if (!is_object($row)) {
+            return null;
+        }
+
+        if (null !== $membership_ids) {
+            self::members_list_keep_row($row, $membership_ids);
+        }
+
+        return $row;
+    }
+
+    /**
+     * Keeps only Membership products in the product columns of a members row.
+     *
+     * @param  object $row            The members row.
+     * @param  array  $membership_ids Membership product IDs.
+     * @return void
+     */
+    private static function members_list_keep_row($row, array $membership_ids)
+    {
+        $is_membership = array_flip($membership_ids);
+
+        $row->memberships          = self::members_list_keep_ids($row->memberships, $is_membership);
+        $row->inactive_memberships = self::members_list_keep_ids($row->inactive_memberships, $is_membership);
+    }
+
+    /**
+     * Membership product IDs for the Members list status column, filters and product columns.
+     *
+     * Null when the cart is off or no product is Digital or Physical, so they keep their cached values.
+     *
+     * @return array|null
+     */
+    private static function members_list_membership_ids()
+    {
+        if (!MeprOptions::cart_enabled()) {
+            return null;
+        }
+
+        $product_query = [
+            'post_type'        => MeprProduct::$cpt,
+            'post_status'      => array_keys(get_post_stati()),
+            'fields'           => 'ids',
+            'numberposts'      => -1,
+            'suppress_filters' => true,
+        ];
+
+        $other_ids = get_posts(array_merge($product_query, [
+            'meta_query' => [ // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+                [
+                    'key'     => MeprProduct::$type_str,
+                    'value'   => MeprProduct::non_membership_types(),
+                    'compare' => 'IN',
+                ],
+            ],
+        ]));
+
+        if (empty($other_ids)) {
+            return null;
+        }
+
+        $membership_ids = [];
+
+        foreach (get_posts($product_query) as $product_id) {
+            if (!in_array($product_id, $other_ids, true)) {
+                $membership_ids[] = (int) $product_id;
+            }
+        }
+
+        return $membership_ids;
+    }
+
+    /**
+     * Membership product IDs from a cached product IDs column value.
+     *
+     * @param  string $ids           Comma separated product IDs.
+     * @param  array  $is_membership Membership product IDs as keys.
+     * @return string
+     */
+    private static function members_list_keep_ids($ids, array $is_membership)
+    {
+        $kept = [];
+
+        foreach (explode(',', (string) $ids) as $id) {
+            if (isset($is_membership[(int) $id])) {
+                $kept[] = $id;
+            }
+        }
+
+        return implode(',', $kept);
+    }
+
+    /**
+     * SQL condition for a members row with an active purchase and an active Membership product.
+     *
+     * @param  array|null $membership_ids Membership product IDs, or null to use the cached count alone.
+     * @return string
+     */
+    private static function members_list_active_sql($membership_ids)
+    {
+        if (null === $membership_ids) {
+            return 'm.active_txn_count > 0';
+        }
+
+        return '(m.active_txn_count > 0 AND ' . self::members_list_ids_sql('m.memberships', $membership_ids) . ')';
+    }
+
+    /**
+     * SQL condition for a members row with a free trial and an active Membership product.
+     *
+     * @param  array|null $membership_ids Membership product IDs, or null to use the cached count alone.
+     * @return string
+     */
+    private static function members_list_trial_sql($membership_ids)
+    {
+        if (null === $membership_ids) {
+            return 'm.trial_txn_count > 0';
+        }
+
+        return '(m.trial_txn_count > 0 AND ' . self::members_list_ids_sql('m.memberships', $membership_ids) . ')';
+    }
+
+    /**
+     * SQL for the Members list status column (CSV export and Status sort).
+     *
+     * @param  array|null $membership_ids Membership product IDs, or null to use the cached counts alone.
+     * @return string
+     */
+    private static function members_list_status_sql($membership_ids)
+    {
+        if (null === $membership_ids) {
+            return "CASE WHEN active_txn_count>0 THEN 'active' WHEN trial_txn_count>0 THEN 'active' " .
+                "WHEN expired_txn_count>0 THEN 'expired' ELSE 'none' END";
+        }
+
+        return 'CASE WHEN ' . self::members_list_active_sql($membership_ids) . " THEN 'active'" .
+            ' WHEN ' . self::members_list_trial_sql($membership_ids) . " THEN 'active'" .
+            ' WHEN ' . self::members_list_expired_sql($membership_ids) . " THEN 'expired'" .
+            " ELSE 'none' END";
+    }
+
+    /**
+     * SQL condition for a members row with an expired purchase and a Membership product, expired or still held.
+     *
+     * @param  array|null $membership_ids Membership product IDs, or null to use the cached count alone.
+     * @return string
+     */
+    private static function members_list_expired_sql($membership_ids)
+    {
+        if (null === $membership_ids) {
+            return 'm.expired_txn_count > 0';
+        }
+
+        // The inactive column drops products still held, so a held Membership is matched in the memberships column.
+        $held = self::members_list_ids_sql('m.inactive_memberships', $membership_ids) . ' OR ' .
+            self::members_list_ids_sql('m.memberships', $membership_ids);
+
+        return "(m.expired_txn_count > 0 AND ({$held}))";
+    }
+
+    /**
+     * SQL condition for a cached product IDs column that holds a Membership product.
+     *
+     * @param  string $column         The cached product IDs column.
+     * @param  array  $membership_ids Membership product IDs.
+     * @return string
+     */
+    private static function members_list_ids_sql($column, array $membership_ids)
+    {
+        global $wpdb;
+
+        if (empty($membership_ids)) {
+            return '0 = 1';
+        }
+
+        // Small patterns keep the regular expression within every database engine's limits.
+        $conditions = [];
+
+        foreach (array_chunk($membership_ids, 50) as $chunk) {
+            $pattern = '(^|,)(' . implode('|', $chunk) . ')(,|$)';
+
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The column is fixed by list_table().
+            $conditions[] = $wpdb->prepare("IFNULL({$column}, '') RLIKE %s", $pattern);
+        }
+
+        return '(' . implode(' OR ', $conditions) . ')';
     }
 
     /*****

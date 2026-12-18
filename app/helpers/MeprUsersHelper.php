@@ -179,7 +179,9 @@ class MeprUsersHelper
                     break;
 
                 case 'textarea':
-                    ?><textarea name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-form-textarea mepr-form-input <?php echo esc_attr($class); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php MeprAppHelper::render_attributes($control_attrs); ?>><?php echo esc_textarea($value); ?></textarea><?php
+                    // Saving with wp_kses_post() stores & as &amp;, so decode first or esc_textarea() shows "&amp;".
+                    $textarea_value = wp_specialchars_decode((string) $value, ENT_QUOTES);
+                    ?><textarea name="<?php echo esc_attr($line->field_key); ?>" id="<?php echo esc_attr($line->field_key . $unique_suffix); ?>" class="mepr-form-textarea mepr-form-input <?php echo esc_attr($class); ?>" aria-describedby="<?php echo esc_attr($line->field_key); ?>_error" <?php MeprAppHelper::render_attributes($control_attrs); ?>><?php echo esc_textarea($textarea_value); ?></textarea><?php
                     break;
 
                 case 'checkbox':

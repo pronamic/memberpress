@@ -5,9 +5,8 @@ declare(strict_types=1);
 namespace MemberPress\GroundLevel\InProductNotifications\Models;
 
 use InvalidArgumentException;
-use Stringable;
 
-class Button implements Stringable
+class Button
 {
     /**
      * Button type: Primary.

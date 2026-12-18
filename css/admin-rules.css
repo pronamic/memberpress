@@ -8,11 +8,6 @@
   color: rgb(185, 74, 72);
 }
 
-#mepr-rules-drip-area,
-#mepr-rules-expires-area {
-  padding:15px;
-}
-
 div#partial_content_codes_hidden {
   margin-top:5px;
   padding:15px;
@@ -51,14 +46,6 @@ div#partial_content_codes_hidden {
 #rule-content-text,
 #_mepr_rules_content {
   vertical-align:middle;
-}
-
-#mepr-rules-drip-area input,
-#mepr-rules-drip-area select,
-#mepr-rules-expires-area input,
-#mepr-rules-expires-area select {
-  vertical-align:middle;
-  height:30px;
 }
 
 .mepr-access-row div {

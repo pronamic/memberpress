@@ -62,6 +62,8 @@ return [
     'drm_locked_general_support'    => 'https://memberpress.com/drmlock/ipm/support',
     'drm_locked_general_pricing'    => 'https://memberpress.com/drmlock/ipm/pricing',
 
+    'docs_paypal_commerce_migration' => 'https://memberpress.com/docs/migrate-from-paypal-commerce-platform/',
+
     'blog_dash_pricing'             => 'https://memberpress.com/blog/pricing-models-for-membership-sites/',
     'docs_dash_coupons'             => 'https://memberpress.com/docs/creating-a-coupon/',
     'docs_dash_emails'              => 'https://memberpress.com/docs/emails/',
@@ -82,6 +84,7 @@ return [
     'docs_partial_content'          => 'https://memberpress.com/docs/protecting-partial-content/',
     'docs_faqs'                     => 'https://memberpress.com/doc-categories/faqs/',
     'docs_installing_upgrading'     => 'https://memberpress.com/doc-categories/memberpress-account-and-plugin/',
+    'docs_how_to_install'           => 'https://memberpress.com/docs/how-to-install-memberpress/',
     'docs_general'                  => 'https://memberpress.com/doc-categories/general/',
     'docs_registration_payments'    => 'https://memberpress.com/doc-categories/registration-and-payments/',
     'docs_migrating'                => 'https://memberpress.com/doc-categories/migration/',

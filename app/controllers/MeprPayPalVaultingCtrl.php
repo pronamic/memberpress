@@ -693,15 +693,10 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
             // from acting as an oracle for valid PayPal order IDs; the specific
             // reason is logged server-side to aid debugging legitimate failures.
             $token = sanitize_text_field(wp_unslash($_POST['mepr_checkout_token'] ?? ''));
-            $txn   = MeprTransaction::get_instance_by_trans_num($transaction_id);
+            $txn   = $gateway->get_transaction_by_paypal_id($transaction_id, $type);
 
             if (!$txn instanceof MeprTransaction) {
                 MeprUtils::debug_log("PayPal Vaulting completion rejected: no transaction for ID $transaction_id.");
-                wp_send_json_error(__('Invalid checkout session', 'memberpress'));
-            }
-
-            if ($txn->gateway !== $gateway->id) {
-                MeprUtils::debug_log("PayPal Vaulting completion rejected: transaction $txn->id gateway mismatch.");
                 wp_send_json_error(__('Invalid checkout session', 'memberpress'));
             }
 
@@ -710,12 +705,10 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
                 wp_send_json_error(__('Invalid checkout session', 'memberpress'));
             }
 
-            $result = $gateway->complete_transaction($transaction_id, $payment_method, $type);
-
-            wp_send_json_success($result);
+            wp_send_json_success($gateway->complete_transaction($txn, $transaction_id, $payment_method, $type));
         } catch (MeprGatewayException $e) {
             // Gateway exceptions have user-facing messages.
-            wp_send_json_error($e->getMessage());
+            wp_send_json_error($e->getMessage(), self::completion_error_status($e));
         } catch (Exception $e) {
             // Error already logged in api_request() - show a generic message to the user.
             $error_message = $type === 'payment'
@@ -724,6 +717,21 @@ class MeprPayPalVaultingCtrl extends MeprBaseCtrl
 
             wp_send_json_error($error_message);
         }
+    }
+
+    /**
+     * The HTTP status of the answer to a completion that failed.
+     *
+     * A completion whose result could not be confirmed answers 503, so the checkout keeps the PayPal order and
+     * completes that order on the next attempt instead of creating another. Any other failure keeps the default
+     * status, which the checkout reads as a refusal: nothing was taken, and the next attempt starts over.
+     *
+     * @param  Exception $e The failure.
+     * @return integer|null The HTTP status, or null for the default.
+     */
+    public static function completion_error_status(Exception $e): ?int
+    {
+        return $e instanceof MeprGatewayUnconfirmedException ? 503 : null;
     }
 
     /**

@@ -382,10 +382,7 @@ class MeprArtificialGateway extends MeprBaseRealGateway
 
         // If this subscription has a paid trail, we need to change the price of this transaction to the trial price duh.
         if ($sub->trial) {
-            $mepr_options    = MeprOptions::fetch();
-            $calculate_taxes = (bool) get_option('mepr_calculate_taxes');
-            $tax_inclusive   = $mepr_options->attr('tax_calc_type') === 'inclusive';
-            $txn->set_subtotal($calculate_taxes && $tax_inclusive ? $sub->trial_total : $sub->trial_amount);
+            $txn->set_subtotal($sub->listed_trial_amount());
             $expires_ts      = time() + MeprUtils::days($sub->trial_days);
             $txn->expires_at = gmdate('c', $expires_ts);
         }
@@ -542,23 +539,31 @@ class MeprArtificialGateway extends MeprBaseRealGateway
             return false;
         }
 
-        // Seriously ... if sub was already cancelled what are we doing here?
-        if ($sub->status === MeprSubscription::$cancelled_str) {
-            return $sub;
-        }
+        // The status is checked again inside the lock, so a racing request records the cancellation once.
+        return MeprGatewayActionService::synchronized(
+            MeprGatewayActionService::subscription_locks((int) $sub->id),
+            function () use ($sub) {
+                $sub = new MeprSubscription($sub->id);
 
-        $sub->status = MeprSubscription::$cancelled_str;
-        $sub->store();
+                // Seriously ... if sub was already cancelled what are we doing here?
+                if ($sub->status === MeprSubscription::$cancelled_str) {
+                    return $sub;
+                }
 
-        if (isset($_REQUEST['expire'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway cancellation flows set these in-process, there is no form submission.
-            $sub->limit_reached_actions();
-        }
+                $sub->status = MeprSubscription::$cancelled_str;
+                $sub->store();
 
-        if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway cancellation flows set these in-process, there is no form submission.
-            MeprUtils::send_cancelled_sub_notices($sub);
-        }
+                if (isset($_REQUEST['expire'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway cancellation flows set these in-process, there is no form submission.
+                    $sub->limit_reached_actions();
+                }
 
-        return $sub;
+                if (!isset($_REQUEST['silent']) || (bool) $_REQUEST['silent'] === false) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- gateway cancellation flows set these in-process, there is no form submission.
+                    MeprUtils::send_cancelled_sub_notices($sub);
+                }
+
+                return $sub;
+            }
+        );
     }
 
     /**

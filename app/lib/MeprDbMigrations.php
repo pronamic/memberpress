@@ -362,6 +362,21 @@ class MeprDbMigrations
                     ],
                 ],
             ],
+            '1.14.5'   => [
+                'show_ui'    => false,
+                'migrations' => [
+                    [
+                        'migration' => 'backfill_refund_dates_from_events_029',
+                        'check'     => false,
+                        'message'   => false,
+                    ],
+                    [
+                        'migration' => 'purge_gateway_debug_logs_030',
+                        'check'     => false,
+                        'message'   => false,
+                    ],
+                ],
+            ],
         ];
     }
 
@@ -1535,5 +1550,143 @@ class MeprDbMigrations
         } while (count($ids) === $batch_size);
 
         MeprUtils::debug_log("Completed migration 028. Converted cart free-trial payments: {$converted}");
+    }
+
+    /**
+     * Dates refunded transactions that have a refund event but no refund date.
+     *
+     * Each one takes the time of its first transaction-refunded event, the moment the
+     * refund was recorded. A refund date already set is never replaced, so a rerun only
+     * dates what is still missing.
+     *
+     * Rows are selected in batches by id and updated by primary key, so each UPDATE
+     * locks only its own batch.
+     *
+     * A failed query throws so MeprDb::upgrade() leaves mepr_db_version unstamped and
+     * the next request retries.
+     *
+     * @param integer $batch_size Rows per batch.
+     *
+     * @throws MeprDbMigrationException When a database query fails.
+     */
+    public function backfill_refund_dates_from_events_029(int $batch_size = 1000): void
+    {
+        global $wpdb;
+
+        $batch_size = max(1, $batch_size);
+        $zero_date  = '0000-00-00 00:00:00';
+        $last_id    = 0;
+        $dated      = 0;
+
+        do {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- One-off migration reads the custom tables.
+            $ids = $wpdb->get_col($wpdb->prepare(
+                'SELECT t.id
+                 FROM %i t
+                 WHERE t.id > %d
+                   AND t.status = %s
+                   AND (t.refunded_at IS NULL OR t.refunded_at = %s)
+                   AND EXISTS (
+                       SELECT 1
+                       FROM %i e
+                       WHERE e.evt_id = t.id
+                         AND e.event = %s
+                         AND e.evt_id_type = %s
+                   )
+                 ORDER BY t.id ASC
+                 LIMIT %d',
+                $wpdb->mepr_transactions,
+                $last_id,
+                MeprTransaction::$refunded_str,
+                $zero_date,
+                $wpdb->mepr_events,
+                'transaction-refunded',
+                MeprEvent::$transactions_str,
+                $batch_size
+            ));
+
+            // A failed get_col() returns an empty array, so the error is the only signal.
+            if ('' !== $wpdb->last_error) {
+                throw new MeprDbMigrationException(
+                    // Translators: %s: the database error message.
+                    sprintf(__('The refund date backfill could not read refunds: %s', 'memberpress'), $wpdb->last_error) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Escaped where the upgrade error is shown.
+                );
+            }
+
+            if (empty($ids)) {
+                break;
+            }
+
+            $ids     = array_map('intval', $ids);
+            $last_id = max($ids);
+
+            // The IN list is built from int-cast %d placeholders; prepare() gets one merged array.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- One-off migration writes to the custom tables.
+            $updated = $wpdb->query($wpdb->prepare(
+                'UPDATE %i
+                 SET refunded_at = COALESCE(
+                     (
+                         SELECT MIN(e.created_at)
+                         FROM %i e
+                         WHERE e.evt_id = %i.id
+                           AND e.event = %s
+                           AND e.evt_id_type = %s
+                     ),
+                     refunded_at
+                 )
+                 WHERE id IN (' . implode(',', array_fill(0, count($ids), '%d')) . ')
+                   AND status = %s
+                   AND (refunded_at IS NULL OR refunded_at = %s)',
+                array_merge(
+                    [
+                        $wpdb->mepr_transactions,
+                        $wpdb->mepr_events,
+                        $wpdb->mepr_transactions,
+                        'transaction-refunded',
+                        MeprEvent::$transactions_str,
+                    ],
+                    $ids,
+                    [MeprTransaction::$refunded_str, $zero_date]
+                )
+            ));
+
+            if (false === $updated) {
+                throw new MeprDbMigrationException(
+                    // Translators: %s: the database error message.
+                    sprintf(__('The refund date backfill could not date refunds: %s', 'memberpress'), $wpdb->last_error) // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Escaped where the upgrade error is shown.
+                );
+            }
+
+            $dated += $updated;
+        } while (count($ids) === $batch_size);
+
+        MeprUtils::debug_log("Completed migration 029. Dated refunded transactions: $dated");
+    }
+
+    /**
+     * Deletes the PayPal Connect and Authorize.net debug logs from the content directory, where
+     * they could be read over the web.
+     */
+    public function purge_gateway_debug_logs_030(): void
+    {
+        $paths = [WP_CONTENT_DIR . '/paypal-connect.log', WP_CONTENT_DIR . '/authorize-net.log'];
+
+        foreach ($paths as $path) {
+            wp_delete_file($path);
+        }
+
+        $remaining = [];
+        foreach ($paths as $path) {
+            clearstatcache(true, $path);
+            if (file_exists($path) || is_link($path)) {
+                $remaining[] = basename($path);
+            }
+        }
+
+        if ($remaining) {
+            update_option('mepr_gateway_log_purge_warning', $remaining, false);
+        } else {
+            delete_option('mepr_gateway_log_purge_warning');
+        }
     }
 }

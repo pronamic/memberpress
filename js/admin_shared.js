@@ -88,10 +88,6 @@ jQuery(document).ready(function($) {
     Cookies.set('mepr_stripe_connect_upgrade_dismissed', '1', { expires: 1, path: '/' });
   });
 
-  $('body').on('click', '#mepr_paypal_connect_upgrade_notice button.notice-dismiss', function(e){
-    Cookies.set('mepr_paypal_connect_upgrade_dismissed', '1', { expires: 1, path: '/' });
-  });
-
   // Show notifications on page load for query show=notifications
   if (window.meprIpnInbox) {
     const urlParams = new URLSearchParams(window.location.search);
@@ -144,6 +140,17 @@ jQuery(document).ready(function($) {
         action: 'mepr_dismiss_weekly_notice',
         _ajax_nonce: MeprAdminShared.dismiss_notice_nonce,
         notice: $(this).closest('.notice').data('notice')
+      }
+    })
+  });
+
+  $('body').on('click', '.mepr-paypal-commerce-deprecation-notice button.notice-dismiss', function () {
+    $.ajax({
+      url: MeprAdminShared.ajax_url,
+      method: 'POST',
+      data: {
+        action: 'mepr_dismiss_paypal_commerce_deprecation',
+        _ajax_nonce: MeprAdminShared.dismiss_notice_nonce
       }
     })
   });

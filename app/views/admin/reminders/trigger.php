@@ -12,17 +12,7 @@
 </select>
 <?php $trigger = "{$reminder->trigger_timing}_{$reminder->trigger_event}"; ?>
 <?php
-$trigger_options = MeprHooks::apply_filters('mepr_reminder_trigger_options', [
-    'after_member-signup'    => __('after Member Signs Up', 'memberpress'),
-    'after_signup-abandoned' => __('after Signup Abandoned', 'memberpress'),
-    'before_sub-expires'     => __('before Subscription Expires', 'memberpress'),
-    'after_sub-expires'      => __('after Subscription Expires', 'memberpress'),
-    'before_sub-renews'      => __('before Subscription Renews', 'memberpress'),
-    'after_sub-renews'       => __('after Subscription Renews', 'memberpress'),
-    'before_sub-trial-ends'  => __('before Subscription Trial Ends', 'memberpress'),
-    'before_cc-expires'      => __('before Credit Card Expires', 'memberpress'),
-    'after_cc-expires'       => __('after Credit Card Expires', 'memberpress'),
-]);
+$trigger_options = MeprReminder::trigger_options();
 ?>
 <select id="trigger">
   <?php foreach ($trigger_options as $value => $label) : ?>

@@ -28,15 +28,6 @@ jQuery(document).ready(function($) {
     }
   });
 
-  $('[data-mepr-upgrade-paypal]').on('click', function () {
-    let methodId = $(this).data('method-id');
-    let disconnectConfirmMessage = $(this).data('disconnect-confirm-msg');
-
-    if (window.confirm(disconnectConfirmMessage)) {
-      window.location.href = meprPayPalConnectActionUrl('mepr_paypal_connect_upgrade_standard_gateway', methodId);
-    }
-  });
-
   //Set the correct tab to display
   var hash = location.hash.replace('#','');
 
@@ -433,26 +424,6 @@ jQuery(document).ready(function($) {
       }
     });
   }
-
-  //Hide/Show SEO Unauthorized Noindex stuff
-  if($('#mepr-authorize-seo-views').is(":checked")) {
-    $('div#mepr-seo-noindex-area').hide();
-  } else {
-    $('div#mepr-seo-noindex-area').show();
-  }
-  $('#mepr-authorize-seo-views').on('click', function() {
-    $('div#mepr-seo-noindex-area').slideToggle('fast');
-  });
-
-  //Hide/Show PayWall Stuff
-  if($('#mepr-paywall-enabled').is(":checked")) {
-    $('div#mepr-paywall-options-area').show();
-  } else {
-    $('div#mepr-paywall-options-area').hide();
-  }
-  $('#mepr-paywall-enabled').on('click', function() {
-    $('div#mepr-paywall-options-area').slideToggle('fast');
-  });
 
   //PAYPAL STANDARD STUFF SHNIZZLE
   $('.advanced_mode_checkbox').each(function() {

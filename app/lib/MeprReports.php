@@ -510,12 +510,15 @@ class MeprReports
     {
         global $wpdb;
 
+        $sql = 'SELECT COUNT(u.ID)
+                FROM %i AS u
+                WHERE 0 < (SELECT COUNT(tr.user_id) FROM %i AS tr WHERE tr.user_id=u.ID' .
+                self::membership_txn_sql('tr') . ')';
+
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
         return (int) $wpdb->get_var(
             $wpdb->prepare(
-                'SELECT COUNT(u.ID)
-                FROM %i AS u
-                WHERE 0 < (SELECT COUNT(tr.user_id) FROM %i AS tr WHERE tr.user_id=u.ID)',
+                $sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- membership_txn_sql() returns prepared SQL.
                 $wpdb->users,
                 $wpdb->mepr_transactions
             )
@@ -542,16 +545,18 @@ class MeprReports
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
-        return $wpdb->get_var(
-            $wpdb->prepare(
-                '
+        $sql = '
                 SELECT COUNT(DISTINCT u.ID)
                 FROM %i AS tr
                 INNER JOIN %i AS u
                 ON u.ID=tr.user_id
                 WHERE (tr.expires_at >= %s OR tr.expires_at IS NULL OR tr.expires_at = %s) AND tr.status IN (%s, %s)
-                ',
+                ' . self::membership_txn_sql('tr');
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        return $wpdb->get_var(
+            $wpdb->prepare(
+                $sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- membership_txn_sql() returns prepared SQL.
                 $wpdb->mepr_transactions,
                 $wpdb->users,
                 MeprUtils::db_now(),
@@ -559,6 +564,29 @@ class MeprReports
                 MeprTransaction::$complete_str,
                 MeprTransaction::$confirmed_str
             )
+        );
+    }
+
+    /**
+     * SQL condition that keeps Membership transactions, untyped and deleted products included. Empty while the cart is off.
+     *
+     * @param  string $alias The transactions table alias.
+     * @return string
+     */
+    public static function membership_txn_sql(string $alias): string
+    {
+        global $wpdb;
+
+        if (!MeprOptions::cart_enabled()) {
+            return '';
+        }
+
+        $types = MeprProduct::non_membership_types();
+
+        return $wpdb->prepare(
+            ' AND NOT EXISTS (SELECT 1 FROM %i AS pm WHERE pm.post_id = %i.product_id AND pm.meta_key = %s' .
+            ' AND pm.meta_value IN (' . implode(',', array_fill(0, count($types), '%s')) . '))',
+            array_merge([$wpdb->postmeta, $alias, MeprProduct::$type_str], $types)
         );
     }
 
@@ -571,24 +599,26 @@ class MeprReports
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
-        return $wpdb->get_var(
-            $wpdb->prepare(
-                '
+        $sql = '
                 SELECT COUNT(u.ID)
                 FROM %i AS u
                 WHERE u.ID NOT IN (
                     SELECT tr.user_id
                     FROM %i AS tr
                     WHERE (tr.expires_at >= %s OR tr.expires_at IS NULL OR tr.expires_at = %s)
-                    AND tr.status IN (%s, %s)
+                    AND tr.status IN (%s, %s)' . self::membership_txn_sql('tr') . '
                 )
                 AND 0 < (
                     SELECT COUNT(tr2.user_id)
                     FROM %i AS tr2
-                    WHERE tr2.user_id=u.ID
+                    WHERE tr2.user_id=u.ID' . self::membership_txn_sql('tr2') . '
                 )
-                ',
+                ';
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        return $wpdb->get_var(
+            $wpdb->prepare(
+                $sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- membership_txn_sql() returns prepared SQL.
                 $wpdb->users,
                 $wpdb->mepr_transactions,
                 MeprUtils::db_now(),
@@ -638,10 +668,7 @@ class MeprReports
         // Summing the total of complete rows only avoids double-counting
         // it, while the status filter still counts a confirmation-only
         // member (a free trial) as an active member.
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
-        return (int) $wpdb->get_var(
-            $wpdb->prepare(
-                'SELECT COUNT(*) AS famc
+        $sql = 'SELECT COUNT(*) AS famc
                 FROM ( SELECT t.user_id AS user_id,
                     SUM(CASE WHEN t.status = %s THEN (
                         CASE WHEN t.amount > 0
@@ -654,9 +681,14 @@ class MeprReports
                     FROM %i AS t
                     WHERE t.status IN (%s,%s)
                     AND ( t.expires_at = %s OR t.expires_at >= %s )
-                    AND t.user_id > 0
+                    AND t.user_id > 0' . self::membership_txn_sql('t') . '
                     GROUP BY t.user_id ) as lvsums
-                WHERE (%d = 1 AND lvsums.lv > 0) OR (%d = 0 AND lvsums.lv <= 0)',
+                WHERE (%d = 1 AND lvsums.lv > 0) OR (%d = 0 AND lvsums.lv <= 0)';
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Custom table, no WP API.
+        return (int) $wpdb->get_var(
+            $wpdb->prepare(
+                $sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- membership_txn_sql() returns prepared SQL.
                 MeprTransaction::$complete_str,
                 $wpdb->mepr_transactions,
                 MeprTransaction::$complete_str,

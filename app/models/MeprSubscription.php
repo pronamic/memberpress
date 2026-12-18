@@ -141,7 +141,8 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         $this->validate_is_numeric($this->coupon_id, 0, null, 'coupon_id'); // Accept no coupon (0) here.
         $this->validate_is_currency($this->price, 0, null, 'price');
         $this->validate_is_numeric($this->period, 1, null, 'period');
-        $this->validate_is_in_array($this->period_type, $p->period_types, 'period_type');
+        // Products can't bill in days, but subscriptions imported from other plugins can.
+        $this->validate_is_in_array($this->period_type, array_merge(['days'], $p->period_types), 'period_type');
 
         $this->validate_is_bool($this->limit_cycles, 'limit_cycles');
         if ($this->limit_cycles) {
@@ -261,25 +262,65 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
      */
     public function destroy()
     {
-        $mepr_db = new MeprDb();
-        $id      = $this->id;
-        $args    = compact('id');
-        $sub     = self::get_one($id);
+        return $this->destroy_with_transactions(null);
+    }
+
+    /**
+     * Destroys the subscription only when its current children are in the protected set.
+     *
+     * @param integer[]|null $transaction_ids The protected child IDs, or null to delete all current children.
+     * @param boolean|null   $committed       Whether a protected delete may have written data.
+     *
+     * @return boolean True on success, false on failure or when a child is outside the protected set.
+     */
+    public function destroy_with_transactions(?array $transaction_ids, ?bool &$committed = null)
+    {
+        global $wpdb;
+        $committed = false;
+        $mepr_db   = new MeprDb();
+        $id        = $this->id;
+        $args      = compact('id');
+        $sub       = self::get_one($id);
 
         $txns = MeprTransaction::get_all_by_subscription_id($id);
 
+        if (null !== $transaction_ids) {
+            if (!is_array($txns) || $wpdb->last_error) {
+                return false;
+            }
+            $current_ids = array_map(static fn($txn): int => (int) $txn->id, $txns ?: []);
+
+            if (array_diff($current_ids, $transaction_ids)) {
+                return false;
+            }
+        }
+
         if (!empty($txns)) {
             foreach ($txns as $txn) {
-                $kill_txn = new MeprTransaction($txn->id);
-                $kill_txn->destroy();
+                $kill_txn             = new MeprTransaction($txn->id);
+                $previously_committed = $committed;
+                $committed            = $committed ? true : null;
+                if (!$kill_txn->destroy() && null !== $transaction_ids) {
+                    $committed = $previously_committed ? true : null;
+                    return false;
+                }
+                $committed = true;
             }
         }
 
         $subscription_id = $this->id;
 
+        $previously_committed = $committed;
+        $committed            = $committed ? true : null;
         MeprHooks::do_action('mepr_subscription_pre_delete', $subscription_id);
+        $committed = $previously_committed;
 
-        $res = $mepr_db->delete_records($mepr_db->subscriptions, $args);
+        $previously_committed = $committed;
+        $committed            = $committed ? true : null;
+        $res                  = $mepr_db->delete_records($mepr_db->subscriptions, $args);
+        if ($res || $previously_committed) {
+            $committed = true;
+        }
 
         MeprHooks::do_action('mepr_subscription_deleted', $this);
 
@@ -1268,6 +1309,88 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
     }
 
     /**
+     * The coupon terms and list price this subscription was priced with, for the price snapshots
+     * of its payments (see MeprTransaction::price_snapshot()).
+     *
+     * Saved when the subscription is created (save_price_snapshot_terms()), so a coupon or product
+     * edit after signup doesn't change how its payments are recorded. A subscription created
+     * before that gets the coupon's and product's current figures, unsaved. Either way,
+     * `list_amount` is null unless the standard terms applied to it reproduce the subscription's
+     * price, so a list price that doesn't explain the price is never used.
+     *
+     * @return array{coupon_code: string, discount_mode: string, discount_type: string, discount_value: float, first_payment_discount_type: string, first_payment_discount_value: float, trial_amount: float, list_amount: float|null}|false False without a readable coupon.
+     */
+    public function price_snapshot_terms()
+    {
+        $saved = $this->get_meta('_mepr_price_snapshot_terms', true);
+
+        if (is_array($saved) && (int) ($saved['coupon_id'] ?? 0) === (int) $this->coupon_id) {
+            unset($saved['coupon_id']);
+
+            return $saved;
+        }
+
+        return $this->current_price_snapshot_terms();
+    }
+
+    /**
+     * Save the terms read by price_snapshot_terms(), once, when the subscription is created.
+     *
+     * @return boolean Whether the terms were saved.
+     */
+    public function save_price_snapshot_terms()
+    {
+        if (empty($this->id) || is_array($this->get_meta('_mepr_price_snapshot_terms', true))) {
+            return false;
+        }
+
+        $terms = $this->current_price_snapshot_terms();
+
+        if ($terms === false) {
+            return false;
+        }
+
+        return (bool) $this->add_meta(
+            '_mepr_price_snapshot_terms',
+            array_merge(['coupon_id' => (int) $this->coupon_id], $terms),
+            true
+        );
+    }
+
+    /**
+     * The coupon's current terms and the product's current price, checked against this
+     * subscription's price.
+     *
+     * @return array|false See price_snapshot_terms().
+     */
+    private function current_price_snapshot_terms()
+    {
+        $coupon = $this->coupon();
+
+        if (!($coupon instanceof MeprCoupon)) {
+            return false;
+        }
+
+        $currency = strtoupper((string) $this->currency) ?: MeprCurrencyService::get_primary_currency();
+        $terms    = MeprTransaction::price_snapshot_coupon_terms($coupon, $this->product(), $currency);
+
+        // The subscription's price is after the standard discount (MeprCouponsCtrl::apply_code_discount()),
+        // on the gross when tax is inclusive.
+        $price    = MeprOptions::fetch()->attr('tax_calc_type') === 'inclusive'
+            ? (float) $this->total + (float) $this->tax_reversal_amount
+            : (float) $this->price;
+        $expected = (float) MeprUtils::maybe_round_to_minimum_amount(
+            MeprTransaction::price_snapshot_apply_terms($terms['discount_type'], $terms['discount_value'], $terms['list_amount'])
+        );
+
+        if (round(abs($expected - $price), 2) > 0.01) {
+            $terms['list_amount'] = null;
+        }
+
+        return $terms;
+    }
+
+    /**
      * Retrieves the coupon associated with the subscription.
      *
      * @return MeprCoupon|false The coupon object or false if not found.
@@ -1833,6 +1956,9 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
             }
 
             switch ($this->period_type) {
+                case 'days':
+                    $period_seconds = MeprUtils::days($this->period);
+                    break;
                 case 'weeks':
                     $period_seconds = MeprUtils::weeks($this->period);
                     break;
@@ -2055,7 +2181,13 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
 
             // One-time payment upgrade?
             if ($old_lifetime !== false) {
-                $old_amount = $old_lifetime->amount;
+                // Convert the old amount from its transaction's currency into the display currency, except beside
+                // a primary-currency trial or coupon figure in another display currency: leave the credit as stored.
+                $old_amount = MeprCurrencyService::credit_for_new_price(
+                    $old_lifetime->amount,
+                    (string) $old_lifetime->currency,
+                    (bool) $this->trial
+                );
                 $new_amount = ($this->trial) ? $this->trial_amount : $this->price;
                 $old_period = $old_lifetime->days_in_this_period();
                 $new_period = $this->days_in_this_period(true);
@@ -2077,18 +2209,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
                 $this->trial_days     = $r->days;
                 $this->trial_amount   = MeprUtils::maybe_round_to_minimum_amount($r->proration);
 
-                $prd = $this->product();
-
-                if (get_option('mepr_calculate_taxes') && !$prd->tax_exempt) {
-                    // Proration amounts are always subtotals (without tax), so we need to apply
-                    // taxes as if they were exclusive, even when inclusive taxes are enabled.
-                    // This prevents double-extraction of tax.
-                    $this->set_trial_taxes(2, true);
-                } else {
-                    $this->trial_tax_amount          = 0.00;
-                    $this->trial_total               = $this->trial_amount;
-                    $this->trial_tax_reversal_amount = 0.00;
-                }
+                $this->set_trial_taxes(2, true);
             }
         }
     }
@@ -2425,23 +2546,21 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
             $this->trial_tax_reversal_amount = 0.00;
         }
 
-        if ($set_subtotal) {
-            $this->set_subtotal(MeprUtils::maybe_round_to_minimum_amount($prd->adjusted_price()));
-        } else {
-            $this->price = MeprUtils::maybe_round_to_minimum_amount($prd->adjusted_price());
-        }
-
         // This will only happen with a real coupon; instanceof never autoloads. mepr:coupon-surface.
         if ($cpn instanceof MeprCoupon) {
             $cpn->maybe_apply_trial_override($this);
+        }
 
-            // We can't do this above because we don't want to
-            // screw up the price before applying the trial override.
-            if ($set_subtotal) {
-                $this->set_subtotal(MeprUtils::maybe_round_to_minimum_amount($prd->adjusted_price($cpn->post_title)));
-            } else {
-                $this->price = MeprUtils::maybe_round_to_minimum_amount($prd->adjusted_price($cpn->post_title));
+        $price = MeprUtils::maybe_round_to_minimum_amount($prd->adjusted_price($cpn->post_title));
+
+        if ($set_subtotal) {
+            if ($this->trial) {
+                $this->set_trial_taxes();
             }
+
+            $this->set_subtotal($price);
+        } else {
+            $this->price = $price;
         }
 
         MeprHooks::do_action('mepr_subscription_applied_product_vars', $this);
@@ -2604,6 +2723,9 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         }
 
         switch ($this->period_type) {
+            case 'days':
+                $next_billing = $expired_at + MeprUtils::days($periods_elapsed * $this->period);
+                break;
             case 'weeks':
                 $next_billing = $expired_at + MeprUtils::weeks($periods_elapsed * $this->period);
                 break;
@@ -2705,7 +2827,7 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
     }
 
     /**
-     * Applies taxes to the subscription.
+     * Applies taxes to the subscription's recurring price. The trial is taxed by set_trial_taxes().
      *
      * @param float   $subtotal     The subtotal amount.
      * @param integer $num_decimals The number of decimals for rounding.
@@ -2720,11 +2842,6 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         // Now try to calculate tax info from the user info.
         if ($prd->tax_exempt) {
             list($this->price, $this->total, $this->tax_rate, $this->tax_amount, $this->tax_desc, $this->tax_class, $this->tax_reversal_amount) = [$gross, $gross, 0.00, 0.00, '', 'standard', 0.00];
-            if ($this->trial) {
-                $this->trial_total               = $this->trial_amount;
-                $this->trial_tax_amount          = 0.00;
-                $this->trial_tax_reversal_amount = 0.00;
-            }
         } elseif ($calculate_taxes) {
             // A gross differing from the subtotal means the caller knows the
             // tax-inclusive amount (an advertised price or a recorded
@@ -2735,23 +2852,15 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
             } else {
                 list($this->price, $this->total, $this->tax_rate, $this->tax_amount, $this->tax_desc, $this->tax_class, $this->tax_reversal_amount) = $usr->calculate_tax($subtotal, $num_decimals, $prd->ID);
             }
-            if ($this->trial) {
-                $this->set_trial_taxes($num_decimals);
-            }
         } else { // If all else fails, let's blank out the tax info.
             list($this->price, $this->total, $this->tax_rate, $this->tax_amount, $this->tax_desc, $this->tax_class, $this->tax_reversal_amount) = [$subtotal, $subtotal, 0.00, 0.00, '', 'standard', 0.00];
-            if ($this->trial) {
-                $this->trial_total               = $this->trial_amount;
-                $this->trial_tax_amount          = 0.00;
-                $this->trial_tax_reversal_amount = 0.00;
-            }
         }
         MeprHooks::do_action('mepr_subscription_apply_tax', $this);
     }
 
     /**
-     * Sets up the transaction total, subtotal, and tax based on a subtotal value.
-     * This method also checks for inclusive vs exclusive tax.
+     * Sets the subscription's recurring price, total and tax from a subtotal, which is
+     * the gross on an inclusive site. The trial is taxed by set_trial_taxes().
      *
      * @param float $subtotal The subtotal amount.
      *
@@ -2777,7 +2886,11 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
     }
 
     /**
-     * Sets up the trial taxes for the subscription.
+     * Splits the trial price into its net, tax and total.
+     *
+     * Run it once each time the trial price is set: on an inclusive site it
+     * reads trial_amount as the gross (the net, for a proration) and writes
+     * the net back to it.
      *
      * @param integer $num_decimals The number of decimals for rounding.
      * @param boolean $is_proration Whether this is for a prorated trial amount.
@@ -2789,15 +2902,22 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
      */
     public function set_trial_taxes($num_decimals = 2, $is_proration = false)
     {
-        $mepr_options = MeprOptions::fetch();
+        $prd = $this->product();
+
+        if (($prd instanceof MeprProduct && $prd->tax_exempt) || !get_option('mepr_calculate_taxes')) {
+            $this->trial_total               = $this->trial_amount;
+            $this->trial_tax_amount          = 0.00;
+            $this->trial_tax_reversal_amount = 0.00;
+
+            return;
+        }
 
         $usr    = $this->user();
-        $prd    = $this->product();
         $prd_id = $prd instanceof MeprProduct ? (int) $prd->ID : null;
 
         // Proration amounts are always subtotals, so treat them as exclusive
         // even when inclusive taxes are enabled. This prevents double-extraction of tax.
-        if ($is_proration || $mepr_options->attr('tax_calc_type') !== 'inclusive') {
+        if ($is_proration || MeprOptions::fetch()->attr('tax_calc_type') !== 'inclusive') {
             $trial_taxes = $usr->calculate_tax($this->trial_amount, $num_decimals, $prd_id);
         } else {
             // The inclusive trial price is the gross the customer sees; the
@@ -2812,9 +2932,30 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
     }
 
     /**
-     * Sets up the transaction total, subtotal, and tax based on a gross value.
-     * This will never check for tax inclusion because it's the gross
-     * it doesn't matter (since we already know the gross amount).
+     * The trial price as the site lists its prices: including tax on an inclusive site, before
+     * tax otherwise. It is the amount MeprTransaction::set_subtotal() takes to price the trial.
+     *
+     * On an inclusive site, a business charged the net price pays trial_total, with the VAT
+     * removed from the listed price booked as trial_tax_reversal_amount, so the two add back up
+     * to the listed price.
+     *
+     * @return float
+     */
+    public function listed_trial_amount(): float
+    {
+        if (get_option('mepr_calculate_taxes') && MeprOptions::fetch()->attr('tax_calc_type') === 'inclusive') {
+            return (float) MeprUtils::format_float(
+                (float) $this->trial_total + (float) $this->trial_tax_reversal_amount
+            );
+        }
+
+        return (float) $this->trial_amount;
+    }
+
+    /**
+     * Sets the subscription's recurring price, total and tax from a gross value,
+     * whether the site's prices are inclusive or exclusive. The trial is taxed by
+     * set_trial_taxes().
      *
      * @param float $gross The gross amount.
      *
@@ -2825,6 +2966,9 @@ class MeprSubscription extends MeprBaseMetaModel implements MeprProductInterface
         $usr      = $this->user();
         $prd      = $this->product();
         $tax_rate = $usr->tax_rate($prd->ID);
+        // A reverse charge collects no tax, so the charged gross is the net,
+        // and a VAT-removal reversal on it rounds a tie half up, as the tax
+        // on any net does.
         $subtotal = $usr->calculate_subtotal($gross, $tax_rate->reverse_charge ? 0 : null, 2, $prd);
 
         $this->apply_tax($subtotal, 2, $gross);

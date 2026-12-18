@@ -95,64 +95,6 @@ $type_noun = MeprProduct::singular_label();
     <?php MeprAppHelper::display_emails('MeprBaseProductEmail', [['product_id' => $product->ID]]); ?>
   </div>
 
-  <div id="mepr-product-payment-methods-wrap" data-show-for-types="membership">
-    <input type="checkbox" name="<?php echo esc_attr(MeprProduct::$customize_payment_methods_str); ?>" id="<?php echo esc_attr(MeprProduct::$customize_payment_methods_str); ?>" <?php checked($product->customize_payment_methods); ?> />
-    <label for="<?php echo esc_attr(MeprProduct::$customize_payment_methods_str); ?>"><?php esc_html_e('Customize Payment Methods', 'memberpress'); ?></label>
-    <?php
-      MeprAppHelper::info_tooltip(
-          'mepr-product-customize-payment-methods',
-          __('Customize Payment Methods', 'memberpress'),
-          // Section is membership-gated (data-show-for-types="membership") — membership wording is intentional.
-          __('Enabling this option will reveal a drag and drop list of the available payment methods. You can use this to re-order or even hide payment methods from the dropdown on this membership product registration page.', 'memberpress')
-      );
-        ?>
-    <div id="mepr-product-payment-methods" class="mepr-options-pane mepr_hidden">
-      <h4><?php esc_html_e('Active Payment Methods', 'memberpress'); ?></h4>
-      <?php
-        $pms = $mepr_options->payment_methods();
-
-        unset($pms['free']);
-        unset($pms['manual']);
-
-        if (empty($pms)) {
-            $active_pms = null;
-            ?>
-            <div><?php esc_html_e('No Payment Methods were found. Please go to the options page to configure some.', 'memberpress'); ?></div>
-            <?php
-        } else {
-            $pmkeys       = array_keys($pms);
-            $active_pms   = $product->payment_methods();
-            $inactive_pms = array_diff($pmkeys, $active_pms);
-            ?>
-          <ul id="mepr-product-active-payment-methods" class="mepr-sortable">
-            <?php
-            foreach ($active_pms as $active_pm) {
-                $pm = $pms[$active_pm];
-                ?>
-                <li><input type="checkbox" data-id="<?php echo esc_attr($active_pm); ?>" checked="checked" /> <?php echo esc_html("{$pm->label} ({$pm->name})"); ?></li>
-                <?php
-            }
-            ?>
-          </ul>
-
-          <h4 id="mepr-product-inactive-payment-methods-title" class="mepr_hidden"><?php esc_html_e('Inactive Payment Methods', 'memberpress'); ?></h4>
-          <ul id="mepr-product-inactive-payment-methods" class="mepr_hidden">
-            <?php
-            foreach ($inactive_pms as $inactive_pm) {
-                $pm = $pms[$inactive_pm];
-                ?>
-                <li><input type="checkbox" data-id="<?php echo esc_attr($inactive_pm); ?>" /> <?php echo esc_html("{$pm->label} ({$pm->name})"); ?></li>
-                <?php
-            }
-            ?>
-          </ul>
-            <?php
-        }
-        ?>
-      <textarea name="mepr-product-payment-methods-json" id="mepr-product-payment-methods-json" class="mepr_hidden"><?php echo esc_textarea(wp_json_encode($active_pms)); ?></textarea>
-    </div>
-  </div>
-
   <div id="mepr-product-profile-fields-wrap" data-show-for-types="membership">
     <input type="checkbox" name="<?php echo esc_attr(MeprProduct::$customize_profile_fields_str); ?>" id="<?php echo esc_attr(MeprProduct::$customize_profile_fields_str); ?>" <?php checked($product->customize_profile_fields); ?> />
     <label for="<?php echo esc_attr(MeprProduct::$customize_profile_fields_str); ?>"><?php esc_html_e('Customize User Information Fields', 'memberpress'); ?></label>

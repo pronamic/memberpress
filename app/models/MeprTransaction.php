@@ -1791,6 +1791,258 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
     }
 
     /**
+     * Price snapshot of a single-item payment with a coupon, captured once at completion.
+     *
+     * The single-item counterpart of cart_line_pricing(): what this payment charged and the coupon
+     * terms that applied when it completed (_mepr_price_snapshot), so invoices and receipts don't
+     * drift when a coupon or a price is edited later. Raw amounts only; display decisions stay
+     * with the caller.
+     *
+     * `list_amount` and `discount_amount` are in the basis the coupon was applied to: the gross
+     * (tax-inclusive) price when `tax_inclusive` is 1, the pre-tax amount otherwise. They are kept
+     * only when the coupon terms applied to the list price reproduce the charge, and are null
+     * otherwise (prorations, a list price that can't be established, a charge off the terms).
+     * Callers then fall back for that split only, since the charged figures and the coupon terms
+     * still hold. `tax_inclusive` is the tax setting when the payment completed.
+     *
+     * `discount_type` and `discount_value` are the coupon terms used for this payment (the
+     * first-payment terms on a subscription's paid trial or a one-time payment, the standard terms
+     * otherwise); a trial-override paid trial has no type and the trial amount as its value.
+     * `trial_payment` is true when this payment is the subscription's paid trial, the payment
+     * first-payment and trial-override coupons discount. A subscription payment uses the terms and
+     * list price saved on the subscription when it was created (see
+     * MeprSubscription::price_snapshot_terms()).
+     *
+     * Payments without a coupon, cart lines, payments that weren't complete when the
+     * transaction-completed event fired, non-payment rows and transactions completed before
+     * snapshots existed have none.
+     *
+     * @return array{amount: float, total: float, tax_amount: float, tax_rate: float, tax_desc: string, tax_class: string, tax_reversal_amount: float, tax_inclusive: int, currency: string, coupon_id: int, coupon_code: string, discount_mode: string, discount_type: string, discount_value: float, list_amount: float|null, discount_amount: float|null, trial_payment: bool, prorated: bool}|false
+     */
+    public function price_snapshot()
+    {
+        $snap = $this->get_meta('_mepr_price_snapshot', true);
+
+        return is_array($snap) ? $snap : false;
+    }
+
+    /**
+     * Save the price snapshot read by price_snapshot(), once.
+     *
+     * Runs when the transaction completes (transaction-completed). An existing snapshot is never
+     * overwritten, so refunds, admin edits and repeated events keep the figures charged at
+     * completion. Cart lines keep _mepr_cart_price_snapshot instead. A payment without a coupon
+     * gets none: its charged amount already is its price.
+     *
+     * @return boolean Whether a snapshot was saved.
+     */
+    public function save_price_snapshot()
+    {
+        if (
+            empty($this->id) ||
+            $this->txn_type !== self::$payment_str ||
+            $this->status !== self::$complete_str ||
+            (int) $this->coupon_id <= 0 ||
+            $this->is_cart_order() ||
+            $this->price_snapshot() !== false
+        ) {
+            return false;
+        }
+
+        $mepr_options = MeprOptions::fetch();
+        $inclusive    = $mepr_options->attr('tax_calc_type') === 'inclusive';
+        $currency     = strtoupper((string) $this->currency) ?: MeprCurrencyService::get_primary_currency();
+
+        // The coupon was applied to the gross price when tax is inclusive. VAT reversal books the
+        // removed tax aside, so it's added back to reach that gross.
+        $charged = $inclusive
+            ? (float) $this->total + (float) $this->tax_reversal_amount
+            : (float) $this->amount;
+
+        $snap = array_merge(
+            $this->amount_breakdown(),
+            [
+                'tax_inclusive'   => $inclusive ? 1 : 0,
+                'currency'        => $currency,
+                'coupon_id'       => (int) $this->coupon_id,
+                'coupon_code'     => '',
+                'discount_mode'   => '',
+                'discount_type'   => '',
+                'discount_value'  => 0.0,
+                'list_amount'     => null,
+                'discount_amount' => null,
+                'trial_payment'   => false,
+                'prorated'        => false,
+            ]
+        );
+
+        // Without a readable coupon (stripped build or deleted) the terms and the split stay unknown.
+        $coupon = $this->coupon();
+
+        if ($coupon instanceof MeprCoupon) {
+            $snap = array_merge($snap, $this->price_snapshot_discount($coupon, $charged, $currency));
+        }
+
+        return (bool) $this->add_meta('_mepr_price_snapshot', $snap, true);
+    }
+
+    /**
+     * A coupon's terms and the list price it applies to, as the price snapshot reads them.
+     *
+     * The list price is the product price in the given currency, the same basis as
+     * MeprProduct::adjusted_price().
+     *
+     * @param  MeprCoupon  $coupon   The coupon.
+     * @param  MeprProduct $prd      The product the terms are resolved for.
+     * @param  string      $currency The currency code.
+     * @return array{coupon_code: string, discount_mode: string, discount_type: string, discount_value: float, first_payment_discount_type: string, first_payment_discount_value: float, trial_amount: float, list_amount: float}
+     */
+    public static function price_snapshot_coupon_terms(MeprCoupon $coupon, MeprProduct $prd, string $currency)
+    {
+        $list = strtoupper($currency) !== MeprCurrencyService::get_primary_currency()
+            ? MeprCurrencyService::get_product_price((int) $prd->ID, $currency)
+            : (float) $prd->price;
+
+        return [
+            'coupon_code'                  => (string) $coupon->post_title,
+            'discount_mode'                => (string) $coupon->get_discount_mode($prd),
+            'discount_type'                => (string) $coupon->get_discount_type($prd),
+            'discount_value'               => (float) $coupon->get_discount_amount($prd),
+            'first_payment_discount_type'  => (string) $coupon->get_first_payment_discount_type($prd),
+            'first_payment_discount_value' => (float) $coupon->get_first_payment_discount_amount($prd),
+            'trial_amount'                 => (float) $coupon->get_trial_amount($prd),
+            'list_amount'                  => round((float) $list, 2),
+        ];
+    }
+
+    /**
+     * The coupon part of the price snapshot: the terms that applied to this payment and the
+     * pre-discount amount.
+     *
+     * The terms are recorded even when the amounts can't be. The amounts are kept only when the
+     * terms applied to the list price reproduce what was charged; otherwise they are null
+     * (unknown) rather than guessed.
+     *
+     * @param  MeprCoupon $coupon   The transaction's coupon.
+     * @param  float      $charged  The charged amount in the coupon's basis (see save_price_snapshot()).
+     * @param  string     $currency The charge currency code.
+     * @return array{coupon_code: string, discount_mode: string, discount_type: string, discount_value: float, list_amount: float|null, discount_amount: float|null, trial_payment: bool, prorated: bool}
+     */
+    private function price_snapshot_discount(MeprCoupon $coupon, float $charged, string $currency)
+    {
+        $prd    = $this->product();
+        $sub    = $this->subscription();
+        $is_sub = $sub instanceof MeprSubscription;
+
+        // A paid trial is the subscription's first payment; first-payment and trial-override
+        // coupons are applied through it.
+        $trial_payment = $is_sub
+            && $sub->trial && $sub->trial_days > 0 && (float) $sub->trial_amount > 0
+            && (int) $this->subscription_payment_index() === 1;
+        // Checkout applies the first-payment terms to one-time products only
+        // (MeprCouponsCtrl::apply_code_discount()).
+        $first    = $trial_payment || (!$is_sub && $prd->is_one_time_payment());
+        $prorated = $trial_payment && (bool) $sub->prorated_trial;
+        $terms    = $is_sub
+            ? $sub->price_snapshot_terms()
+            : self::price_snapshot_coupon_terms($coupon, $prd, $currency);
+
+        $result = [
+            'coupon_code'     => $terms ? $terms['coupon_code'] : (string) $coupon->post_title,
+            'discount_mode'   => $terms ? $terms['discount_mode'] : '',
+            'discount_type'   => '',
+            'discount_value'  => 0.0,
+            'list_amount'     => null,
+            'discount_amount' => null,
+            'trial_payment'   => $trial_payment,
+            'prorated'        => $prorated,
+        ];
+
+        if ($terms === false) {
+            return $result;
+        }
+
+        $override  = $trial_payment && $terms['discount_mode'] === 'trial-override';
+        $use_first = $first && $terms['discount_mode'] === 'first-payment';
+        // The product's own (unprorated) trial: the coupon discounts the later payments, not this one.
+        $own_trial = $trial_payment && !$prorated && !$override && !$use_first;
+
+        if ($override) {
+            $result['discount_value'] = $terms['trial_amount'];
+        } elseif ($use_first) {
+            $result['discount_type']  = $terms['first_payment_discount_type'];
+            $result['discount_value'] = $terms['first_payment_discount_value'];
+        } elseif (!$own_trial) {
+            $result['discount_type']  = $terms['discount_type'];
+            $result['discount_value'] = $terms['discount_value'];
+        }
+
+        if ($prorated) {
+            // A prorated paid trial can carry the coupon inside the proration, so no
+            // pre-discount amount stands for it.
+            return $result;
+        }
+
+        if ($own_trial || (!$override && $result['discount_value'] <= 0)) {
+            // Nothing off this payment, e.g. a renewal after a first-payment discount.
+            $result['list_amount']     = round($charged, 2);
+            $result['discount_amount'] = 0.0;
+
+            return $result;
+        }
+
+        $list = $terms['list_amount'];
+
+        if ($list === null) {
+            return $result;
+        }
+
+        if ($override) {
+            $expected = (float) MeprUtils::maybe_round_to_minimum_amount($result['discount_value']);
+
+            if ($expected >= $list) {
+                // A trial above the price discounts nothing.
+                $result['list_amount']     = round($charged, 2);
+                $result['discount_amount'] = 0.0;
+
+                return $result;
+            }
+        } else {
+            $expected = (float) MeprUtils::maybe_round_to_minimum_amount(
+                self::price_snapshot_apply_terms($result['discount_type'], $result['discount_value'], $list)
+            );
+        }
+
+        // A one-time proration, or a charge that differs from the terms, means the list price
+        // isn't what the coupon was applied to here.
+        if (round(abs($expected - $charged), 2) > 0.01) {
+            return $result;
+        }
+
+        $result['list_amount']     = round($list, 2);
+        $result['discount_amount'] = round($list - $expected, 2);
+
+        return $result;
+    }
+
+    /**
+     * Apply coupon terms to a price, the same way as MeprCoupon::apply_discount().
+     *
+     * @param  string $type  The discount type (percent or dollar).
+     * @param  float  $value The discount value.
+     * @param  float  $price The pre-discount price.
+     * @return float
+     */
+    public static function price_snapshot_apply_terms(string $type, float $value, float $price)
+    {
+        $discounted = $type === 'percent'
+            ? (1 - ($value / 100)) * $price
+            : $price - $value;
+
+        return (float) MeprUtils::format_float(max($discounted, 0));
+    }
+
+    /**
      * Expire the transaction.
      *
      * @return void
@@ -1961,10 +2213,14 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
      * Process a refund for the transaction.
      *
      * @return boolean True on success, false on failure.
+     *
+     * @throws MeprApiException With `conflict` while an earlier refund attempt is unresolved.
      */
     public function refund()
     {
         if ($this->can('process-refunds')) {
+            MeprGatewayActionService::check_refund_marker($this);
+
             $pm = $this->payment_method();
             return $pm->process_refund($this);
         }
@@ -2203,6 +2459,9 @@ class MeprTransaction extends MeprBaseMetaModel implements MeprProductInterface,
         $usr      = $this->user();
         $prd      = $this->product();
         $tax_rate = $usr->tax_rate($prd->ID);
+        // A reverse charge collects no tax, so the charged gross is the net,
+        // and a VAT-removal reversal on it rounds a tie half up, as the tax
+        // on any net does.
         $subtotal = $usr->calculate_subtotal($gross, $tax_rate->reverse_charge ? 0 : null, 2, $prd);
 
         $this->apply_tax($subtotal, 2, $gross);

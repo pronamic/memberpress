@@ -1022,6 +1022,25 @@ class MeprUtils
     }
 
     /**
+     * Tells whether amounts and their sum fit the decimal(16,2) money columns, which hold
+     * at most 14 whole digits.
+     *
+     * @param float ...$amounts The amounts.
+     *
+     * @return boolean
+     */
+    public static function money_fits(float ...$amounts): bool
+    {
+        foreach ($amounts as $amount) {
+            if (abs($amount) >= 1e14) {
+                return false;
+            }
+        }
+
+        return abs(array_sum($amounts)) < 1e14;
+    }
+
+    /**
      * Parses a user-entered or locale-formatted number into a US-format float.
      *
      * Separator handling is locale-independent where possible:
@@ -1355,6 +1374,7 @@ class MeprUtils
 
         $new_price          = $new_sub->price;
         $days_in_new_period = $new_sub->days_in_this_period(true);
+        $trial_figure       = false;
 
         $coupon  = $new_sub->coupon();
         $product = $new_sub->product();
@@ -1364,7 +1384,12 @@ class MeprUtils
         ) {
             $new_price          = $new_sub->trial_amount;
             $days_in_new_period = $new_sub->trial_days;
+            $trial_figure       = true;
         }
+
+        // Convert the old price from its subscription's currency into the display currency, except beside
+        // a primary-currency trial or coupon figure in another display currency: leave the credit as stored.
+        $old_price = MeprCurrencyService::credit_for_new_price($old_price, (string) $old_sub->currency, $trial_figure);
 
         $res = self::calculate_proration(
             $old_price,
@@ -1468,6 +1493,8 @@ class MeprUtils
 
         $prorations = (object)compact('proration', 'days');
 
+        // $old_amount is in the display currency. A trial or coupon figure is in the primary currency: in another
+        // display currency the credit is left as stored beside it.
         return MeprHooks::apply_filters('mepr_proration', $prorations, $old_amount, $new_amount, $old_period, $new_period, $old_days_left, $old_sub, $new_sub, $reset_period);
     }
 
@@ -2622,6 +2649,54 @@ class MeprUtils
     }
 
     /**
+     * The path of a log file in the uploads directory that web requests cannot read.
+     *
+     * The directory name ends in a random suffix, so servers that ignore .htaccess cannot serve
+     * it at a guessable URL. While debug logging is on, the directory, its deny rule and an
+     * empty index.php are created whenever any is missing.
+     *
+     * @param string $file The log file name.
+     *
+     * @return string The absolute path.
+     */
+    public static function protected_log_path($file): string
+    {
+        $suffix = get_option('mepr_log_dir_suffix');
+
+        if (!$suffix) {
+            $suffix = wp_generate_password(16, false);
+            update_option('mepr_log_dir_suffix', $suffix);
+        }
+
+        $dir = wp_upload_dir(null, false)['basedir'] . '/memberpress-logs-' . $suffix;
+
+        if (self::debug_log_enabled() && wp_mkdir_p($dir)) {
+            $guards = [
+                '.htaccess' => "Require all denied\nDeny from all\n",
+                'index.php' => "<?php\n// Silence is golden.\n",
+            ];
+
+            foreach ($guards as $name => $contents) {
+                if (!file_exists($dir . '/' . $name)) {
+                    file_put_contents($dir . '/' . $name, $contents); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+                }
+            }
+        }
+
+        return $dir . '/' . $file;
+    }
+
+    /**
+     * Whether debug logging is on.
+     *
+     * @return boolean
+     */
+    private static function debug_log_enabled(): bool
+    {
+        return (bool) MeprHooks::apply_filters('mepr_debug_log_enabled', defined('WP_MEPR_DEBUG') && WP_MEPR_DEBUG);
+    }
+
+    /**
      * Debug log.
      *
      * Logging is enabled by WP_MEPR_DEBUG, and the mepr_debug_log_enabled filter can
@@ -2634,7 +2709,7 @@ class MeprUtils
      */
     public static function debug_log($message, $vars = [], $path = null): void
     {
-        if (!MeprHooks::apply_filters('mepr_debug_log_enabled', defined('WP_MEPR_DEBUG') && WP_MEPR_DEBUG)) {
+        if (!self::debug_log_enabled()) {
             return;
         }
 
@@ -2657,6 +2732,8 @@ class MeprUtils
         if (empty($log)) {
             return;
         }
+
+        $log = MeprGatewayLogRedactor::scrub($log);
 
         if ($path) {
             error_log($log, 3, $path); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log

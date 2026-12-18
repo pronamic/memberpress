@@ -119,7 +119,9 @@ interface MeprCartPaymentHandlerInterface
     /**
      * Process a refund.
      *
-     * Returns ['success' => bool, 'error' => string (on failure), ...].
+     * Returns ['success' => bool, 'error' => string (on failure), ...]. A failure
+     * raised by a gateway call also carries the exception under `exception`; a
+     * failure without it was refused before any gateway call.
      *
      * @param  MeprOrder    $order          The order to refund.
      * @param  integer|null $transaction_id Line transaction ID for a per-line refund, or null for order-level.

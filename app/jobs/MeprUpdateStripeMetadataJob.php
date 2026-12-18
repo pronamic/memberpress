@@ -23,7 +23,7 @@ class MeprUpdateStripeMetadataJob extends MeprBaseJob
 
         $args = MeprHooks::apply_filters('mepr_stripe_update_transaction_metadata_args', [
             'metadata' => [
-                'platform'              => 'MemberPress Connect acct_1FIIDhKEEWtO8ZWC',
+                'platform'              => MeprStripeGateway::PLATFORM_NAME,
                 'transaction_id'        => $txn->id,
                 'site_url'              => get_site_url(),
                 'memberpress_product'    => $prd->post_title,

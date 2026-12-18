@@ -3,7 +3,7 @@
   <label><?php esc_html_e('Filter by', 'memberpress'); ?></label>
 
   <select class="mepr_filter_field" id="membership">
-    <option value="all" <?php selected($membership, false); ?>><?php esc_html_e('All Products', 'memberpress'); ?></option>
+    <option value="all" <?php selected($membership, false); ?>><?php esc_html_e('All Memberships', 'memberpress'); ?></option>
     <?php foreach ($prds as $p) : ?>
       <option value="<?php echo esc_attr($p->ID); ?>" <?php selected($p->ID, $membership); ?>><?php echo esc_html($p->post_title); ?></option>
     <?php endforeach; ?>
